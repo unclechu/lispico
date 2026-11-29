@@ -1287,8 +1287,10 @@ features:
     + `(set "foo" (+ foo 3))` — Set a value to an already defined variable
     + `(set "numbers" (arr 4 5))` — Overwrite the beginning of a named array
       and clear its remaining elements without changing its capacity
-    + `(override "foo" "Hi")` — Replace an existing symbol with a new value,
-      allowing its type, array element type, and length to change
+    + `(override "foo" "Hi")` — Replace an existing symbol by its exact stored
+      name, allowing its type, array element type, and length to change
+    + `(rebind "foo" "Hi")` — Replace the nearest visible scalar or array
+      variable, using local-to-global scope resolution
     + `(freeze "foo")` — Make an existing symbol immutable until the evaluation
       ends
     + `(is-frozen "foo")` — Return `1` (`u32`) if an existing symbol is frozen,
@@ -1464,10 +1466,10 @@ features:
     `(freeze "NAME")` accepts the name of any existing symbol, including
     scalar variables, arrays, labels, and native functions. Calling it more
     than once for the same symbol is allowed. Frozen values remain readable,
-    but `(set)`, `(override)`, `(str-set)`, `(str-resize)`, and `(arr-set)`
-    fail if they attempt to modify one. `(var)` cannot redefine a symbol,
-    frozen or otherwise. `(label)` may re-evaluate a frozen label only when
-    the label already points to that exact expression; moving it fails.
+    but `(set)`, `(override)`, `(rebind)`, `(str-set)`, `(str-resize)`, and
+    `(arr-set)` fail if they attempt to modify one. `(var)` cannot redefine a
+    symbol, frozen or otherwise. `(label)` may re-evaluate a frozen label only
+    when the label already points to that exact expression; moving it fails.
 
     User-defined functions may also be frozen by their public names:
     `(fn "foo" 1) (freeze "foo")` freezes the underlying `_FN_foo` label.
@@ -1492,23 +1494,49 @@ features:
     underlying `_FN_` name can also be inspected directly.
 
     Only `(kind-of)`, `(freeze)`, and `(is-frozen)` use this function-aware
-    resolution. `(get)`, `(set)`, `(reset)`, string/array accessors, and
-    ordinary variable references still resolve actual variable or label names
-    in their normal scopes. `(variables)` and `(local-variables)` continue to
-    enumerate stored symbol-table names without translating function names.
+    resolution. `(get)`, `(set)`, `(rebind)`, `(reset)`, string/array accessors,
+    and ordinary variable references still resolve actual variable or label
+    names in their normal scopes. `(variables)` and `(local-variables)` continue
+    to enumerate stored symbol-table names without translating function names.
 
     `(override "NAME" VALUE)` accepts the same scalar and array values as
-    `(var)`, but requires the symbol name to exist already. It can replace any
-    existing symbol, including arrays, labels, and native functions. This may
-    deliberately make an existing function no longer callable.
+    `(var)`, but requires the symbol name to exist already. It looks up the
+    **exact stored name** rather than searching local scopes. It can replace
+    any existing symbol, including arrays, labels, and native functions. This
+    may deliberately make an existing function no longer callable.
 
-    Strings and arrays are independently copied before the symbol is replaced,
-    so self-assignment works and an allocation failure leaves the original
-    symbol unchanged. Existing runtime allocations remain tracked until
-    evaluation cleanup. `(override)` returns the replacement value.
+    `(rebind "NAME" VALUE)` uses the **ordinary scoped lookup**: the nearest
+    visible `(local)` variable takes precedence, falling back to a global
+    variable if no local is visible. The target must already exist and be a
+    scalar or array variable, as with `(var-ref)`; labels, native functions,
+    and user-defined function labels are not valid targets. A function cannot
+    rebind an inaccessible local variable belonging to its caller by its
+    unprefixed name. Both operations reject frozen symbols.
 
-    Unlike `(override)`, `(set)` preserves the destination’s existing type and
-    storage size, including its fixed string length or array length.
+    `(rebind "foo" VALUE)` is equivalent to
+    `(override (var-ref "foo") VALUE)`, without constructing a name reference.
+    It replaces the **value stored in the symbol**, not the contents of an
+    existing string or array. This makes it suitable for assigning a different
+    immutable string or array reference to an unfrozen local:
+
+    ```lisp
+    (do
+      (local "glyph" (immutable-ref " "))
+      (rebind "glyph" (immutable-ref "╔"))
+      (assert (== glyph "╔"))
+      (assert (is-immutable-ref glyph)))
+    ```
+
+    Strings and arrays are independently copied before replacement **unless
+    the source is an immutable reference**, which is preserved as a shared
+    read-only view. Self-assignment is safe, and an allocation failure leaves
+    the original symbol unchanged. Existing runtime allocations remain tracked
+    until evaluation cleanup. Both `(override)` and `(rebind)` return the
+    replacement value.
+
+    Unlike `(override)` and `(rebind)`, `(set)` preserves the destination’s
+    existing type and storage size, including its fixed string length or array
+    length.
 
   * <a id="pseudo-local-scopes"></a>Pseudo-local scopes
 
@@ -1543,15 +1571,15 @@ features:
       `(str-new)` and `(arr-new)`.
 
     + Direct variable references and name-based operations such as `(get)`,
-      `(set)`, `(reset)`, `(str-get)`, `(str-set)`, `(str-resize)`, `(arr-get)`,
-      `(arr-set)`, `(arr-size)`, `(arr-type)`, `(freeze)`, `(is-frozen)`, and
-      `(kind-of)` search active `(do)` scopes from innermost to outermost, then
-      fall back to the unprefixed global name. For `(freeze)`, `(is-frozen)`,
-      and `(kind-of)`, a user-defined function’s `_FN_` label takes precedence
-      over an equally named global symbol, unless a visible local symbol masks
-      it. `(var)` and `(override)` continue to define and replace global
-      symbols. Function definitions and `(label)` remain global, while
-      `(local-label)` creates a scoped label.
+      `(set)`, `(rebind)`, `(reset)`, `(str-get)`, `(str-set)`, `(str-resize)`,
+      `(arr-get)`, `(arr-set)`, `(arr-size)`, `(arr-type)`, `(freeze)`,
+      `(is-frozen)`, and `(kind-of)` search active `(do)` scopes from innermost
+      to outermost, then fall back to the unprefixed global name. For
+      `(freeze)`, `(is-frozen)`, and `(kind-of)`, a user-defined function’s
+      `_FN_` label takes precedence over an equally named global symbol, unless
+      a visible local symbol masks it. `(var)` and `(override)` continue to
+      define and replace global symbols. Function definitions and `(label)`
+      remain global, while `(local-label)` creates a scoped label.
 
     + When a `(do)` exits, its local symbols remain in the global table but
       their values are reset to actual `TYPE_VOID` and their frozen flags are

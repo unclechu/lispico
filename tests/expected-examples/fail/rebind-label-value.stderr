@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/rebind-label-value.lisp:1:30: (rebind) expects a scalar or array value, got kind: SYM_LABEL
+1 | (var "foo" 1) (label "here") (rebind "foo" here) ; A label is not a scalar or array value
+  |                              ↑

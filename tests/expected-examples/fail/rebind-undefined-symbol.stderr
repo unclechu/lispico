@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/rebind-undefined-symbol.lisp:1:1: (rebind) symbol “missing” is not defined
+1 | (rebind "missing" 42) ; The target must be defined
+  | ↑

@@ -948,12 +948,15 @@ Datum std_set(Interpreter *interpreter, const Datum *args, size_t argc) {
     return return_value;
 }
 
-// (override) — Completely replace any existing symbol with a new scalar or array variable
+// (override) and (rebind) — Replace an existing symbol with a scalar or array.
+// (override) uses its exact stored name, while (rebind) resolves the nearest
+// visible variable or array using the ordinary local-to-global scope rules.
 static Datum std_override_impl(
   Interpreter *interpreter,
   const Datum *args,
   size_t argc,
-  const char *fn_name
+  const char *fn_name,
+  bool scoped
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
@@ -966,12 +969,29 @@ static Datum std_override_impl(
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup(interpreter, symbol_name);
+  Symbol *symbol =
+    scoped
+      ? symbol_lookup_scoped(interpreter, symbol_name)
+      : symbol_lookup(interpreter, symbol_name);
+
   if (symbol == NULL) {
     snprintf(
       fail_msg,
       sizeof(fail_msg),
       "(%s) symbol “%s” is not defined",
+      fn_name,
+      symbol_name
+    );
+    goto fail;
+  }
+
+  // Match (var-ref) for scoped replacement: labels and native functions
+  // cannot be referenced as variables, even though (override) accepts them.
+  if (scoped && symbol->kind != SYM_VARIABLE && symbol->kind != SYM_ARRAY) {
+    snprintf(
+      fail_msg,
+      sizeof(fail_msg),
+      "(%s) symbol “%s” is not a variable or array",
       fn_name,
       symbol_name
     );
@@ -1162,7 +1182,12 @@ Datum std_var(Interpreter *interpreter, const Datum *args, size_t argc) {
 }
 
 Datum std_override(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_override_impl(interpreter, args, argc, "override");
+  return std_override_impl(interpreter, args, argc, "override", false);
+}
+
+// (rebind "NAME" VALUE) — Replace the nearest visible variable or array.
+Datum std_rebind(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_override_impl(interpreter, args, argc, "rebind", true);
 }
 
 // (local) — Define or replace a variable in the current (do) scope.
@@ -1211,7 +1236,7 @@ Datum std_local(Interpreter *interpreter, const Datum *args, size_t argc) {
   return_value =
     (symbol == NULL)
       ? std_var_impl(interpreter, local_args, fixed_argc, fn_name)
-      : std_override_impl(interpreter, local_args, fixed_argc, fn_name);
+      : std_override_impl(interpreter, local_args, fixed_argc, fn_name, false);
 
   if (interpreter->eval_outcome.kind != EVAL_OK) return return_value;
 

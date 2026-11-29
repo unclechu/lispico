@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/rebind-invalid-name.lisp:1:15: (rebind) invalid variable name
+1 | (var "foo" 1) (rebind "" 2) ; Symbol name cannot be empty
+  |               ↑

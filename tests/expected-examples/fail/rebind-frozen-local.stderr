@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/rebind-frozen-local.lisp:1:67: (rebind) symbol “_LOCAL_0_foo” is frozen
+1 | (do (local "foo" (immutable-ref "text")) (freeze (var-ref "foo")) (rebind "foo" (immutable-ref "other"))) ; Frozen locals cannot be rebound
+  |                                                                   ↑

@@ -12,6 +12,7 @@ ADD_STDLIB_FN_TYPE_DEF(std_local_variables);
 ADD_STDLIB_FN_TYPE_DEF(std_reset);
 ADD_STDLIB_FN_TYPE_DEF(std_set);
 ADD_STDLIB_FN_TYPE_DEF(std_override);
+ADD_STDLIB_FN_TYPE_DEF(std_rebind);
 ADD_STDLIB_FN_TYPE_DEF(std_freeze);
 ADD_STDLIB_FN_TYPE_DEF(std_is_frozen);
 
@@ -27,5 +28,6 @@ bool get_variable_name(const Datum *datum, char (*name)[SYMBOL_NAME_SIZE]);
   ADD_FN_SYMBOL("reset", std_reset); \
   ADD_FN_SYMBOL("set", std_set); \
   ADD_FN_SYMBOL("override", std_override); \
+  ADD_FN_SYMBOL("rebind", std_rebind); \
   ADD_FN_SYMBOL("freeze", std_freeze); \
   ADD_FN_SYMBOL("is-frozen", std_is_frozen);

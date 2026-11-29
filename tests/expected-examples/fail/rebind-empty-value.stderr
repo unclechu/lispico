@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/rebind-empty-value.lisp:1:15: (rebind) expects a scalar or array value, got kind: SYM_EMPTY
+1 | (var "foo" 1) (rebind "foo" (if false 2)) ; Empty is not a scalar or array
+  |               ↑

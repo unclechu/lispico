@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/rebind-one-argument.lisp:1:1: (rebind) expects exactly 2 arguments, got instead: 1
+1 | (rebind "foo") ; Requires a replacement value
+  | ↑

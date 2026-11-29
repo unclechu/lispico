@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/rebind-invisible-caller-local.lisp:1:14: (rebind) symbol “foo” is not defined
+1 | (fn "change" (rebind "foo" 9)) (do (local "foo" 1) (change)) ; Function scopes do not inherit caller locals
+  |              ↑
