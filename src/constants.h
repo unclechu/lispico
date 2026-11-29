@@ -19,7 +19,7 @@ static_assert(
 // *** Expressions ***
 
 // Maximum expression storage capacity
-#define EXPR_CAPACITY 2048u
+#define EXPR_CAPACITY 4096u
 
 // Maximum amount of allocated expression entries (e.g. strings or arrays)
 #define EXPR_ALLOCATION_CAPACITY 512u
