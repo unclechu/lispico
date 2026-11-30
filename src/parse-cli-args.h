@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include "symbol.h"
+#include "parse-definitions.h"
 
 // CLI definitions are collected before evaluation. Names and string contents
 // initially refer to the process `argv` strings, which remain alive in `main()`.
@@ -30,6 +31,9 @@ typedef struct {
   const char *source_highlight; // NULL means environment setting or default “bat”.
   const char *source_highlight_sh; // NULL means environment setting, when needed.
   int raw_args_start; // Index immediately after `--`, or `argc` if absent.
+
+  ParseTimeDefinition *compile_time_definitions;
+  ParseTimeDefinition *compile_time_definitions_tail;
 
   CliDefinition *definitions;
   size_t definition_count;

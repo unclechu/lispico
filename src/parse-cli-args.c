@@ -25,6 +25,40 @@ static bool valid_symbol_name(const char *name) {
   return length > 0 && length < SYMBOL_NAME_SIZE && strcmp(name, "empty") != 0;
 }
 
+// Add a presence-only compile-time flag, keeping names borrowed from argv.
+// Duplicates are harmless and have the same meaning as one definition.
+static CliParseStatus add_compile_time_definition(
+  CliOptions *options,
+  const char *name,
+  char *error,
+  size_t error_size
+) {
+  if (name == NULL || name[0] == '\0')
+    return cli_error(error, error_size, "compile-time flag name must be nonempty");
+  if (name[0] == '-')
+    return cli_error(error, error_size, "compile-time flag name cannot start with a dash");
+  if (strchr(name, '=') != NULL)
+    return cli_error(error, error_size, "compile-time flags do not accept values");
+
+  const ParseTimeDefinition *existing = options->compile_time_definitions;
+  while (existing != NULL) {
+    if (strcmp(existing->name, name) == 0) return CLI_PARSE_OK;
+    existing = existing->next;
+  }
+
+  ParseTimeDefinition *definition = malloc(sizeof(*definition));
+  if (definition == NULL)
+    return cli_error(error, error_size, "unable to allocate compile-time definition");
+  *definition = (ParseTimeDefinition) { .name = name };
+
+  if (options->compile_time_definitions_tail == NULL)
+    options->compile_time_definitions = definition;
+  else
+    options->compile_time_definitions_tail->next = definition;
+  options->compile_time_definitions_tail = definition;
+  return CLI_PARSE_OK;
+}
+
 // Find a definition made earlier on the command line.
 static CliDefinition* find_definition(CliOptions *options, const char *name) {
   for (size_t i = 0; i < options->definition_count; ++i)
@@ -407,6 +441,33 @@ CliParseStatus parse_cli_args(
     // Help is requested, no more parsing needed
     if (strcmp(arg, "--help") == 0) return CLI_PARSE_HELP;
 
+    // Compile-time flags do not create any runtime variables or arrays.
+    if (strcmp(arg, "-D") == 0 || strcmp(arg, "--define") == 0) {
+      if ((i + 1) >= argc || strcmp(argv[i + 1], "--") == 0)
+        return cli_error(error, error_size, "option “%s” requires a flag name", arg);
+      i++;
+      CliParseStatus status = add_compile_time_definition(options, argv[i], error, error_size);
+      if (status != CLI_PARSE_OK) return status;
+      continue;
+    }
+    if (strncmp(arg, "-D", 2) == 0 && arg[2] != '\0') {
+      CliParseStatus status = add_compile_time_definition(options, arg + 2, error, error_size);
+      if (status != CLI_PARSE_OK) return status;
+      continue;
+    }
+    const char define_prefix[] = "--define=";
+    // -1 to exclude `\0` implicitly coming from the C string literal.
+    if (strncmp(arg, define_prefix, sizeof(define_prefix) - 1u) == 0) {
+      CliParseStatus status = add_compile_time_definition(
+        options,
+        arg + sizeof(define_prefix) - 1u,
+        error,
+        error_size
+      );
+      if (status != CLI_PARSE_OK) return status;
+      continue;
+    }
+
     if (strcmp(arg, "--print-result") == 0) {
       options->print_result = true;
       continue;
@@ -632,6 +693,14 @@ CliParseStatus parse_cli_args(
 
 void clean_cli_args(CliOptions *options) {
   if (options == NULL) return;
+
+  ParseTimeDefinition *definition_node = options->compile_time_definitions;
+  while (definition_node != NULL) {
+    ParseTimeDefinition *next = definition_node->next;
+    wipe_memory(definition_node, sizeof(*definition_node));
+    free(definition_node);
+    definition_node = next;
+  }
   if (options->definitions != NULL) {
     // Wipe and free allocated `Array`s
     for (size_t i = 0; i < options->definition_count; ++i) {
@@ -662,6 +731,8 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "  -s, --source-file FILE         Read source from FILE (or “-” for stdin)\n"
     "      --source-file=FILE         Alternative form for the source path\n"
     "  -p, --print-result             Print the final evaluation result\n"
+    "  -DNAME, -D NAME                Define a compile-time flag (repeatable)\n"
+    "      --define NAME              Long form of -D (also --define=NAME)\n"
     "      --no-source-map            Use expression indices instead of line and column\n"
     "      --source-context-before N  Show N preceding source lines (default: 3)\n"
     "      --source-context-before=N  Alternative form of --source-context-before\n"

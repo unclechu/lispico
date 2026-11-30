@@ -60,6 +60,8 @@ typedef struct {
   uint32_t source_id;
   IncludeContext *includes; // `NULL` for the original single-source parser API.
   ProgramMetadata *metadata; // Owned by the current parse operation.
+  const ParseTimeDefinition *definitions; // Host-owned compile-time flags.
+  uint32_t conditional_depth; // Conditions do not introduce runtime scopes.
   IncludeOnceEntry **include_once_entries; // Shared across the entire parse operation.
   uint32_t file_base_depth; // Depth at which this file was included.
   bool has_source_expressions; // Instructions do not count as source expressions.
@@ -456,40 +458,44 @@ static bool parse_atom(Parser *parser, uint32_t *index) {
   );
 }
 
-// An include is recognized before allocating an expression. A parser probe
-// reads only its opening atom, preserving normal layout and comment handling.
-static bool is_include(Parser *parser) {
-  if (parser->includes == NULL || current_char(parser) != '(') return false;
+// Recognize the compact set of parse-time forms from their opening atom,
+// without allocating an expression. Inspect the atom once per expression;
+// the normal parser handles every other form unchanged.
+typedef enum {
+  PARSE_TIME_NONE = 0,
+  PARSE_TIME_INCLUDE,
+  PARSE_TIME_INSTRUCTION,
+  PARSE_TIME_WHEN_DEFINED,
+  PARSE_TIME_WHEN_NOT_DEFINED,
+} ParseTimeForm;
 
-  Parser probe = *parser;
-  advance(&probe); // Skip `(`
-  if (!skip_layout(&probe)) return false;
-  const char keyword[] = "include";
-  size_t keyword_length = sizeof(keyword) - 1;
-  if (
-    probe.length - probe.position < keyword_length ||
-    memcmp(probe.source + probe.position, keyword, keyword_length) != 0
-  ) return false;
-  probe.position += keyword_length;
-  return is_atom_delimiter(&probe);
-}
-
-// Recognize the reserved `(instruction)` form without allocating an
-// expression. Like `(include)`, it is recognized by its literal opening name.
-static bool is_instruction(Parser *parser) {
-  if (current_char(parser) != '(') return false;
+static ParseTimeForm detect_parse_time_form(Parser *parser) {
+  if (current_char(parser) != '(') return PARSE_TIME_NONE;
 
   Parser probe = *parser;
   advance(&probe);
-  if (!skip_layout(&probe)) return false;
-  const char keyword[] = "instruction";
-  size_t keyword_length = sizeof(keyword) - 1;
+  if (!skip_layout(&probe)) return PARSE_TIME_NONE;
+
+  size_t start = probe.position;
+  while (!is_atom_delimiter(&probe)) advance(&probe);
+  size_t length = probe.position - start;
+  const char *name = probe.source + start;
+
+  // -1 in conditions is for excluding `\0` coming implicitly from C string literal.
+  if (length == (sizeof("instruction") - 1u) && memcmp(name, "instruction", length) == 0)
+    return PARSE_TIME_INSTRUCTION;
+  if (length == (sizeof("when-defined") - 1u) && memcmp(name, "when-defined", length) == 0)
+    return PARSE_TIME_WHEN_DEFINED;
+  if (length == (sizeof("when-not-defined") - 1u) && memcmp(name, "when-not-defined", length) == 0)
+    return PARSE_TIME_WHEN_NOT_DEFINED;
   if (
-    ((probe.length - probe.position) < keyword_length) ||
-    memcmp(probe.source + probe.position, keyword, keyword_length) != 0
-  ) return false;
-  probe.position += keyword_length;
-  return is_atom_delimiter(&probe);
+    parser->includes != NULL &&
+    length == (sizeof("include") - 1u) &&
+    memcmp(name, "include", length) == 0
+  )
+    return PARSE_TIME_INCLUDE;
+
+  return PARSE_TIME_NONE;
 }
 
 // Parse a literal argument directly into metadata, without touching the
@@ -689,6 +695,101 @@ static bool parse_instruction(Parser *parser, ParsedExpressions *result) {
     instruction->argc++;
     if (!parse_instruction_arg(parser, arg)) return false;
   }
+}
+
+// Skip an excluded body lexically, without parsing or executing any of its
+// operations. Count parentheses while respecting strings and both comment
+// forms; discarded branches cannot include files or declare instructions.
+static bool skip_excluded_condition(Parser *parser) {
+  uint32_t nesting = 1;
+  while (nesting > 0) {
+    if (!skip_layout(parser)) return false;
+    if (parser->position >= parser->length)
+      return parser_fail(parser, "Unterminated compile-time condition");
+
+    char c = current_char(parser);
+    if (c == '"') {
+      advance(parser);
+      bool escaped = false;
+      bool terminated = false;
+      while (parser->position < parser->length) {
+        c = current_char(parser);
+        if (c == '\n')
+          return parser_fail(parser, "Unterminated string in excluded condition");
+        advance(parser);
+        if (escaped) {
+          escaped = false;
+        } else if (c == '\\') {
+          escaped = true;
+        } else if (c == '"') {
+          terminated = true;
+          break;
+        }
+      }
+      if (!terminated)
+        return parser_fail(parser, "Unterminated string in excluded condition");
+      continue;
+    }
+
+    if (c == '(') {
+      if (nesting == UINT32_MAX)
+        return parser_fail(parser, "Maximum excluded condition nesting exceeded");
+      nesting++;
+    } else if (c == ')') {
+      nesting--;
+    }
+    advance(parser);
+  }
+  return true;
+}
+
+// A selected condition contributes its body directly as siblings; no
+// expression node or implicit (do) scope is introduced. Excluded contents
+// are skipped without processing any nested parse-time operations.
+static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defined_case) {
+  if (parser->depth >= (PARSER_MAX_DEPTH - parser->conditional_depth))
+    return parser_fail(parser, "Maximum nesting depth exceeded");
+
+  advance(parser); // `(`
+  if (!skip_layout(parser)) return false;
+  const char *keyword = defined_case ? "when-defined" : "when-not-defined";
+  size_t keyword_length = strlen(keyword);
+  for (size_t i = 0; i < keyword_length; ++i) advance(parser);
+  if (!skip_layout(parser)) return false;
+
+  if (current_char(parser) != '"')
+    return parser_fail(parser, "Compile-time condition expects a literal string flag name");
+
+  char name[EXPR_TEXT_SIZE] = {'\0'};
+  size_t name_length = 0;
+  if (!parse_string_text(parser, &name, &name_length)) return false;
+  if (name_length == 0 || strlen(name) != name_length)
+    return parser_fail(parser, "Compile-time flag name must be nonempty and contain no null bytes");
+
+  if (!skip_layout(parser)) return false;
+
+  bool is_defined = false;
+  const ParseTimeDefinition *definition = parser->definitions;
+  while (definition != NULL) {
+    if (definition->name != NULL && strcmp(definition->name, name) == 0) {
+      is_defined = true;
+      break;
+    }
+    definition = definition->next;
+  }
+
+  if (is_defined != defined_case) {
+    if (!skip_excluded_condition(parser)) return false;
+    *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
+    return true;
+  }
+
+  // The condition itself is transparent to runtime scopes and to the
+  // file-top-level include-once placement rule, but still limits nesting.
+  parser->conditional_depth++;
+  bool parsed = parse_sequence(parser, true, result);
+  parser->conditional_depth--;
+  return parsed;
 }
 
 static bool include_fail_at(
@@ -934,6 +1035,8 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
     .source_id = source_id,
     .includes = &context,
     .metadata = parser->metadata,
+    .definitions = parser->definitions,
+    .conditional_depth = parser->conditional_depth,
     .include_once_entries = parser->include_once_entries,
     .file_base_depth = parser->depth,
     .line = 1,
@@ -1029,9 +1132,20 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   // Instructions do not count as source expressions, allowing any preceding
   // ordinary metadata. Other expressions and includes prevent a later
   // include-once declaration in this source file.
-  if (is_instruction(parser)) return parse_instruction(parser, result);
+  switch (detect_parse_time_form(parser)) {
+    case PARSE_TIME_INSTRUCTION:
+      return parse_instruction(parser, result);
+    case PARSE_TIME_WHEN_DEFINED:
+      return parse_condition(parser, result, true);
+    case PARSE_TIME_WHEN_NOT_DEFINED:
+      return parse_condition(parser, result, false);
+    case PARSE_TIME_INCLUDE:
+      parser->has_source_expressions = true;
+      return parse_include(parser, result);
+    case PARSE_TIME_NONE:
+      break;
+  }
   parser->has_source_expressions = true;
-  if (is_include(parser)) return parse_include(parser, result);
 
   uint32_t index = EXPR_NONE;
   bool parsed = false;
@@ -1096,6 +1210,7 @@ static bool parse_source_impl(
   const char *path,
   IncludeContext *includes,
   ProgramMetadata *metadata,
+  const ParseTimeDefinition *definitions,
   char (*error)[ERR_MSG_SIZE],
   ParseDiagnostic *diagnostic
 ) {
@@ -1145,6 +1260,7 @@ static bool parse_source_impl(
     .path = path,
     .includes = includes,
     .metadata = &collected,
+    .definitions = definitions,
     .include_once_entries = &include_once_entries,
     .line = 1,
     .column = 1,
@@ -1185,7 +1301,7 @@ bool parse_source(
   size_t length,
   char (*error)[ERR_MSG_SIZE]
 ) {
-  return parse_source_impl(interpreter, source, length, NULL, NULL, NULL, error, NULL);
+  return parse_source_impl(interpreter, source, length, NULL, NULL, NULL, NULL, error, NULL);
 }
 
 bool parse_source_with_includes_diagnostic(
@@ -1197,13 +1313,14 @@ bool parse_source_with_includes_diagnostic(
   char (*error)[ERR_MSG_SIZE],
   ParseDiagnostic *diagnostic
 ) {
-  return parse_source_with_includes_diagnostic_metadata(
+  return parse_source_with_includes_diagnostic_metadata_definitions(
     interpreter,
     source,
     length,
     source_path,
     registry,
-    NULL,
+    NULL, // Parse-time definitions
+    NULL, // Program metadata
     error,
     diagnostic
   );
@@ -1224,7 +1341,7 @@ bool parse_source_with_includes(
     source_path,
     registry,
     error,
-    NULL
+    NULL // Diagnostic
   );
 }
 
@@ -1235,7 +1352,7 @@ bool parse_source_with_metadata(
   ProgramMetadata *metadata,
   char (*error)[ERR_MSG_SIZE]
 ) {
-  return parse_source_impl(interpreter, source, length, NULL, NULL, metadata, error, NULL);
+  return parse_source_impl(interpreter, source, length, NULL, NULL, metadata, NULL, error, NULL);
 }
 
 bool parse_source_with_includes_diagnostic_metadata(
@@ -1244,6 +1361,51 @@ bool parse_source_with_includes_diagnostic_metadata(
   size_t length,
   const char *source_path,
   SourceRegistry *registry,
+  ProgramMetadata *metadata,
+  char (*error)[ERR_MSG_SIZE],
+  ParseDiagnostic *diagnostic
+) {
+  return parse_source_with_includes_diagnostic_metadata_definitions(
+    interpreter,
+    source,
+    length,
+    source_path,
+    registry,
+    NULL, // Parse-time definitions
+    metadata,
+    error,
+    diagnostic
+  );
+}
+
+bool parse_source_with_definitions(
+  Interpreter *interpreter,
+  const char *source,
+  size_t length,
+  const ParseTimeDefinition *definitions,
+  ProgramMetadata *metadata,
+  char (*error)[ERR_MSG_SIZE]
+) {
+  return parse_source_impl(
+    interpreter,
+    source,
+    length,
+    NULL, // Source path
+    NULL, // Include context
+    metadata,
+    definitions,
+    error,
+    NULL // Diagnostic
+  );
+}
+
+bool parse_source_with_includes_diagnostic_metadata_definitions(
+  Interpreter *interpreter,
+  const char *source,
+  size_t length,
+  const char *source_path,
+  SourceRegistry *registry,
+  const ParseTimeDefinition *definitions,
   ProgramMetadata *metadata,
   char (*error)[ERR_MSG_SIZE],
   ParseDiagnostic *diagnostic
@@ -1266,6 +1428,7 @@ bool parse_source_with_includes_diagnostic_metadata(
     path,
     &context,
     metadata,
+    definitions,
     error,
     diagnostic
   );

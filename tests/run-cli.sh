@@ -143,6 +143,46 @@ run_help_case() {
   fi
 }
 
+# Conditional compilation must not introduce runtime symbols or process
+# excluded includes and directives. The same source has two possible results.
+printf '(when-defined "DEBUG" 42) (when-not-defined "DEBUG" 7)\n' > "$TMP_DIR/condition.lisp"
+printf '(when-defined "DEBUG" (instruction "selected") 42) (when-not-defined "DEBUG" 7)\n' > "$TMP_DIR/condition-metadata.lisp"
+printf '(assert (== (kind-of "DEBUG") empty-kind)) 42\n' > "$TMP_DIR/condition-no-runtime-symbol.lisp"
+printf '(when-defined "DEBUG" (include "missing-file.lisp")) (when-not-defined "DEBUG" 7)\n' > "$TMP_DIR/condition-missing-include.lisp"
+run_case 'undefined compile-time flag' 0 $'SYM_VARIABLE(TYPE_U32(7))\n' '' \
+  -p "$TMP_DIR/condition.lisp"
+run_case 'joined -D flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p -DDEBUG "$TMP_DIR/condition.lisp"
+run_case 'separate -D flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p -D DEBUG "$TMP_DIR/condition.lisp"
+run_case 'long --define flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p --define DEBUG "$TMP_DIR/condition.lisp"
+run_case 'equals --define flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p --define=DEBUG "$TMP_DIR/condition.lisp"
+run_case 'duplicate compile-time flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p -DDEBUG --define DEBUG "$TMP_DIR/condition.lisp"
+run_case 'compile-time flags do not create runtime symbols' 0 \
+  $'SYM_VARIABLE(TYPE_U32(42))\n' '' -p -DDEBUG "$TMP_DIR/condition-no-runtime-symbol.lisp"
+run_case 'runtime --var does not define a compile-time flag' 0 \
+  $'SYM_VARIABLE(TYPE_U32(7))\n' '' \
+  -p --var DEBUG u32:1 "$TMP_DIR/condition.lisp"
+run_case 'conditional compilation without source maps' 0 \
+  $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p --no-source-map -DDEBUG "$TMP_DIR/condition.lisp"
+run_case 'selected branch collects instruction' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p -DDEBUG "$TMP_DIR/condition-metadata.lisp"
+run_case 'excluded branch ignores missing include' 0 $'SYM_VARIABLE(TYPE_U32(7))\n' '' \
+  -p "$TMP_DIR/condition-missing-include.lisp"
+run_case 'defined branch processes missing include' 1 '' 'Unable to open include' \
+  -DDEBUG "$TMP_DIR/condition-missing-include.lisp"
+run_case 'flags after script argument separator are untouched' 0 \
+  $'SYM_VARIABLE(TYPE_U32(7))\n' '' -p "$TMP_DIR/condition.lisp" -- -DDEBUG
+run_case 'missing -D flag name' 1 '' 'requires a flag name' -D
+run_case 'empty --define flag name' 1 '' 'must be nonempty' --define=
+run_case 'reject -D value assignments' 1 '' 'do not accept values' -DDEBUG=1
+run_case 'reject --define value assignments' 1 '' 'do not accept values' --define=DEBUG=1
+run_case 'reject -D when followed by an option' 1 '' 'cannot start with a dash' -D -p
+
 printf 'Testing CLI source selection and result printing…\n'
 run_case 'no print result by default' 0 '' '' "$TMP_DIR/stdin.lisp"
 run_case 'print final result' 0 $'SYM_VARIABLE(TYPE_U32(123))\n' '' \

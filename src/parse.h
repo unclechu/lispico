@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include "expression.h"
+#include "parse-definitions.h"
 #include "program-metadata.h"
 #include "source-registry.h"
 
@@ -80,6 +81,32 @@ bool parse_source_with_includes_diagnostic_metadata(
   size_t length,
   const char *source_path,
   SourceRegistry *registry,
+  ProgramMetadata *metadata,
+  char (*error)[ERR_MSG_SIZE],
+  ParseDiagnostic *diagnostic
+);
+
+// Like `parse_source_with_metadata()`, but resolve compile-time conditions
+// against the host-supplied presence-only definitions. NULL means no flags.
+// Definitions remain owned by the host and are shared across all includes.
+bool parse_source_with_definitions(
+  Interpreter *interpreter,
+  const char *source,
+  size_t length,
+  const ParseTimeDefinition *definitions,
+  ProgramMetadata *metadata,
+  char (*error)[ERR_MSG_SIZE]
+);
+
+// The full include-aware entry point with compile-time flag definitions.
+// Existing parser APIs preserve their behavior with an empty definition set.
+bool parse_source_with_includes_diagnostic_metadata_definitions(
+  Interpreter *interpreter,
+  const char *source,
+  size_t length,
+  const char *source_path,
+  SourceRegistry *registry,
+  const ParseTimeDefinition *definitions,
   ProgramMetadata *metadata,
   char (*error)[ERR_MSG_SIZE],
   ParseDiagnostic *diagnostic

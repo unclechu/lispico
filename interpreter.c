@@ -276,12 +276,13 @@ int main(int argc, char **argv) {
 
   ParseDiagnostic parse_diagnostic = {0};
   ProgramMetadata program_metadata = {0};
-  if (!parse_source_with_includes_diagnostic_metadata(
+  if (!parse_source_with_includes_diagnostic_metadata_definitions(
     &interpreter,
     source,
     source_size,
     cli.source_file,
     cli.with_source_map ? &source_registry : NULL,
+    cli.compile_time_definitions,
     &program_metadata,
     &parse_error,
     &parse_diagnostic

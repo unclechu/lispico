@@ -81,7 +81,7 @@ See [examples](examples), they are also used as regression tests.
   * **TODO**: [Parse-time extensions](#todo-parse-time-extensions)
     + [x] Generic `(instruction)` collection and program metadata
     + [x] Parser-owned `(instruction "include-once")`
-    + [ ] Compile-time flags (`-D`) and conditional expression splicing
+    + [x] Compile-time flags (`-D`) and conditional expression splicing
     + [ ] AST macros (`(macro)` and `(expand-macro)`)
     + [ ] Optional macro-expansion source traces and safeguards
 
@@ -3439,8 +3439,8 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 ## <a id="todo-parse-time-extensions"></a>TODO: Parse-time extensions
 
 **TODO — further parse-time extensions remain.** Generic `(instruction)`
-collection and parser-owned `include-once` are implemented; host-side
-instruction application is still planned.
+collection, parser-owned `include-once`, and compile-time conditions are
+implemented; host-side instruction application and AST macros are still planned.
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
 expressions** at any expression-list position without inserting an implicit
@@ -3451,8 +3451,8 @@ visibly distinct from ordinary runtime calls:
 | ---                                    | ---                                                                            |
 | `(include "PATH")`                     | **Already implemented:** splice source expressions from a file.                |
 | `(instruction "NAME" [ARG…])`          | **Implemented:** collect literal instructions; `include-once` is parser-owned. |
-| `(when-defined "NAME" EXPR…)`          | Include its expressions only when a compile-time flag is defined.              |
-| `(when-not-defined "NAME" EXPR…)`      | Include its expressions only when a compile-time flag is absent.               |
+| `(when-defined "NAME" EXPR…)`          | **Implemented:** include expressions only when a compile-time flag exists.     |
+| `(when-not-defined "NAME" EXPR…)`      | **Implemented:** include expressions only when a compile-time flag is absent.  |
 | `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                                           |
 | `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.                         |
 
@@ -3713,19 +3713,22 @@ identity to register; include-once skipping is relevant to the include-enabled
 parser API with an identifiable source file. Hosts still decide whether and how
 to handle the instruction when inspecting program metadata.
 
-### TODO: Compile-time flags and conditional expressions
+### Compile-time flags and conditional expressions (implemented)
 
-Introduce a separate CLI option such as `-DDEBUG` (and optionally a long
-`--define` spelling) to define flags for **parsing only**:
+The CLI supports `-DNAME`, `-D NAME`, `--define NAME`, and `--define=NAME`
+to define presence-only flags for **parsing only**. Flags are repeatable;
+duplicates are equivalent to one definition:
 
 ```sh
 lispico -DDEBUG -DASSERTIONS program.lisp
 ```
 
-Flags are initially presence-only: a name is either defined or not defined.
-Unlike `--var`, `-D` does **not** create a runtime symbol or imply any runtime
-value. Neither ordinary runtime variables nor arbitrary runtime expressions
-are consulted when selecting branches.
+Flags are presence-only: a name is either defined or not defined. Each flag
+must have a nonempty name; `-D` does not accept a value or `NAME=VALUE`
+assignment. Unlike `--var`, it creates **no runtime symbol** or runtime value.
+Neither ordinary runtime variables nor arbitrary runtime expressions are
+consulted when selecting branches. CLI flags are processed only before the
+standalone `--` separator; flags after `--` remain script arguments.
 
 ```lisp
 (when-defined "DEBUG"
@@ -3743,9 +3746,52 @@ A selected conditional contributes its body’s **zero or more expressions as
 siblings** at the conditional’s position, just like `(include)`. A disabled
 conditional contributes no expressions and does not process nested includes,
 instructions, macro declarations or expansions inside the excluded body.
-The parser still has to recognize enough syntactic structure to skip that
-body correctly. Nesting conditionals is allowed, and their flag-name
-arguments are literal strings. No implicit `(do)` scope is introduced.
+A disabled branch is scanned **lexically**, respecting balanced parentheses,
+quoted strings, escapes, and nested comments, but its contents are not parsed
+as Lispico expressions. Its ordinary and parse-time operations have no side
+effects. Unterminated strings, comments, and unbalanced delimiters still fail
+parsing. Nesting conditions is allowed, and their flag-name arguments must be
+nonempty literal strings without embedded NUL bytes. No implicit `(do)` scope
+is introduced. Conditional forms can appear anywhere `(include)` is accepted,
+including within another expression’s argument list. A condition can produce
+zero expressions when its branch is disabled or its body is empty.
+
+When a conditional branch is selected, parser-owned instructions such as
+`(instruction "include-once")` and `(include)` are processed normally, and
+instructions are collected in host-facing metadata. For `include-once`, a
+selected conditional at file top level is transparent to the file-level
+placement restriction. A disabled conditional does not mark its file as
+containing runtime expressions or includes.
+
+Host applications can use `ParseTimeDefinition` nodes from
+`src/parse-definitions.h` to provide presence-only flags without the desktop
+CLI. The new `parse_source_with_definitions()` and
+`parse_source_with_includes_diagnostic_metadata_definitions()` entry points
+accept a borrowed linked list of those definitions. The host owns the names
+and nodes; parsing does not modify or free them. Older parse entry points
+remain available and behave as though no flags were defined.
+
+```c
+ParseTimeDefinition debug = { .name = "DEBUG" };
+ProgramMetadata metadata = {0};
+char error[ERR_MSG_SIZE] = {'\0'};
+
+bool success = parse_source_with_definitions(
+  &interpreter,
+  source,
+  source_length,
+  &debug,
+  &metadata,
+  &error
+);
+
+free_program_metadata(&metadata);
+```
+
+Once AST macros are implemented, their declarations and expansions will be
+processed in selected branches and entirely ignored in excluded branches.
+This ensures compile-time flags can select between alternative macro
+definitions without an extra parser pass.
 
 These forms are the intended way to omit development-only assertions from a
 compiled Pico program. There is **no proposed** `strip-assertions` instruction:
@@ -3875,7 +3921,7 @@ general-purpose compile-time evaluator.
    metadata before allocating the desktop symbol table.
 2. **Done:** Parser-owned `(instruction "include-once")` with file-identity
    and recursive include tests.
-3. `-D` compile-time definitions and `(when-defined)` /
+3. **Done:** `-D` compile-time definitions and `(when-defined)` /
    `(when-not-defined)` expression splicing, including skipped-body behavior.
 4. Macro definitions and explicit `(expand-macro)` expansion, including
    multi-expression substitution and declaration-before-use enforcement.
@@ -3894,10 +3940,6 @@ source/expansion maps may be optional binary sections.
 The desktop interpreter parses its command line without third-party argument
 parsing libraries. The reusable parser is in `src/parse-cli-args.{c,h}`.
 
-**TODO:** Compile-time `-DNAME` flags are planned and are **not** listed among
-currently supported options below. See
-[compile-time conditions](#todo-parse-time-extensions).
-
 ```text
 Usage: lispico [OPTIONS] [SOURCE_FILE] [-- SCRIPT_ARGS…]
 
@@ -3905,6 +3947,8 @@ Options:
   -s, --source-file FILE         Read source from FILE (or “-” for stdin)
       --source-file=FILE         Alternative form for the source path
   -p, --print-result             Print the final evaluation result
+  -DNAME, -D NAME                Define a compile-time flag (repeatable)
+      --define NAME              Long form of -D (also --define=NAME)
       --no-source-map            Use expression indices instead of line and column
       --source-context-before N  Show N preceding source lines (default: 3)
       --source-context-before=N  Alternative form of --source-context-before
@@ -3919,6 +3963,11 @@ Options:
       --freeze NAME              Freeze a previously defined variable or array
   -h, --help                     Display this help and exit
 ```
+
+`-D` / `--define` flags select parse-time conditional branches without
+creating runtime variables. Repeating the same flag is allowed. Values are not
+supported: use `-DDEBUG`, not `-DDEBUG=1`. For the complete rules and examples,
+see [compile-time conditions](#todo-parse-time-extensions).
 
 Without a source file, Lispico reads `/dev/stdin`. Exactly one source file may
 be specified, either positionally or through `--source-file` / `-s`; specifying
