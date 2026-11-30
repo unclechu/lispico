@@ -1,4 +1,6 @@
 ; Parse-time instructions are collected for the host, not evaluated.
+; The parser also honors include-once when this file is included elsewhere.
+(instruction "include-once")
 (instruction "symbols-capacity" 4096)
 (instruction "print-result")
 (instruction "custom-host-setting" "unicode" 123 -4 1.5)
@@ -9,6 +11,4 @@
   (instruction "inside-do")
   (assert true))
 
-; Parser-owned behavior for include-once is deliberately not implemented yet.
-(instruction "include-once")
 (+ 100 23)

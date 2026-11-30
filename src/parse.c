@@ -30,6 +30,14 @@
 #include "storage.h"
 #include "wipe-memory.h"
 
+// File identities that declared (instruction "include-once") during this parse.
+// This list is independent of the source registry and active include frames.
+typedef struct IncludeOnceEntry {
+  dev_t device;
+  ino_t inode;
+  struct IncludeOnceEntry *next;
+} IncludeOnceEntry;
+
 typedef struct IncludeFrame {
   dev_t device;
   ino_t inode;
@@ -52,6 +60,9 @@ typedef struct {
   uint32_t source_id;
   IncludeContext *includes; // `NULL` for the original single-source parser API.
   ProgramMetadata *metadata; // Owned by the current parse operation.
+  IncludeOnceEntry **include_once_entries; // Shared across the entire parse operation.
+  uint32_t file_base_depth; // Depth at which this file was included.
+  bool has_source_expressions; // Instructions do not count as source expressions.
 
   // Parsing character position relative to the input
   size_t position;
@@ -549,6 +560,34 @@ static bool parse_instruction_arg(Parser *parser, ProgramMetadataArg *arg) {
   return true;
 }
 
+// Register the currently parsed file as include-once by device and inode.
+// The directive takes effect immediately, including for recursive includes.
+static bool register_include_once(Parser *parser) {
+  if (parser->includes == NULL || parser->includes->active == NULL) return true;
+
+  const IncludeFrame *file = parser->includes->active;
+  IncludeOnceEntry *entry = *parser->include_once_entries;
+  while (entry != NULL) {
+    if (entry->device == file->device && entry->inode == file->inode)
+      return true;
+    entry = entry->next;
+  }
+
+  entry = malloc(sizeof(*entry));
+  if (entry == NULL)
+    return parser_fail(parser, "Unable to allocate include-once file identity");
+
+  // Constructing a FILO stack linked-list chain.
+  *entry = (IncludeOnceEntry) {
+    .device = file->device,
+    .inode = file->inode,
+    .next = *parser->include_once_entries,
+  };
+  *parser->include_once_entries = entry;
+
+  return true;
+}
+
 // Collect a generic instruction in encounter order. The host, not the parser,
 // interprets its name and typed arguments. All partial storage is retained in
 // the temporary metadata container and freed if parsing later fails.
@@ -614,6 +653,21 @@ static bool parse_instruction(Parser *parser, ParsedExpressions *result) {
       return parser_fail(parser, "Unterminated (instruction) list");
     if (current_char(parser) == ')') {
       advance(parser);
+
+      // The parser interprets include-once, but still retains the complete
+      // instruction in host-facing metadata like every other instruction.
+      if (strcmp(instruction->name, "include-once") == 0) {
+        if (instruction->argc != 0)
+          return parser_fail(parser, "(instruction \"include-once\") takes no arguments");
+        if (parser->depth != parser->file_base_depth || parser->has_source_expressions)
+          return parser_fail(
+            parser,
+            "(instruction \"include-once\") must precede source expressions "
+            "and includes at file top level"
+          );
+        if (!register_include_once(parser)) return false;
+      }
+
       *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
       return true;
     }
@@ -760,6 +814,21 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
     goto close_fail;
   }
 
+  // An opted-in file is skipped even if it is active in the include chain.
+  // Check before circular-include detection, and do not register a new source
+  // occurrence or collect its instructions again.
+  IncludeOnceEntry *entry = *parser->include_once_entries;
+  while (entry != NULL) {
+    if (entry->device == info.st_dev && entry->inode == info.st_ino) {
+      fclose(file);
+      wipe_memory(path, strlen(path) + 1u); // +1 for `\0`
+      free(path);
+      *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
+      return true;
+    }
+    entry = entry->next;
+  }
+
   // Detect circular includes.
   for (
     const IncludeFrame *frame = parser->includes->active;
@@ -865,6 +934,8 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
     .source_id = source_id,
     .includes = &context,
     .metadata = parser->metadata,
+    .include_once_entries = parser->include_once_entries,
+    .file_base_depth = parser->depth,
     .line = 1,
     .column = 1,
     .depth = parser->depth,
@@ -955,9 +1026,12 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   uint32_t line = (uint32_t)parser->line;
   uint32_t column = (uint32_t)parser->column;
 
-  // Expand `(include)` in place. No directive expression is allocated.
-  if (is_include(parser)) return parse_include(parser, result);
+  // Instructions do not count as source expressions, allowing any preceding
+  // ordinary metadata. Other expressions and includes prevent a later
+  // include-once declaration in this source file.
   if (is_instruction(parser)) return parse_instruction(parser, result);
+  parser->has_source_expressions = true;
+  if (is_include(parser)) return parse_include(parser, result);
 
   uint32_t index = EXPR_NONE;
   bool parsed = false;
@@ -1030,6 +1104,7 @@ static bool parse_source_impl(
   if (diagnostic != NULL) *diagnostic = (ParseDiagnostic) {0};
   if (metadata != NULL) free_program_metadata(metadata);
   ProgramMetadata collected = {0};
+  IncludeOnceEntry *include_once_entries = NULL;
 
   if (
     interpreter == NULL ||
@@ -1070,6 +1145,7 @@ static bool parse_source_impl(
     .path = path,
     .includes = includes,
     .metadata = &collected,
+    .include_once_entries = &include_once_entries,
     .line = 1,
     .column = 1,
     .error = error,
@@ -1081,7 +1157,19 @@ static bool parse_source_impl(
   }
 
   ParsedExpressions expressions = { .first = EXPR_NONE, .last = EXPR_NONE };
-  if (!parse_sequence(&parser, false, &expressions)) {
+  bool success = parse_sequence(&parser, false, &expressions);
+
+  // Include-once identities belong to one parse, not to the interpreter or
+  // the retained source registry. Release them on success and failure.
+  IncludeOnceEntry *entry = include_once_entries;
+  while (entry != NULL) {
+    IncludeOnceEntry *next = entry->next;
+    wipe_memory(entry, sizeof(*entry));
+    free(entry);
+    entry = next;
+  }
+
+  if (!success) {
     clean_expressions(interpreter);
     free_program_metadata(&collected);
     return false;

@@ -80,7 +80,7 @@ See [examples](examples), they are also used as regression tests.
 
   * **TODO**: [Parse-time extensions](#todo-parse-time-extensions)
     + [x] Generic `(instruction)` collection and program metadata
-    + [ ] Parser-owned `(instruction "include-once")`
+    + [x] Parser-owned `(instruction "include-once")`
     + [ ] Compile-time flags (`-D`) and conditional expression splicing
     + [ ] AST macros (`(macro)` and `(expand-macro)`)
     + [ ] Optional macro-expansion source traces and safeguards
@@ -2495,9 +2495,9 @@ features:
   Included from main.lisp:1:1
   ```
 
-  **TODO:** Repeated includes currently always expand again. A future
-  `(instruction "include-once")` will suppress repeated inclusions of files
-  that opt in; see [parse-time extensions](#todo-parse-time-extensions).
+  Repeated includes expand again by default. A file can opt into suppressing
+  later inclusions using `(instruction "include-once")`; see
+  [parse-time extensions](#todo-parse-time-extensions).
 
 - <a id="file-io"></a>File I/O
 
@@ -3439,21 +3439,22 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 ## <a id="todo-parse-time-extensions"></a>TODO: Parse-time extensions
 
 **TODO — further parse-time extensions remain.** Generic `(instruction)`
-collection is implemented; host-side instruction application is still planned.
+collection and parser-owned `include-once` are implemented; host-side
+instruction application is still planned.
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
 expressions** at any expression-list position without inserting an implicit
 `(do)` scope. The intended parse-time constructs are deliberately limited and
 visibly distinct from ordinary runtime calls:
 
-| Planned construct                      | Purpose                                                                   |
-| ---                                    | ---                                                                       |
-| `(include "PATH")`                     | **Already implemented:** splice source expressions from a file.           |
-| `(instruction "NAME" [ARG…])`          | **Implemented:** collect literal instructions; host handling is planned.  |
-| `(when-defined "NAME" EXPR…)`          | Include its expressions only when a compile-time flag is defined.         |
-| `(when-not-defined "NAME" EXPR…)`      | Include its expressions only when a compile-time flag is absent.          |
-| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                                      |
-| `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.                    |
+| Planned construct                      | Purpose                                                                        |
+| ---                                    | ---                                                                            |
+| `(include "PATH")`                     | **Already implemented:** splice source expressions from a file.                |
+| `(instruction "NAME" [ARG…])`          | **Implemented:** collect literal instructions; `include-once` is parser-owned. |
+| `(when-defined "NAME" EXPR…)`          | Include its expressions only when a compile-time flag is defined.              |
+| `(when-not-defined "NAME" EXPR…)`      | Include its expressions only when a compile-time flag is absent.               |
+| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                                           |
+| `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.                         |
 
 These are **parser operations, not native functions or evaluator special
 forms**. They do not execute at runtime and cannot be invoked through
@@ -3590,15 +3591,17 @@ points continue to work, discarding collected instructions automatically.
 The desktop executable now collects and releases metadata, but it does not yet
 interpret any host instructions.
 
-The parser **does not validate instruction meanings**. The host can ignore
-unknown instructions, apply known ones, or reject unsupported values. Parser-
-owned interpretation of `include-once` is a separate **TODO**; currently that
-instruction is collected like every other instruction and does not change
-include behavior. Host-facing instructions must eventually be preserved
-alongside the final expressions when a program is compiled to binary, so hosts
-loading that binary can make the same configuration decisions. Parser-only
-state such as the macro registry, include-once tracking and compile-time flag
-definitions will not be required for runtime evaluation.
+The parser **does not interpret host-specific instruction meanings**. The
+host can ignore unknown instructions, apply known ones, or reject unsupported
+values. The parser recognizes **`include-once`** as one exception: it changes
+how subsequent includes are handled, but is still collected in metadata like
+any other instruction. This instruction requires zero arguments and must appear
+at file top level before any runtime expressions or includes. Host-facing
+instructions must eventually be preserved alongside the final expressions when a
+program is compiled to binary, so hosts loading that binary can make the same
+configuration decisions. Parser-only state such as the macro registry,
+include-once tracking and compile-time flag definitions will not be required for
+runtime evaluation.
 
 #### TODO: Example host instructions
 
@@ -3641,9 +3644,10 @@ facility may ignore it. CLI-option precedence and conflicting/duplicate
 instruction handling should be specified as part of the host implementation,
 not hard-coded into the generic parser.
 
-### TODO: Include-once instruction
+### Include-once instruction (implemented)
 
-A file may opt out of repeated inclusion with:
+A source file can opt out of repeated inclusion by placing this directive near
+its beginning:
 
 ```lisp
 ; lib/math.lisp
@@ -3653,21 +3657,61 @@ A file may opt out of repeated inclusion with:
 
 ```lisp
 (include "lib/math.lisp")
-(include "lib/math.lisp") ; Does not insert the same definitions again.
+(include "lib/math.lisp") ; Skipped: the first include registered the file.
 ```
 
-This is a **parser-owned** instruction and only affects the source file in
-which it appears; other files continue to follow existing repeated-include
-semantics. The parser should track included file identities separately from
-source-registry entries, preferably using the existing POSIX device/inode
-identity used for circular-include detection, so aliases through hard or
-symbolic links do not defeat include-once. A file that has declared
-`include-once` must be skipped on later inclusion, including an attempt to
-re-enter it through an active include chain. Ordinary circular includes
-without this opt-in must still fail. The directive should take effect as it
-is encountered, rather than only when parsing the entire file finishes.
-The placement rule for the directive and handling of any incomplete first
-parse should be made explicit during implementation.
+`(instruction "include-once")` is a **parser-owned** instruction that also
+remains in host-facing `ProgramMetadata`. It is collected once per encounter
+with the directive, just like other instructions. Subsequent includes of the
+same file are skipped entirely, so no additional runtime expressions,
+metadata declarations, or source-registry occurrences are produced for those
+skipped inclusions. The directive itself never becomes a runtime expression.
+
+The directive takes **no arguments** and must appear at the containing file’s
+top level **before any ordinary expressions or includes**. Other parse-time
+`(instruction)` declarations, comments, whitespace, and a shebang may precede
+it. It does not have to be the very first textual statement. The parser rejects
+an `include-once` appearing inside a list or following an ordinary expression
+or `(include)`. A file’s top level is relative to that file: an included file
+may declare `include-once` even when its `(include)` is nested in an enclosing
+expression list in the parent file. No implicit `(do)` scope is introduced.
+
+The parser maintains an **independent per-parse linked list of file identities**
+using POSIX device and inode numbers from `stat()`/`fstat()`, as with existing
+circular-include detection. This means symbolic links and hard links to the
+same file respect its `include-once` declaration, without depending on the
+spelling of a pathname. The tracking list is freed after parsing succeeds or
+fails; parsing another program starts with a fresh list. The source registry
+still tracks actual parsed source occurrences for diagnostics, separately from
+this identity list.
+
+Registration happens immediately when the parser encounters the directive,
+not after finishing the file. This also suppresses an otherwise circular
+include that returns to a file currently being parsed **if that file already
+declared `include-once`**:
+
+```lisp
+; a.lisp
+(instruction "include-once")
+(include "b.lisp")
+```
+
+```lisp
+; b.lisp
+(include "a.lisp") ; Skipped, because a.lisp opted in earlier.
+```
+
+Without a prior `include-once` declaration, ordinary circular-include detection
+remains unchanged and rejects the cycle. `include-once` is not retroactive:
+placing it after an include that cycles back to the file cannot prevent that
+cycle. Files without the directive can still be included repeatedly, including
+through different pathnames.
+
+For source parsed through the ordinary in-memory API with no known filesystem
+identity, the instruction is collected, but there is no corresponding file
+identity to register; include-once skipping is relevant to the include-enabled
+parser API with an identifiable source file. Hosts still decide whether and how
+to handle the instruction when inspecting program metadata.
 
 ### TODO: Compile-time flags and conditional expressions
 
@@ -3829,8 +3873,8 @@ general-purpose compile-time evaluator.
 1. Generic `(instruction)` extraction, `ProgramMetadata` ownership/cleanup,
    optional locations, and the parser/host storage lifecycle needed to inspect
    metadata before allocating the desktop symbol table.
-2. Parser-owned `(instruction "include-once")` with file-identity and recursive
-   include tests.
+2. **Done:** Parser-owned `(instruction "include-once")` with file-identity
+   and recursive include tests.
 3. `-D` compile-time definitions and `(when-defined)` /
    `(when-not-defined)` expression splicing, including skipped-body behavior.
 4. Macro definitions and explicit `(expand-macro)` expansion, including
