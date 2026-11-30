@@ -574,23 +574,21 @@ static bool parse_instruction(Parser *parser, ParsedExpressions *result) {
     return parser_fail(parser, "(instruction) name must be nonempty and contain no null bytes");
 
   ProgramMetadata *metadata = parser->metadata;
-  if (metadata->instructions_count >= (SIZE_MAX / sizeof(*metadata->instructions)))
+  if (metadata->instructions_count == SIZE_MAX)
     return parser_fail(parser, "Too many program instructions");
 
-  // Extend array.
-  size_t count = metadata->instructions_count;
-  ProgramInstruction *expanded = realloc(
-    metadata->instructions,
-    (count + 1u) * sizeof(*metadata->instructions)
-  );
-  if (expanded == NULL)
+  ProgramInstruction *instruction = malloc(sizeof(*instruction));
+  if (instruction == NULL)
     return parser_fail(parser, "Unable to allocate program instruction");
-
-  // Append new instruction to the instructions array.
-  metadata->instructions = expanded;
-  ProgramInstruction *instruction = &expanded[count];
   *instruction = (ProgramInstruction) {0};
-  metadata->instructions_count = count + 1u;
+
+  // Link immediately so parsing failure cleanup can release partial data.
+  if (metadata->instructions_tail == NULL)
+    metadata->instructions = instruction;
+  else
+    metadata->instructions_tail->next = instruction;
+  metadata->instructions_tail = instruction;
+  metadata->instructions_count++;
 
   // Register instruction name.
   instruction->name = malloc(name_length + 1u); // +1 for `\0`
@@ -620,21 +618,22 @@ static bool parse_instruction(Parser *parser, ParsedExpressions *result) {
       return true;
     }
 
-    if (instruction->argc >= (SIZE_MAX / sizeof(*instruction->args)))
+    if (instruction->argc == SIZE_MAX)
       return parser_fail(parser, "Too many instruction arguments");
 
-    // Add instruction argument.
-    size_t argc = instruction->argc;
-    ProgramMetadataArg *args = realloc(
-      instruction->args,
-      (argc + 1u) * sizeof(*instruction->args)
-    );
-    if (args == NULL)
+    ProgramMetadataArg *arg = malloc(sizeof(*arg));
+    if (arg == NULL)
       return parser_fail(parser, "Unable to allocate instruction argument");
-    instruction->args = args;
-    instruction->args[argc] = (ProgramMetadataArg) {0};
-    instruction->argc = argc + 1u;
-    if (!parse_instruction_arg(parser, &instruction->args[argc])) return false;
+    *arg = (ProgramMetadataArg) {0};
+
+    // Link before parsing the value so cleanup also handles partial arguments.
+    if (instruction->args_tail == NULL)
+      instruction->args = arg;
+    else
+      instruction->args_tail->next = arg;
+    instruction->args_tail = arg;
+    instruction->argc++;
+    if (!parse_instruction_arg(parser, arg)) return false;
   }
 }
 

@@ -13,6 +13,35 @@
 #include "../../src/source-registry.h"
 #include "../../src/storage.h"
 
+// Keep the test assertions indexed while verifying linked-list traversal.
+static const ProgramInstruction *instruction_at(
+  const ProgramMetadata *metadata,
+  size_t index
+) {
+  assert(index < metadata->instructions_count);
+  const ProgramInstruction *instruction = metadata->instructions;
+  for (size_t i = 0; i < index; ++i) {
+    assert(instruction != NULL);
+    instruction = instruction->next;
+  }
+  assert(instruction != NULL);
+  return instruction;
+}
+
+static const ProgramMetadataArg *arg_at(
+  const ProgramInstruction *instruction,
+  size_t index
+) {
+  assert(index < instruction->argc);
+  const ProgramMetadataArg *arg = instruction->args;
+  for (size_t i = 0; i < index; ++i) {
+    assert(arg != NULL);
+    arg = arg->next;
+  }
+  assert(arg != NULL);
+  return arg;
+}
+
 static void check_string_arg(const ProgramMetadataArg *arg, const char *text, size_t length) {
   assert(arg->value.type == TYPE_STRING);
   assert(arg->value.as.string.length == length);
@@ -31,6 +60,7 @@ static void check_parse_failure(
   assert(strstr(error, message) != NULL);
   assert(metadata->instructions_count == 0);
   assert(metadata->instructions == NULL);
+  assert(metadata->instructions_tail == NULL);
   assert(interpreter->expression_count == 0);
   assert(interpreter->expression_allocation_count == 0);
 }
@@ -77,30 +107,34 @@ int main(void) {
   char error[ERR_MSG_SIZE] = {0};
   assert(parse_source_with_metadata(&interpreter, source, strlen(source), &metadata, &error));
   assert(metadata.instructions_count == 5);
-  assert(strcmp(metadata.instructions[0].name, "symbols-capacity") == 0);
-  assert(metadata.instructions[0].argc == 1);
-  assert(metadata.instructions[0].args[0].value.type == TYPE_U32);
-  assert(metadata.instructions[0].args[0].value.as.u32 == 4096);
-  assert(strcmp(metadata.instructions[1].name, "print-result") == 0);
-  assert(metadata.instructions[1].argc == 0);
-  assert(metadata.instructions[1].args == NULL);
-  assert(strcmp(metadata.instructions[2].name, "misc") == 0);
-  assert(metadata.instructions[2].argc == 5);
-  assert(metadata.instructions[2].args[0].value.type == TYPE_I32);
-  assert(metadata.instructions[2].args[0].value.as.i32 == -12);
-  assert(metadata.instructions[2].args[1].value.type == TYPE_F32);
-  assert(metadata.instructions[2].args[1].value.as.f32 == 1.25f);
-  check_string_arg(&metadata.instructions[2].args[2], "A\0B", 3);
-  check_string_arg(&metadata.instructions[2].args[3], "\n", 1);
-  assert(metadata.instructions[2].args[4].value.type == TYPE_U32);
-  assert(metadata.instructions[2].args[4].value.as.u32 == UINT32_MAX);
-  assert(strcmp(metadata.instructions[3].name, "nested") == 0);
-  check_string_arg(&metadata.instructions[3].args[0], "value", 5);
-  assert(strcmp(metadata.instructions[4].name, "print-result") == 0);
+  assert(metadata.instructions_tail == instruction_at(&metadata, 4));
+  assert(metadata.instructions_tail->next == NULL);
+  assert(strcmp(instruction_at(&metadata, 0)->name, "symbols-capacity") == 0);
+  assert(instruction_at(&metadata, 0)->argc == 1);
+  assert(arg_at(instruction_at(&metadata, 0), 0)->value.type == TYPE_U32);
+  assert(arg_at(instruction_at(&metadata, 0), 0)->value.as.u32 == 4096);
+  assert(strcmp(instruction_at(&metadata, 1)->name, "print-result") == 0);
+  assert(instruction_at(&metadata, 1)->argc == 0);
+  assert(instruction_at(&metadata, 1)->args == NULL);
+  assert(strcmp(instruction_at(&metadata, 2)->name, "misc") == 0);
+  assert(instruction_at(&metadata, 2)->argc == 5);
+  assert(instruction_at(&metadata, 2)->args_tail == arg_at(instruction_at(&metadata, 2), 4));
+  assert(instruction_at(&metadata, 2)->args_tail->next == NULL);
+  assert(arg_at(instruction_at(&metadata, 2), 0)->value.type == TYPE_I32);
+  assert(arg_at(instruction_at(&metadata, 2), 0)->value.as.i32 == -12);
+  assert(arg_at(instruction_at(&metadata, 2), 1)->value.type == TYPE_F32);
+  assert(arg_at(instruction_at(&metadata, 2), 1)->value.as.f32 == 1.25f);
+  check_string_arg(arg_at(instruction_at(&metadata, 2), 2), "A\0B", 3);
+  check_string_arg(arg_at(instruction_at(&metadata, 2), 3), "\n", 1);
+  assert(arg_at(instruction_at(&metadata, 2), 4)->value.type == TYPE_U32);
+  assert(arg_at(instruction_at(&metadata, 2), 4)->value.as.u32 == UINT32_MAX);
+  assert(strcmp(instruction_at(&metadata, 3)->name, "nested") == 0);
+  check_string_arg(arg_at(instruction_at(&metadata, 3), 0), "value", 5);
+  assert(strcmp(instruction_at(&metadata, 4)->name, "print-result") == 0);
 
   const uint32_t expected_lines[] = {1, 2, 3, 4, 5};
   for (size_t i = 0; i < metadata.instructions_count; ++i) {
-    const ProgramInstruction *instruction = &metadata.instructions[i];
+    const ProgramInstruction *instruction = instruction_at(&metadata, i);
     assert(instruction->has_source_location);
     assert(instruction->source_location.source_id == 0);
     assert(instruction->source_location.line == expected_lines[i]);
@@ -121,10 +155,89 @@ int main(void) {
   // Metadata is independent of the expression and runtime allocations.
   clean_expressions(&interpreter);
   assert(metadata.instructions_count == 5);
-  assert(strcmp(metadata.instructions[0].name, "symbols-capacity") == 0);
+  assert(metadata.instructions_tail == instruction_at(&metadata, 4));
+  assert(metadata.instructions_tail->next == NULL);
+  assert(strcmp(instruction_at(&metadata, 0)->name, "symbols-capacity") == 0);
   free_program_metadata(&metadata);
   free_program_metadata(&metadata);
-  assert(metadata.instructions == NULL && metadata.instructions_count == 0);
+  assert(
+    metadata.instructions == NULL &&
+    metadata.instructions_tail == NULL &&
+    metadata.instructions_count == 0
+  );
+
+  // Appending many instructions and many arguments preserves the order
+  // without moving any previously collected linked-list nodes.
+  char large_source[8192] = {'\0'};
+  size_t length = 0;
+  for (size_t i = 0; i < 128; ++i) {
+    int written = snprintf(
+      large_source + length,
+      sizeof(large_source) - length,
+      "(instruction \"item\" %zu)\n",
+      i
+    );
+    assert(written > 0);
+    assert((size_t)written < sizeof(large_source) - length);
+    length += (size_t)written;
+  }
+  int written = snprintf(
+    large_source + length,
+    sizeof(large_source) - length,
+    "(instruction \"many\""
+  );
+  assert(written > 0);
+  assert((size_t)written < sizeof(large_source) - length);
+  length += (size_t)written;
+  for (size_t i = 0; i < 128; ++i) {
+    written = snprintf(
+      large_source + length,
+      sizeof(large_source) - length,
+      " %zu",
+      i
+    );
+    assert(written > 0);
+    assert((size_t)written < sizeof(large_source) - length);
+    length += (size_t)written;
+  }
+  assert(length + 2 < sizeof(large_source));
+  large_source[length] = ')';
+  length++;
+  large_source[length] = '\0';
+
+  assert(parse_source_with_metadata(
+    &interpreter, large_source, length, &metadata, &error
+  ));
+  assert(interpreter.expression_count == 0);
+  assert(metadata.instructions_count == 129);
+  const ProgramInstruction *instruction = metadata.instructions;
+  for (size_t i = 0; i < 128; ++i) {
+    assert(instruction != NULL);
+    assert(strcmp(instruction->name, "item") == 0);
+    assert(instruction->argc == 1);
+    assert(instruction->args != NULL);
+    assert(instruction->args->value.type == TYPE_U32);
+    assert(instruction->args->value.as.u32 == i);
+    assert(instruction->args_tail == instruction->args);
+    instruction = instruction->next;
+  }
+  assert(instruction == metadata.instructions_tail);
+  assert(strcmp(instruction->name, "many") == 0);
+  assert(instruction->argc == 128);
+  assert(instruction->next == NULL);
+  const ProgramMetadataArg *arg = instruction->args;
+  for (size_t i = 0; i < 128; ++i) {
+    assert(arg != NULL);
+    assert(arg->value.type == TYPE_U32);
+    assert(arg->value.as.u32 == i);
+    if (i == 127) assert(arg == instruction->args_tail);
+    arg = arg->next;
+  }
+  assert(arg == NULL);
+  free_program_metadata(&metadata);
+  assert(metadata.instructions == NULL);
+  assert(metadata.instructions_tail == NULL);
+  assert(metadata.instructions_count == 0);
 
   // Re-parsing frees previous instruction data, even on failure.
   const char *old_source = "(instruction \"old\" \"text\")";
@@ -157,7 +270,7 @@ int main(void) {
     &unmapped, unmapped_source, strlen(unmapped_source), &metadata, &error
   ));
   assert(metadata.instructions_count == 1);
-  assert(!metadata.instructions[0].has_source_location);
+  assert(!instruction_at(&metadata, 0)->has_source_location);
   free_program_metadata(&metadata);
   clean_expressions(&unmapped);
 
@@ -202,15 +315,15 @@ int main(void) {
     &diagnostic
   ));
   assert(metadata.instructions_count == 3);
-  assert(strcmp(metadata.instructions[0].name, "main-first") == 0);
-  assert(strcmp(metadata.instructions[1].name, "child") == 0);
-  assert(strcmp(metadata.instructions[2].name, "main-last") == 0);
-  assert(metadata.instructions[1].source_location.source_id == 1);
-  assert(metadata.instructions[1].source_location.line == 1);
-  assert(metadata.instructions[2].source_location.source_id == 0);
+  assert(strcmp(instruction_at(&metadata, 0)->name, "main-first") == 0);
+  assert(strcmp(instruction_at(&metadata, 1)->name, "child") == 0);
+  assert(strcmp(instruction_at(&metadata, 2)->name, "main-last") == 0);
+  assert(instruction_at(&metadata, 1)->source_location.source_id == 1);
+  assert(instruction_at(&metadata, 1)->source_location.line == 1);
+  assert(instruction_at(&metadata, 2)->source_location.source_id == 0);
   const SourceFile *child = get_source_file(
     &registry,
-    metadata.instructions[1].source_location.source_id
+    instruction_at(&metadata, 1)->source_location.source_id
   );
   assert(child != NULL && child->has_include_location);
   assert(child->include_location.line == 2);
@@ -234,8 +347,8 @@ int main(void) {
     &diagnostic
   ));
   assert(metadata.instructions_count == 3);
-  assert(!metadata.instructions[1].has_source_location);
-  check_string_arg(&metadata.instructions[1].args[0], "bytes", 5);
+  assert(!instruction_at(&metadata, 1)->has_source_location);
+  check_string_arg(arg_at(instruction_at(&metadata, 1), 0), "bytes", 5);
   free_program_metadata(&metadata);
   clean_expressions(&unmapped);
 
@@ -259,7 +372,11 @@ int main(void) {
   assert(strstr(error, "Unterminated list") != NULL);
   assert(diagnostic.has_location);
   assert(strstr(diagnostic.path, "child.lisp") != NULL);
-  assert(metadata.instructions == NULL && metadata.instructions_count == 0);
+  assert(
+    metadata.instructions == NULL &&
+    metadata.instructions_tail == NULL &&
+    metadata.instructions_count == 0
+  );
   assert(interpreter.expression_count == 0);
   clean_source_registry(&failure_registry);
 

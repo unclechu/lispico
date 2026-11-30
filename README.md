@@ -3487,20 +3487,24 @@ about every name and without interpreting host-specific settings. The implemente
 C representation is:
 
 ```c
-typedef struct {
+typedef struct ProgramMetadataArg {
   Value value;
+  struct ProgramMetadataArg *next;
 } ProgramMetadataArg;
 
-typedef struct {
+typedef struct ProgramInstruction {
   char *name;
   ProgramMetadataArg *args;
+  ProgramMetadataArg *args_tail;
   size_t argc;
   bool has_source_location;
   ExpressionSourceLocation source_location;
+  struct ProgramInstruction *next;
 } ProgramInstruction;
 
 typedef struct {
   ProgramInstruction *instructions;
+  ProgramInstruction *instructions_tail;
   size_t instructions_count;
 } ProgramMetadata;
 
@@ -3516,10 +3520,19 @@ digit separators), without evaluating expressions. Booleans or variable names
 are not accepted as instruction arguments.
 
 `instructions_count` is deliberately specific so `ProgramMetadata` can gain
-other fields without an ambiguous `count`. Metadata is independently allocated:
-it does not occupy expression storage, expression allocations, or runtime GC
-storage. Instructions, including repeated declarations, are collected in
-encounter order, including those from nested includes.
+other fields without an ambiguous `count`. Instructions and their arguments are
+**singly linked lists**, not arrays: `instructions` and `args` point to the
+first elements, and `next` advances to the following element. The `*_tail`
+fields allow the parser to append in constant time without `realloc()` or
+moving previously collected elements. Each instruction and argument node is
+allocated separately with `malloc()`; string names and string arguments own
+their byte buffers separately. The `argc` and `instructions_count` fields
+report list lengths, not array capacities or indices.
+
+Metadata is independently allocated: it does not occupy expression storage,
+expression allocations, or runtime GC storage. Instructions, including repeated
+declarations, are collected in encounter order, including those from nested
+includes.
 
 With source mapping enabled, each instruction has `has_source_location == true`
 and a source location whose `source_id` can be resolved through the same
@@ -3554,9 +3567,15 @@ bool parsed = parse_source_with_metadata(
 // );
 
 if (parsed) {
-  for (size_t i = 0; i < metadata.instructions_count; ++i) {
-    const ProgramInstruction *instruction = &metadata.instructions[i];
-    // Decide how to handle instruction->name, ->args, and ->argc.
+  const ProgramInstruction *instruction = metadata.instructions;
+  while (instruction != NULL) {
+    // Decide how to handle instruction->name and instruction->argc.
+    const ProgramMetadataArg *arg = instruction->args;
+    while (arg != NULL) {
+      // Inspect arg->value.
+      arg = arg->next;
+    }
+    instruction = instruction->next;
   }
 }
 

@@ -7,35 +7,32 @@
 void free_program_metadata(ProgramMetadata *metadata) {
   if (metadata == NULL) return;
 
-  for (size_t i = 0; i < metadata->instructions_count; ++i) {
-    ProgramInstruction *instruction = &metadata->instructions[i];
+  ProgramInstruction *instruction = metadata->instructions;
+  while (instruction != NULL) {
+    ProgramInstruction *next_instruction = instruction->next;
 
     if (instruction->name != NULL) {
-      wipe_memory(instruction->name, strlen(instruction->name) + 1u);
+      wipe_memory(instruction->name, strlen(instruction->name) + 1u); // +1 to include `\0`
       free(instruction->name);
     }
 
-    for (size_t j = 0; j < instruction->argc; ++j) {
-      Value *value = &instruction->args[j].value;
-      if (value->type == TYPE_STRING && value->as.string.data != NULL) {
-        char *data = (char*)value->as.string.data;
-        wipe_memory(data, value->as.string.length + 1u);
+    ProgramMetadataArg *arg = instruction->args;
+    while (arg != NULL) {
+      ProgramMetadataArg *next_arg = arg->next;
+      if (arg->value.type == TYPE_STRING && arg->value.as.string.data != NULL) {
+        char *data = (char*)arg->value.as.string.data;
+        wipe_memory(data, arg->value.as.string.length + 1u); // +1 to include `\0`
         free(data);
       }
+      wipe_memory(arg, sizeof(*arg));
+      free(arg);
+      arg = next_arg;
     }
-    if (instruction->args != NULL) {
-      wipe_memory(instruction->args, instruction->argc * sizeof(*instruction->args));
-      free(instruction->args);
-    }
+
+    wipe_memory(instruction, sizeof(*instruction));
+    free(instruction);
+    instruction = next_instruction;
   }
 
-  if (metadata->instructions != NULL) {
-    wipe_memory(
-      metadata->instructions,
-      metadata->instructions_count * sizeof(*metadata->instructions)
-    );
-    free(metadata->instructions);
-  }
-
-  *metadata = (ProgramMetadata) {0};
+  wipe_memory(metadata, sizeof(*metadata));
 }
