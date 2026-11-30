@@ -1,0 +1,4 @@
+[FAIL] Parsing failed: examples/fail/instruction-unterminated.lisp:2:1: Unterminated (instruction) list
+1 | (instruction "key" 42
+2 | 
+  | ↑

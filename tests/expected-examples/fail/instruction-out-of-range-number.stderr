@@ -1,0 +1,3 @@
+[FAIL] Parsing failed: examples/fail/instruction-out-of-range-number.lisp:1:30: Instruction numeric literal out of range
+1 | (instruction "key" 4294967296)
+  |                              ↑

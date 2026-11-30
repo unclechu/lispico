@@ -1,0 +1,3 @@
+[FAIL] Parsing failed: examples/fail/instruction-identifier-argument.lisp:1:23: (instruction) arguments must be literal strings or numbers
+1 | (instruction "key" foo)
+  |                       ↑

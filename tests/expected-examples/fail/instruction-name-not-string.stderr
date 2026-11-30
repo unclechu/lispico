@@ -1,0 +1,3 @@
+[FAIL] Parsing failed: examples/fail/instruction-name-not-string.lisp:1:14: (instruction) expects a literal string name
+1 | (instruction foo)
+  |              ↑

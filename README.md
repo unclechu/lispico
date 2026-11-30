@@ -79,7 +79,7 @@ See [examples](examples), they are also used as regression tests.
     and supported language syntax
 
   * **TODO**: [Parse-time extensions](#todo-parse-time-extensions)
-    + [ ] Generic `(instruction)` collection and program metadata
+    + [x] Generic `(instruction)` collection and program metadata
     + [ ] Parser-owned `(instruction "include-once")`
     + [ ] Compile-time flags (`-D`) and conditional expression splicing
     + [ ] AST macros (`(macro)` and `(expand-macro)`)
@@ -3438,7 +3438,8 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 
 ## <a id="todo-parse-time-extensions"></a>TODO: Parse-time extensions
 
-**TODO — design only; none of the operations in this section are implemented.**
+**TODO — further parse-time extensions remain.** Generic `(instruction)`
+collection is implemented; host-side instruction application is still planned.
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
 expressions** at any expression-list position without inserting an implicit
@@ -3448,7 +3449,7 @@ visibly distinct from ordinary runtime calls:
 | Planned construct                      | Purpose                                                                   |
 | ---                                    | ---                                                                       |
 | `(include "PATH")`                     | **Already implemented:** splice source expressions from a file.           |
-| `(instruction "NAME" [ARG…])`          | Extract program/host instructions; some instructions also affect parsing. |
+| `(instruction "NAME" [ARG…])`          | **Implemented:** collect literal instructions; host handling is planned.  |
 | `(when-defined "NAME" EXPR…)`          | Include its expressions only when a compile-time flag is defined.         |
 | `(when-not-defined "NAME" EXPR…)`      | Include its expressions only when a compile-time flag is absent.          |
 | `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                                      |
@@ -3462,7 +3463,7 @@ compile-time interpreter, their arguments have deliberately restricted
 semantics. The final expression table contains only the expressions that
 remain after include expansion, conditional selection, and macro expansion.
 
-### TODO: Generic instructions and program metadata
+### Generic instructions and program metadata (implemented)
 
 An instruction is declared using a literal name and zero or more literal
 arguments:
@@ -3482,14 +3483,20 @@ string literals. The instruction nodes themselves do not remain in the final
 expression table.
 
 The parser collects instructions **generically**, without needing to know
-about every name and without interpreting host-specific settings. A proposed
+about every name and without interpreting host-specific settings. The implemented
 C representation is:
 
 ```c
 typedef struct {
+  Value value;
+} ProgramMetadataArg;
+
+typedef struct {
   char *name;
   ProgramMetadataArg *args;
   size_t argc;
+  bool has_source_location;
+  ExpressionSourceLocation source_location;
 } ProgramInstruction;
 
 typedef struct {
@@ -3500,24 +3507,79 @@ typedef struct {
 void free_program_metadata(ProgramMetadata *ptr);
 ```
 
-`ProgramMetadataArg` will represent the type and value of one parsed literal
-argument. The exact tagged representation and memory ownership rules remain
-implementation details. `instructions_count` is deliberately specific so
-`ProgramMetadata` can gain other fields without an ambiguous `count`.
-Metadata allocation and cleanup must be independent of expression allocations
-and evaluation-lifetime GC. Instruction ordering and repeated declarations
-should be preserved for the host to interpret. Where source mapping is
-enabled, an instruction should also retain an optional source location and
-include provenance, enabling the host to report an error at its declaration.
+`ProgramMetadataArg` contains a `Value value` with one of `TYPE_STRING`,
+`TYPE_U32`, `TYPE_I32`, or `TYPE_F32`. String arguments are owned,
+NUL-terminated byte strings, and retain their exact length, including embedded
+null bytes. Instruction names must be nonempty and contain no embedded null
+bytes. Numeric arguments follow Lispico’s existing literal syntax (including
+digit separators), without evaluating expressions. Booleans or variable names
+are not accepted as instruction arguments.
 
-The parser normally **does not validate instruction meanings**. The host can
-ignore unknown instructions, apply known ones, or reject unsupported values.
-The important exception is a parser-owned instruction such as `include-once`,
-whose meaning must be recognized during parsing. Host-facing instructions must
-be preserved alongside the final expressions when a program is compiled to
-binary, so hosts loading that binary can make the same configuration decisions.
-Parser-only state such as the macro registry, include-once tracking and
-compile-time flag definitions is not required for runtime evaluation.
+`instructions_count` is deliberately specific so `ProgramMetadata` can gain
+other fields without an ambiguous `count`. Metadata is independently allocated:
+it does not occupy expression storage, expression allocations, or runtime GC
+storage. Instructions, including repeated declarations, are collected in
+encounter order, including those from nested includes.
+
+With source mapping enabled, each instruction has `has_source_location == true`
+and a source location whose `source_id` can be resolved through the same
+`SourceRegistry` as expressions. That registry also provides include provenance.
+Without source mapping, `has_source_location` is false. Keep the registry alive
+while resolving any recorded include source locations.
+
+The host can retrieve metadata using either parser entry point:
+
+```c
+ProgramMetadata metadata = {0};
+char error[ERR_MSG_SIZE] = {'\0'};
+
+bool parsed = parse_source_with_metadata(
+  &interpreter,
+  source,
+  source_length,
+  &metadata,
+  &error
+);
+
+// Or, when using includes and optional structured diagnostics:
+// parse_source_with_includes_diagnostic_metadata(
+//   &interpreter,
+//   source,
+//   source_length,
+//   path,
+//   registry,
+//   &metadata,
+//   &error,
+//   &diagnostic
+// );
+
+if (parsed) {
+  for (size_t i = 0; i < metadata.instructions_count; ++i) {
+    const ProgramInstruction *instruction = &metadata.instructions[i];
+    // Decide how to handle instruction->name, ->args, and ->argc.
+  }
+}
+
+free_program_metadata(&metadata);
+```
+
+Metadata must be zero-initialized before first use. Both entry points clear
+previously collected metadata when parsing again, and leave the metadata empty
+on parsing failure. `free_program_metadata()` is safe to call repeatedly and
+never cleans parsed expressions or symbol storage. The existing parser entry
+points continue to work, discarding collected instructions automatically.
+The desktop executable now collects and releases metadata, but it does not yet
+interpret any host instructions.
+
+The parser **does not validate instruction meanings**. The host can ignore
+unknown instructions, apply known ones, or reject unsupported values. Parser-
+owned interpretation of `include-once` is a separate **TODO**; currently that
+instruction is collected like every other instruction and does not change
+include behavior. Host-facing instructions must eventually be preserved
+alongside the final expressions when a program is compiled to binary, so hosts
+loading that binary can make the same configuration decisions. Parser-only
+state such as the macro registry, include-once tracking and compile-time flag
+definitions will not be required for runtime evaluation.
 
 #### TODO: Example host instructions
 
@@ -3532,15 +3594,19 @@ error if invalid. Another host may ignore the instruction or apply a
 different allocation policy. This is a requested capacity, not a parser-
 mandated minimum or a request for automatic table growth.
 
-The storage configuration API will need a small lifecycle adjustment for that
-workflow. `InterpreterStorage` already has a `Symbol *symbols` field that can
-hold `NULL`, but **the current** `configure_interpreter_storage()` rejects a
-null symbol-table pointer. The planned parse-first workflow must allow
-expression and parser storage to be configured while the symbol table is
-absent, and attach/configure the symbols before evaluation; it must not
-require parsing the entire source twice or reallocating a live symbol table.
+**TODO:** The desktop host does not yet apply this instruction or allocate its
+symbol table dynamically; it presently collects metadata and retains the
+existing static storage. The storage configuration API will need a small
+lifecycle adjustment for the planned workflow. `InterpreterStorage` already
+has a `Symbol *symbols` field that can hold `NULL`, but **the current**
+`configure_interpreter_storage()` rejects a null symbol-table pointer. The
+planned parse-first workflow must allow expression and parser storage to be
+configured while the symbol table is absent, and attach/configure the symbols
+before evaluation; it must not require parsing the entire source twice or
+reallocating a live symbol table.
 
-`(instruction "print-result")` requests the host’s final-result printing
+`(instruction "print-result")` is collected today but its host behavior is
+**TODO**. It is intended to request the host’s final-result printing
 behavior, equivalent in intent to the existing desktop `--print-result`
 option:
 

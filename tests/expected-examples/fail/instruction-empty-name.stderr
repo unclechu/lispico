@@ -1,0 +1,3 @@
+[FAIL] Parsing failed: examples/fail/instruction-empty-name.lisp:1:16: (instruction) name must be nonempty and contain no null bytes
+1 | (instruction "")
+  |                ↑

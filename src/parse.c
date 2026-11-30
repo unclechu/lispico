@@ -51,6 +51,7 @@ typedef struct {
   bool is_included;
   uint32_t source_id;
   IncludeContext *includes; // `NULL` for the original single-source parser API.
+  ProgramMetadata *metadata; // Owned by the current parse operation.
 
   // Parsing character position relative to the input
   size_t position;
@@ -462,6 +463,181 @@ static bool is_include(Parser *parser) {
   return is_atom_delimiter(&probe);
 }
 
+// Recognize the reserved `(instruction)` form without allocating an
+// expression. Like `(include)`, it is recognized by its literal opening name.
+static bool is_instruction(Parser *parser) {
+  if (current_char(parser) != '(') return false;
+
+  Parser probe = *parser;
+  advance(&probe);
+  if (!skip_layout(&probe)) return false;
+  const char keyword[] = "instruction";
+  size_t keyword_length = sizeof(keyword) - 1;
+  if (
+    ((probe.length - probe.position) < keyword_length) ||
+    memcmp(probe.source + probe.position, keyword, keyword_length) != 0
+  ) return false;
+  probe.position += keyword_length;
+  return is_atom_delimiter(&probe);
+}
+
+// Parse a literal argument directly into metadata, without touching the
+// expression table or its allocation tracking. Strings own separate storage.
+static bool parse_instruction_arg(Parser *parser, ProgramMetadataArg *arg) {
+  char text[EXPR_TEXT_SIZE] = {'\0'};
+  size_t length = 0;
+
+  if (current_char(parser) == '"') {
+    if (!parse_string_text(parser, &text, &length)) return false;
+
+    char *data = malloc(length + 1u); // +1 for `\0`
+    if (data == NULL)
+      return parser_fail(parser, "Unable to allocate instruction string argument");
+    memcpy(data, text, length + 1u); // +1 to also copy `\0`
+    arg->value = (Value) {
+      .type = TYPE_STRING,
+      .as.string = {
+        .data = data,
+        .base = data,
+        .length = length,
+        .immutable_ref = true,
+        .nul_terminated = true,
+      },
+    };
+    return true;
+  }
+
+  if (current_char(parser) == '(' || current_char(parser) == ')')
+    return parser_fail(parser, "(instruction) arguments must be literal strings or numbers");
+
+  while (!is_atom_delimiter(parser)) {
+    if (length >= sizeof(text) - 1u) // -1 becuause 1 byte is reserved for final `\0`
+      return parser_fail(parser, "Instruction argument is too long");
+    text[length] = current_char(parser);
+    length++;
+    advance(parser);
+  }
+  if (length == 0)
+    return parser_fail(parser, "(instruction) arguments must be literal strings or numbers");
+  text[length] = '\0';
+
+  String atom = {
+    .data = text,
+    .base = text,
+    .length = length,
+    .nul_terminated = true,
+  };
+  if (!is_number_start(atom))
+    return parser_fail(parser, "(instruction) arguments must be literal strings or numbers");
+
+  Value number = {0};
+  switch (parse_number_text(atom, TYPE_VOID, &number)) {
+    case NUMBER_PARSE_OK:
+      break;
+    case NUMBER_PARSE_INVALID:
+      return parser_fail(parser, "Invalid instruction numeric literal");
+    case NUMBER_PARSE_INVALID_EXPONENT:
+      return parser_fail(parser, "Invalid instruction numeric exponent");
+    case NUMBER_PARSE_OUT_OF_RANGE:
+      return parser_fail(parser, "Instruction numeric literal out of range");
+    case NUMBER_PARSE_TOO_LONG:
+      return parser_fail(parser, "Instruction numeric literal too long");
+    default:
+      return parser_fail(parser, "Unknown instruction numeric parsing error");
+  }
+  arg->value = number;
+  return true;
+}
+
+// Collect a generic instruction in encounter order. The host, not the parser,
+// interprets its name and typed arguments. All partial storage is retained in
+// the temporary metadata container and freed if parsing later fails.
+static bool parse_instruction(Parser *parser, ParsedExpressions *result) {
+  size_t start_position = parser->position;
+  size_t start_line = parser->line;
+  size_t start_column = parser->column;
+
+  advance(parser); // `(`
+  if (!skip_layout(parser)) return false;
+  const char keyword[] = "instruction";
+  // -1 to exclude `\0` coming from C string literal
+  for (size_t i = 0; i < sizeof(keyword) - 1u; ++i) advance(parser);
+  if (!skip_layout(parser)) return false;
+
+  if (current_char(parser) != '"')
+    return parser_fail(parser, "(instruction) expects a literal string name");
+
+  char name[EXPR_TEXT_SIZE] = {'\0'};
+  size_t name_length = 0;
+  if (!parse_string_text(parser, &name, &name_length)) return false;
+  if (name_length == 0 || strlen(name) != name_length)
+    return parser_fail(parser, "(instruction) name must be nonempty and contain no null bytes");
+
+  ProgramMetadata *metadata = parser->metadata;
+  if (metadata->instructions_count >= (SIZE_MAX / sizeof(*metadata->instructions)))
+    return parser_fail(parser, "Too many program instructions");
+
+  // Extend array.
+  size_t count = metadata->instructions_count;
+  ProgramInstruction *expanded = realloc(
+    metadata->instructions,
+    (count + 1u) * sizeof(*metadata->instructions)
+  );
+  if (expanded == NULL)
+    return parser_fail(parser, "Unable to allocate program instruction");
+
+  // Append new instruction to the instructions array.
+  metadata->instructions = expanded;
+  ProgramInstruction *instruction = &expanded[count];
+  *instruction = (ProgramInstruction) {0};
+  metadata->instructions_count = count + 1u;
+
+  // Register instruction name.
+  instruction->name = malloc(name_length + 1u); // +1 for `\0`
+  if (instruction->name == NULL)
+    return parser_fail(parser, "Unable to allocate instruction name");
+  memcpy(instruction->name, name, name_length + 1u); // +1 to copy `\0`
+
+  // If source mapping is enabled add source location information.
+  if (parser->interpreter->storage.expression_source_locations != NULL) {
+    instruction->has_source_location = true;
+    instruction->source_location = (ExpressionSourceLocation) {
+      .source_id = parser->source_id,
+      .byte_offset = (uint32_t)start_position,
+      .line = (uint32_t)start_line,
+      .column = (uint32_t)start_column,
+    };
+  }
+
+  // Collect instruction arguments.
+  for (;;) {
+    if (!skip_layout(parser)) return false;
+    if (parser->position >= parser->length)
+      return parser_fail(parser, "Unterminated (instruction) list");
+    if (current_char(parser) == ')') {
+      advance(parser);
+      *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
+      return true;
+    }
+
+    if (instruction->argc >= (SIZE_MAX / sizeof(*instruction->args)))
+      return parser_fail(parser, "Too many instruction arguments");
+
+    // Add instruction argument.
+    size_t argc = instruction->argc;
+    ProgramMetadataArg *args = realloc(
+      instruction->args,
+      (argc + 1u) * sizeof(*instruction->args)
+    );
+    if (args == NULL)
+      return parser_fail(parser, "Unable to allocate instruction argument");
+    instruction->args = args;
+    instruction->args[argc] = (ProgramMetadataArg) {0};
+    instruction->argc = argc + 1u;
+    if (!parse_instruction_arg(parser, &instruction->args[argc])) return false;
+  }
+}
+
 static bool include_fail_at(
   Parser *parser,
   size_t position,
@@ -489,7 +665,7 @@ static bool include_fail_at(
 //   name         = "../lib/settings.lisp"
 //
 // The directory prefix is everything in `parser->path` up to and including
-// its last '/' character, excluding the source file’s own name:
+// its last `/` character, excluding the source file’s own name:
 //
 //   directory prefix = "/home/user/scripts/"
 //   directory_length = 19 // Includes the trailing `/`.
@@ -545,7 +721,7 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
   size_t include_line = parser->line;
   size_t include_column = parser->column;
 
-  advance(parser); // '('
+  advance(parser); // `(`
   if (!skip_layout(parser)) return false;
 
   const char keyword[] = "include";
@@ -567,7 +743,7 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
 
   if (current_char(parser) != ')')
     return parser_fail(parser, "(include) expects exactly one literal string path");
-  advance(parser); // ')'
+  advance(parser); // `)`
 
   char *path = include_path(parser, name);
   if (path == NULL) return parser_fail(parser, "Unable to allocate include path");
@@ -689,6 +865,7 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
     .is_included = true,
     .source_id = source_id,
     .includes = &context,
+    .metadata = parser->metadata,
     .line = 1,
     .column = 1,
     .depth = parser->depth,
@@ -781,6 +958,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
 
   // Expand `(include)` in place. No directive expression is allocated.
   if (is_include(parser)) return parse_include(parser, result);
+  if (is_instruction(parser)) return parse_instruction(parser, result);
 
   uint32_t index = EXPR_NONE;
   bool parsed = false;
@@ -813,7 +991,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
 
 // Parse a sequence at the program root or inside a list. Each member can
 // contribute an empty, single-expression, or multi-expression sibling range.
-// A list consumes its closing ')'; the program root ends at end of input.
+// A list consumes its closing `)`; the program root ends at end of input.
 static bool parse_sequence(Parser *parser, bool in_list, ParsedExpressions *result) {
   *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
 
@@ -844,12 +1022,15 @@ static bool parse_source_impl(
   size_t length,
   const char *path,
   IncludeContext *includes,
+  ProgramMetadata *metadata,
   char (*error)[ERR_MSG_SIZE],
   ParseDiagnostic *diagnostic
 ) {
   if (error == NULL) return false;
   (*error)[0] = '\0';
   if (diagnostic != NULL) *diagnostic = (ParseDiagnostic) {0};
+  if (metadata != NULL) free_program_metadata(metadata);
+  ProgramMetadata collected = {0};
 
   if (
     interpreter == NULL ||
@@ -889,6 +1070,7 @@ static bool parse_source_impl(
     .length = length,
     .path = path,
     .includes = includes,
+    .metadata = &collected,
     .line = 1,
     .column = 1,
     .error = error,
@@ -902,8 +1084,11 @@ static bool parse_source_impl(
   ParsedExpressions expressions = { .first = EXPR_NONE, .last = EXPR_NONE };
   if (!parse_sequence(&parser, false, &expressions)) {
     clean_expressions(interpreter);
+    free_program_metadata(&collected);
     return false;
   }
+  if (metadata != NULL) *metadata = collected;
+  else free_program_metadata(&collected);
   return true;
 }
 
@@ -913,7 +1098,7 @@ bool parse_source(
   size_t length,
   char (*error)[ERR_MSG_SIZE]
 ) {
-  return parse_source_impl(interpreter, source, length, NULL, NULL, error, NULL);
+  return parse_source_impl(interpreter, source, length, NULL, NULL, NULL, error, NULL);
 }
 
 bool parse_source_with_includes_diagnostic(
@@ -925,19 +1110,16 @@ bool parse_source_with_includes_diagnostic(
   char (*error)[ERR_MSG_SIZE],
   ParseDiagnostic *diagnostic
 ) {
-  // For stdin, relative includes resolve against the current directory.
-  const char *path = source_path;
-  if (path != NULL && strcmp(path, "/dev/stdin") == 0) path = NULL;
-
-  IncludeFrame root = {0};
-  IncludeContext context = { .registry = registry };
-  struct stat info = {0};
-  if (source_path != NULL && stat(source_path, &info) == 0) {
-    root = (IncludeFrame) { .device = info.st_dev, .inode = info.st_ino };
-    context.active = &root;
-  }
-
-  return parse_source_impl(interpreter, source, length, path, &context, error, diagnostic);
+  return parse_source_with_includes_diagnostic_metadata(
+    interpreter,
+    source,
+    length,
+    source_path,
+    registry,
+    NULL,
+    error,
+    diagnostic
+  );
 }
 
 bool parse_source_with_includes(
@@ -956,5 +1138,48 @@ bool parse_source_with_includes(
     registry,
     error,
     NULL
+  );
+}
+
+bool parse_source_with_metadata(
+  Interpreter *interpreter,
+  const char *source,
+  size_t length,
+  ProgramMetadata *metadata,
+  char (*error)[ERR_MSG_SIZE]
+) {
+  return parse_source_impl(interpreter, source, length, NULL, NULL, metadata, error, NULL);
+}
+
+bool parse_source_with_includes_diagnostic_metadata(
+  Interpreter *interpreter,
+  const char *source,
+  size_t length,
+  const char *source_path,
+  SourceRegistry *registry,
+  ProgramMetadata *metadata,
+  char (*error)[ERR_MSG_SIZE],
+  ParseDiagnostic *diagnostic
+) {
+  const char *path = source_path;
+  if (path != NULL && strcmp(path, "/dev/stdin") == 0) path = NULL;
+
+  IncludeFrame root = {0};
+  IncludeContext context = { .registry = registry };
+  struct stat info = {0};
+  if (source_path != NULL && stat(source_path, &info) == 0) {
+    root = (IncludeFrame) { .device = info.st_dev, .inode = info.st_ino };
+    context.active = &root;
+  }
+
+  return parse_source_impl(
+    interpreter,
+    source,
+    length,
+    path,
+    &context,
+    metadata,
+    error,
+    diagnostic
   );
 }

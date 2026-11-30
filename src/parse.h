@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include "expression.h"
+#include "program-metadata.h"
 #include "source-registry.h"
 
 // Parse source into the global `expressions` and `expression_allocations` tables.
@@ -51,6 +52,35 @@ bool parse_source_with_includes_diagnostic(
   size_t length,
   const char *source_path,
   SourceRegistry *registry,
+  char (*error)[ERR_MSG_SIZE],
+  ParseDiagnostic *diagnostic
+);
+
+// Like `parse_source()`, but also return parse-time (instruction) declarations.
+// The caller owns `metadata` and releases it with `free_program_metadata()`.
+// It must be zero-initialized before first use. Re-parsing clears its old
+// contents; parsing failure leaves both metadata and expressions empty.
+// Passing NULL discards collected instructions, while still removing them
+// from the parsed expression tree.
+bool parse_source_with_metadata(
+  Interpreter *interpreter,
+  const char *source,
+  size_t length,
+  ProgramMetadata *metadata,
+  char (*error)[ERR_MSG_SIZE]
+);
+
+// Like `parse_source_with_includes_diagnostic()`, with optional instruction
+// metadata output. Instructions from included files are collected in encounter
+// order. Source locations are retained only if the expression map is enabled;
+// `source_id` refers to the same `SourceRegistry` used for expression locations.
+bool parse_source_with_includes_diagnostic_metadata(
+  Interpreter *interpreter,
+  const char *source,
+  size_t length,
+  const char *source_path,
+  SourceRegistry *registry,
+  ProgramMetadata *metadata,
   char (*error)[ERR_MSG_SIZE],
   ParseDiagnostic *diagnostic
 );
