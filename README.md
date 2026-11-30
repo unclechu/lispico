@@ -31,6 +31,7 @@ See [examples](examples), they are also used as regression tests.
   * [Deferred expressions (`defer`)](#deferred-expressions)
   * [Shebang support](#shebang-support)
   * [Parse-time includes](#parse-time-includes)
+  * [**TODO**: Parse-time extensions](#todo-parse-time-extensions)
   * [File I/O](#file-io)
   * [Environment variables](#environment-variables)
   * [Sleep functions](#sleep-functions)
@@ -77,8 +78,18 @@ See [examples](examples), they are also used as regression tests.
   * Documentation: Document execution semantics, resource limits,
     and supported language syntax
 
+  * **TODO**: [Parse-time extensions](#todo-parse-time-extensions)
+    + [ ] Generic `(instruction)` collection and program metadata
+    + [ ] Parser-owned `(instruction "include-once")`
+    + [ ] Compile-time flags (`-D`) and conditional expression splicing
+    + [ ] AST macros (`(macro)` and `(expand-macro)`)
+    + [ ] Optional macro-expansion source traces and safeguards
+
   * Compilation parsed expressions to binary
     + Support compiling to binary and evaluating binaries (skipping parsing step)
+    + Preserve host-facing instructions in compiled program metadata, while
+      conditionals, macro definitions, expansion calls, and included sources
+      have already been resolved to final expressions
     + Binary format: Validate loaded binaries
       (version, sizes, expression indexes, allocation references)
 
@@ -2484,6 +2495,10 @@ features:
   Included from main.lisp:1:1
   ```
 
+  **TODO:** Repeated includes currently always expand again. A future
+  `(instruction "include-once")` will suppress repeated inclusions of files
+  that opt in; see [parse-time extensions](#todo-parse-time-extensions).
+
 - <a id="file-io"></a>File I/O
 
   These functions are implemented in the optional desktop module
@@ -3412,12 +3427,347 @@ capacities defined in `constants.h`. Embedded applications may provide
 smaller buffers or use a different memory layout without modifying the parser
 or evaluator.
 
+**TODO:** The desktop executable will allocate its symbol table after parsing
+when the proposed `(instruction "symbols-capacity" N)` is available. That
+requires allowing a parser configuration with no symbol table yet; the current
+`configure_interpreter_storage()` rejects `symbols == NULL`. See
+[parse-time extensions](#todo-parse-time-extensions). Other storage tables
+remain host-provided.
+
 Automatic table growth is not yet supported. It is a separate planned feature.
+
+## <a id="todo-parse-time-extensions"></a>TODO: Parse-time extensions
+
+**TODO — design only; none of the operations in this section are implemented.**
+The existing [parse-time `(include)`](#parse-time-includes) is the model for
+these extensions: parsing can produce **zero, one, or multiple sibling
+expressions** at any expression-list position without inserting an implicit
+`(do)` scope. The intended parse-time constructs are deliberately limited and
+visibly distinct from ordinary runtime calls:
+
+| Planned construct                      | Purpose                                                                   |
+| ---                                    | ---                                                                       |
+| `(include "PATH")`                     | **Already implemented:** splice source expressions from a file.           |
+| `(instruction "NAME" [ARG…])`          | Extract program/host instructions; some instructions also affect parsing. |
+| `(when-defined "NAME" EXPR…)`          | Include its expressions only when a compile-time flag is defined.         |
+| `(when-not-defined "NAME" EXPR…)`      | Include its expressions only when a compile-time flag is absent.          |
+| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                                      |
+| `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.                    |
+
+These are **parser operations, not native functions or evaluator special
+forms**. They do not execute at runtime and cannot be invoked through
+`(call)`. They should be recognized explicitly by the parser, not by
+searching ordinary function calls for macro names. Unlike a general-purpose
+compile-time interpreter, their arguments have deliberately restricted
+semantics. The final expression table contains only the expressions that
+remain after include expansion, conditional selection, and macro expansion.
+
+### TODO: Generic instructions and program metadata
+
+An instruction is declared using a literal name and zero or more literal
+arguments:
+
+```lisp
+(instruction "symbols-capacity" 4096)
+(instruction "print-result")
+(instruction "custom-host-option" "value" 123)
+```
+
+As with `(include)`, instruction arguments are **not evaluated as runtime
+Lispico expressions**. Initially, only directly written literal strings and
+numeric values are intended. Dynamic arguments such as
+`(str "symbols" "-capacity")` or `(+ 2048 2048)` would be parsing errors, even
+if they would return a valid name or value at runtime. Instruction names must be
+string literals. The instruction nodes themselves do not remain in the final
+expression table.
+
+The parser collects instructions **generically**, without needing to know
+about every name and without interpreting host-specific settings. A proposed
+C representation is:
+
+```c
+typedef struct {
+  char *name;
+  ProgramMetadataArg *args;
+  size_t argc;
+} ProgramInstruction;
+
+typedef struct {
+  ProgramInstruction *instructions;
+  size_t instructions_count;
+} ProgramMetadata;
+
+void free_program_metadata(ProgramMetadata *ptr);
+```
+
+`ProgramMetadataArg` will represent the type and value of one parsed literal
+argument. The exact tagged representation and memory ownership rules remain
+implementation details. `instructions_count` is deliberately specific so
+`ProgramMetadata` can gain other fields without an ambiguous `count`.
+Metadata allocation and cleanup must be independent of expression allocations
+and evaluation-lifetime GC. Instruction ordering and repeated declarations
+should be preserved for the host to interpret. Where source mapping is
+enabled, an instruction should also retain an optional source location and
+include provenance, enabling the host to report an error at its declaration.
+
+The parser normally **does not validate instruction meanings**. The host can
+ignore unknown instructions, apply known ones, or reject unsupported values.
+The important exception is a parser-owned instruction such as `include-once`,
+whose meaning must be recognized during parsing. Host-facing instructions must
+be preserved alongside the final expressions when a program is compiled to
+binary, so hosts loading that binary can make the same configuration decisions.
+Parser-only state such as the macro registry, include-once tracking and
+compile-time flag definitions is not required for runtime evaluation.
+
+#### TODO: Example host instructions
+
+`(instruction "symbols-capacity" 4096)` requests a symbol-table capacity. The
+parser records `4096`; it **does not** allocate, resize, round, or validate the
+symbol table’s size. The desktop host is intended to choose the declared
+capacity, or the default `SYMBOL_CAPACITY` when no instruction is present,
+then allocate its symbol table with `malloc()` **after parsing** and before
+evaluation. The desktop host should validate the chosen capacity against
+Lispico’s current power-of-two hash-table requirement and report a useful
+error if invalid. Another host may ignore the instruction or apply a
+different allocation policy. This is a requested capacity, not a parser-
+mandated minimum or a request for automatic table growth.
+
+The storage configuration API will need a small lifecycle adjustment for that
+workflow. `InterpreterStorage` already has a `Symbol *symbols` field that can
+hold `NULL`, but **the current** `configure_interpreter_storage()` rejects a
+null symbol-table pointer. The planned parse-first workflow must allow
+expression and parser storage to be configured while the symbol table is
+absent, and attach/configure the symbols before evaluation; it must not
+require parsing the entire source twice or reallocating a live symbol table.
+
+`(instruction "print-result")` requests the host’s final-result printing
+behavior, equivalent in intent to the existing desktop `--print-result`
+option:
+
+```lisp
+(instruction "print-result")
+(+ 123 321)
+```
+
+The desktop host would print the usual final result representation for that
+program even without `--print-result`; the parser and evaluator do not print
+anything merely because the instruction exists. Hosts without such an output
+facility may ignore it. CLI-option precedence and conflicting/duplicate
+instruction handling should be specified as part of the host implementation,
+not hard-coded into the generic parser.
+
+### TODO: Include-once instruction
+
+A file may opt out of repeated inclusion with:
+
+```lisp
+; lib/math.lisp
+(instruction "include-once")
+(fn "square" (args "n") (* n n))
+```
+
+```lisp
+(include "lib/math.lisp")
+(include "lib/math.lisp") ; Does not insert the same definitions again.
+```
+
+This is a **parser-owned** instruction and only affects the source file in
+which it appears; other files continue to follow existing repeated-include
+semantics. The parser should track included file identities separately from
+source-registry entries, preferably using the existing POSIX device/inode
+identity used for circular-include detection, so aliases through hard or
+symbolic links do not defeat include-once. A file that has declared
+`include-once` must be skipped on later inclusion, including an attempt to
+re-enter it through an active include chain. Ordinary circular includes
+without this opt-in must still fail. The directive should take effect as it
+is encountered, rather than only when parsing the entire file finishes.
+The placement rule for the directive and handling of any incomplete first
+parse should be made explicit during implementation.
+
+### TODO: Compile-time flags and conditional expressions
+
+Introduce a separate CLI option such as `-DDEBUG` (and optionally a long
+`--define` spelling) to define flags for **parsing only**:
+
+```sh
+lispico -DDEBUG -DASSERTIONS program.lisp
+```
+
+Flags are initially presence-only: a name is either defined or not defined.
+Unlike `--var`, `-D` does **not** create a runtime symbol or imply any runtime
+value. Neither ordinary runtime variables nor arbitrary runtime expressions
+are consulted when selecting branches.
+
+```lisp
+(when-defined "DEBUG"
+  (println "Debug mode enabled"))
+
+(when-not-defined "DEBUG"
+  (println "Release mode"))
+
+(when-defined "ASSERTIONS"
+  (assert (== result 42))
+  (assert (> limit 0)))
+```
+
+A selected conditional contributes its body’s **zero or more expressions as
+siblings** at the conditional’s position, just like `(include)`. A disabled
+conditional contributes no expressions and does not process nested includes,
+instructions, macro declarations or expansions inside the excluded body.
+The parser still has to recognize enough syntactic structure to skip that
+body correctly. Nesting conditionals is allowed, and their flag-name
+arguments are literal strings. No implicit `(do)` scope is introduced.
+
+These forms are the intended way to omit development-only assertions from a
+compiled Pico program. There is **no proposed** `strip-assertions` instruction:
+`(assert)` is an ordinary native function that may be invoked dynamically
+through `(call)`, so rewriting all assertion calls at parse time would be
+incomplete and inconsistent.
+
+### TODO: AST macros and explicit expansion
+
+Macros are **parse-time syntactic templates**, not functions. A macro must be
+defined before it is expanded during the same forward parsing traversal,
+including when its definition comes from an earlier `(include)`; no separate
+pre-scan or second parsing pass is planned. The `(args ...)` declaration is
+**mandatory**, even for a macro with zero parameters:
+
+```lisp
+(macro "no-args" (args)
+  (println "Hello"))
+```
+
+Everything after `(args ...)` belongs to the macro’s body. Those expressions
+are expanded **as written**, without an implicit `(do)` wrapper. The macro
+name is a literal string and expansion is always explicit:
+
+```lisp
+(macro "foo" (args "a" "b")
+  (* a 2)
+  (* b 4)
+  (+ a 5))
+
+(+ 10 (expand-macro "foo" 20 30))
+```
+
+The expansion is equivalent to:
+
+```lisp
+(+ 10 (* 20 2) (* 30 4) (+ 20 5))
+```
+
+The three generated expressions are **siblings inside the enclosing argument
+list**; they are not collapsed into one expression and do not introduce a
+new scope. As with `(include)`, this can happen anywhere an expression list
+accepts sibling expressions. If a scope is desired, the macro author writes
+`(do ...)` explicitly:
+
+```lisp
+(macro "scoped-foo" (args "a" "b")
+  (do
+    (* a 2)
+    (* b 4)
+    (+ a 5)))
+```
+
+Expansion substitutes **complete parsed expression nodes**, not text
+fragments or substrings inside strings. An argument replaces each matching
+parameter occurrence in the macro body, including a function-name position.
+Substitution happens syntactically; no argument is evaluated while parsing.
+For example:
+
+```lisp
+(macro "smth" (args "foo" "bar" "baz")
+  (defer (do
+    (baz "done")))
+  (set bar foo))
+
+(do
+  (var "test" 123)
+  (expand-macro "smth" 321 "test" println))
+```
+
+Expands to:
+
+```lisp
+(do
+  (var "test" 123)
+  (defer (do
+    (println "done")))
+  (set "test" 321))
+```
+
+A repeated parameter duplicates its argument’s expression tree. This means
+an argument may be **evaluated more than once at runtime**:
+
+```lisp
+(macro "twice" (args "x") (+ x x))
+(expand-macro "twice" (some-function))
+; Expands to (+ (some-function) (some-function)).
+```
+
+Macro names are kept in a parse-time namespace: a macro is **not** callable
+through `(call)` and a plain `(foo ...)` form remains an ordinary runtime
+call, not an implicit macro expansion. Macro expansion should validate the
+argument count and the structural validity of the resulting AST. Definitions
+and `(expand-macro)` calls disappear from the final expression table; the
+resulting expanded expressions participate in ordinary runtime scope and
+control-flow semantics.
+
+#### TODO: Expansion diagnostics and resource limits
+
+With optional source mapping enabled, generated expressions should preserve
+provenance for both the macro definition and expansion site (and retain
+original locations for argument-derived expressions where useful). Evaluation
+failures can then report an expansion trace along with existing include
+traces, for example:
+
+```text
+[FAIL] Evaluation failed: macros.lisp:3:3: (assert) assertion failed
+Expanded from main.lisp:1:1
+```
+
+Parsing failures during expansion should similarly identify the offending
+macro and its call site. With source mapping disabled, no source buffers or
+expansion-location tables should be required for evaluation.
+
+Inlining deliberately trades runtime function-call overhead for more parsed
+expressions and potentially larger compiled binaries. The parser must apply
+expression/allocation capacity checks to the **expanded** tree, reject
+recursive macro expansion cycles, and impose an expansion-depth limit to
+avoid unbounded expansion. An initial implementation need not provide
+hygienic renaming, implicit temporary variables, variadic parameters, or a
+general-purpose compile-time evaluator.
+
+### TODO: Implementation order and compiled-program behavior
+
+1. Generic `(instruction)` extraction, `ProgramMetadata` ownership/cleanup,
+   optional locations, and the parser/host storage lifecycle needed to inspect
+   metadata before allocating the desktop symbol table.
+2. Parser-owned `(instruction "include-once")` with file-identity and recursive
+   include tests.
+3. `-D` compile-time definitions and `(when-defined)` /
+   `(when-not-defined)` expression splicing, including skipped-body behavior.
+4. Macro definitions and explicit `(expand-macro)` expansion, including
+   multi-expression substitution and declaration-before-use enforcement.
+5. Expansion provenance, diagnostics, recursion/size limits, and regression
+   coverage for includes, conditionals, macros, and source-map-disabled mode.
+
+Compiling to a Lispico binary should serialize the **already expanded final
+expression tree** and any host-facing `ProgramMetadata` instructions. The
+Pico or another embedding host can inspect that metadata and choose how to
+configure storage and execution. Runtime evaluation need not contain the
+parser, macro expansion machinery, or command-line compile-time flags; debug
+source/expansion maps may be optional binary sections.
 
 ## Command-line interface
 
 The desktop interpreter parses its command line without third-party argument
 parsing libraries. The reusable parser is in `src/parse-cli-args.{c,h}`.
+
+**TODO:** Compile-time `-DNAME` flags are planned and are **not** listed among
+currently supported options below. See
+[compile-time conditions](#todo-parse-time-extensions).
 
 ```text
 Usage: lispico [OPTIONS] [SOURCE_FILE] [-- SCRIPT_ARGS…]
