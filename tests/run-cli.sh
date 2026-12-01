@@ -245,6 +245,78 @@ run_case 'requested capacity fits 520 CLI definitions' 0 \
   $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
   -p "$TMP_DIR/symbol-capacity.lisp" "${capacity_cli_args[@]}"
 
+# The desktop host reads this instruction after parsing and before evaluation.
+printf '(instruction "print-result") (+ 123 321)\n' > "$TMP_DIR/print-result-instruction.lisp"
+printf '(instruction "print-result") (exit 7)\n' > "$TMP_DIR/print-result-exit.lisp"
+printf '(instruction "print-result") (arr 1 2)\n' > "$TMP_DIR/print-result-array.lisp"
+printf '(instruction "print-result") (println "hello")\n' > "$TMP_DIR/print-result-empty.lisp"
+printf '(instruction "print-result" 1) 42\n' > "$TMP_DIR/print-result-extra-arg.lisp"
+printf '(instruction "print-result" "yes") 42\n' > "$TMP_DIR/print-result-string-arg.lisp"
+printf '(instruction "print-result") (instruction "print-result") 42\n' \
+  > "$TMP_DIR/print-result-duplicate.lisp"
+printf '(instruction "print-result")\n' > "$TMP_DIR/print-result-included.lisp"
+printf '(include "print-result-included.lisp") 42\n' \
+  > "$TMP_DIR/print-result-include-main.lisp"
+printf '(include "print-result-extra-arg.lisp") 42\n' \
+  > "$TMP_DIR/print-result-include-invalid.lisp"
+printf '(when-defined "PRINT" (instruction "print-result")) 42\n' \
+  > "$TMP_DIR/print-result-conditional.lisp"
+printf '(instruction "unknown-instruction") 42\n' \
+  > "$TMP_DIR/print-result-unknown.lisp"
+
+printf 'Testing print-result host instruction…\n'
+run_case 'print-result instruction enables output' 0 \
+  $'SYM_VARIABLE(TYPE_U32(444))\n' '' "$TMP_DIR/print-result-instruction.lisp"
+run_case 'print-result instruction works without source mapping' 0 \
+  $'SYM_VARIABLE(TYPE_U32(444))\n' '' \
+  --no-source-map "$TMP_DIR/print-result-instruction.lisp"
+run_case 'explicit -p still enables printing' 0 \
+  $'SYM_VARIABLE(TYPE_U32(444))\n' '' \
+  -p "$TMP_DIR/print-result-instruction.lisp"
+run_case 'explicit --no-print-result overrides instruction' 0 '' '' \
+  --no-print-result "$TMP_DIR/print-result-instruction.lisp"
+run_case 'explicit --no-print-result last wins' 0 '' '' \
+  -p --no-print-result "$TMP_DIR/print-result-instruction.lisp"
+run_case 'explicit -p after --no-print-result wins' 0 \
+  $'SYM_VARIABLE(TYPE_U32(444))\n' '' \
+  --no-print-result -p "$TMP_DIR/print-result-instruction.lisp"
+run_case 'explicit --print-result after --no-print-result wins' 0 \
+  $'SYM_VARIABLE(TYPE_U32(444))\n' '' \
+  --no-print-result --print-result "$TMP_DIR/print-result-instruction.lisp"
+run_case 'explicit --no-print-result without instruction' 0 '' '' \
+  --no-print-result "$TMP_DIR/stdin.lisp"
+run_case 'print-result instruction preserves exit code' 7 $'SYM_EMPTY\n' '' \
+  "$TMP_DIR/print-result-exit.lisp"
+run_case 'print-result instruction prints array' 0 \
+  $'SYM_ARRAY(ARRAY(TYPE_U32, [1, 2]))\n' '' \
+  "$TMP_DIR/print-result-array.lisp"
+run_case 'print-result instruction prints empty result' 0 $'hello\nSYM_EMPTY\n' '' \
+  "$TMP_DIR/print-result-empty.lisp"
+run_case 'print-result instruction from included file' 0 \
+  $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  "$TMP_DIR/print-result-include-main.lisp"
+run_case 'host ignores unrecognized instruction' 0 '' '' \
+  "$TMP_DIR/print-result-unknown.lisp"
+run_case 'excluded print-result instruction has no effect' 0 '' '' \
+  "$TMP_DIR/print-result-conditional.lisp"
+run_case 'selected print-result instruction enables output' 0 \
+  $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -DPRINT "$TMP_DIR/print-result-conditional.lisp"
+run_case 'reject print-result argument' 1 '' 'expected no arguments' \
+  "$TMP_DIR/print-result-extra-arg.lisp"
+run_case 'reject print-result string argument' 1 '' 'expected no arguments' \
+  "$TMP_DIR/print-result-string-arg.lisp"
+run_case 'reject duplicate print-result instruction' 1 '' 'declared more than once' \
+  "$TMP_DIR/print-result-duplicate.lisp"
+run_case 'invalid print-result source location' 1 '' \
+  "$TMP_DIR/print-result-extra-arg.lisp:1:1" \
+  "$TMP_DIR/print-result-extra-arg.lisp"
+run_case 'invalid print-result in included file has include trace' 1 '' \
+  'Included from' "$TMP_DIR/print-result-include-invalid.lisp"
+run_case 'invalid print-result without source map' 1 '' \
+  'expected no arguments' \
+  --no-source-map "$TMP_DIR/print-result-extra-arg.lisp"
+
 printf 'Testing CLI source selection and result printing…\n'
 run_case 'no print result by default' 0 '' '' "$TMP_DIR/stdin.lisp"
 run_case 'print final result' 0 $'SYM_VARIABLE(TYPE_U32(123))\n' '' \

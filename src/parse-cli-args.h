@@ -26,6 +26,7 @@ typedef struct {
 typedef struct {
   const char *source_file; // Defaults to `/dev/stdin`.
   bool print_result;
+  bool print_result_explicit; // True when a CLI option selected either state.
   bool with_source_map; // Enabled by default; disabled by `--no-source-map`.
   uint32_t source_context_before; // Number of preceding source lines (default: 3).
   const char *source_highlight; // NULL means environment setting or default “bat”.

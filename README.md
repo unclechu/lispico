@@ -3442,8 +3442,8 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 
 **TODO — further parse-time extensions remain.** Generic `(instruction)`
 collection, parser-owned `include-once`, compile-time conditions, and desktop
-`symbols-capacity` handling are implemented. Desktop `print-result` instruction
-handling and AST macros remain planned.
+`symbols-capacity` and `print-result` handling are implemented. AST macros
+remain planned.
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
 expressions** at any expression-list position without inserting an implicit
@@ -3591,9 +3591,9 @@ previously collected metadata when parsing again, and leave the metadata empty
 on parsing failure. `free_program_metadata()` is safe to call repeatedly and
 never cleans parsed expressions or symbol storage. The existing parser entry
 points continue to work, discarding collected instructions automatically.
-The desktop executable now collects and releases metadata and recognizes the
-`symbols-capacity` instruction. Other host instructions, including
-`print-result`, are still collected without being applied.
+The desktop executable collects and releases metadata and recognizes both
+`symbols-capacity` and `print-result`. Unknown host instructions are collected
+without being applied.
 
 The parser **does not interpret host-specific instruction meanings**. The
 host can ignore unknown instructions, apply known ones, or reject unsupported
@@ -3640,22 +3640,33 @@ ignore this instruction or apply another storage policy. The value is an exact
 requested capacity, **not** a minimum and not a request for automatic growth.
 It must eventually be preserved as metadata in compiled binaries.
 
-`(instruction "print-result")` is collected today, but its desktop host
-behavior remains **TODO**. It is intended to request final-result printing
-behavior, equivalent in intent to the existing desktop `--print-result`
-option:
+`(instruction "print-result")` enables final-result printing in the desktop
+host, without requiring the `-p` / `--print-result` CLI option. It takes **no
+arguments** and may occur in the main source, an included file, or a selected
+compile-time conditional branch:
 
 ```lisp
 (instruction "print-result")
 (+ 123 321)
 ```
 
-The desktop host would print the usual final result representation for that
-program even without `--print-result`; the parser and evaluator do not print
-anything merely because the instruction exists. Hosts without such an output
-facility may ignore it. CLI-option precedence and conflicting/duplicate
-instruction handling should be specified as part of the host implementation,
-not hard-coded into the generic parser.
+The desktop executable prints `SYM_VARIABLE(TYPE_U32(444))` for this program.
+It uses the same result formatter as the CLI `-p` option, including for
+`SYM_EMPTY`, arrays, and explicit `(exit)` results. The instruction does not
+change the exit status or cause evaluation failures to print a final result.
+The parser and evaluator do not interpret this host instruction; other hosts
+can ignore it.
+
+The desktop host rejects arguments and duplicate `print-result` instructions,
+even when declarations originate from different included files. Invalid
+instructions receive source-location and include-chain diagnostics when source
+mapping is enabled. Excluded compile-time branches have no effect.
+
+The source instruction supplies a **default**: explicit `-p` or
+`--print-result` enables final-result printing, while explicit
+`--no-print-result` suppresses it, even if the source declares the instruction.
+When both CLI options are supplied, the last one wins. If neither CLI option
+nor the source instruction is present, the result is not printed.
 
 ### Include-once instruction (implemented)
 
@@ -3938,9 +3949,11 @@ general-purpose compile-time evaluator.
    `(when-not-defined)` expression splicing, including skipped-body behavior.
 4. **Done:** Desktop host application of `(instruction "symbols-capacity" N)`
    using a host-owned dynamically allocated symbol table.
-5. Macro definitions and explicit `(expand-macro)` expansion, including
+5. **Done:** Desktop host application of `(instruction "print-result")`,
+   including CLI overrides and validation.
+6. Macro definitions and explicit `(expand-macro)` expansion, including
    multi-expression substitution and declaration-before-use enforcement.
-6. Expansion provenance, diagnostics, recursion/size limits, and regression
+7. Expansion provenance, diagnostics, recursion/size limits, and regression
    coverage for includes, conditionals, macros, and source-map-disabled mode.
 
 Compiling to a Lispico binary should serialize the **already expanded final
@@ -3962,6 +3975,7 @@ Options:
   -s, --source-file FILE         Read source from FILE (or “-” for stdin)
       --source-file=FILE         Alternative form for the source path
   -p, --print-result             Print the final evaluation result
+      --no-print-result          Suppress final-result printing
   -DNAME, -D NAME                Define a compile-time flag (repeatable)
       --define NAME              Long form of -D (also --define=NAME)
       --no-source-map            Use expression indices instead of line and column
@@ -4148,9 +4162,13 @@ The process launcher is in `src/source-highlight.{c,h}`.
 
 The interpreter **does not print the final result by default**. Printing from
 explicit functions such as `(println)` still works. Use `-p` or
-`--print-result` to display the result of normal evaluation or `(exit)`, using
-the usual `SYM_VARIABLE(…)`, `SYM_ARRAY(…)`, or `SYM_EMPTY` representation.
-The flag does not change the program’s exit status or evaluation error output.
+`--print-result`, or place `(instruction "print-result")` in the source, to
+display the result of normal evaluation or `(exit)`, using the usual
+`SYM_VARIABLE(…)`, `SYM_ARRAY(…)`, or `SYM_EMPTY` representation. Use
+`--no-print-result` to suppress the final result even when the source includes
+the instruction. Explicit CLI options override the source instruction; when
+both CLI options are supplied, the last wins. These settings do not change the
+program’s exit status or evaluation error output.
 
 ### Initial variables
 

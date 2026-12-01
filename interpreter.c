@@ -152,7 +152,42 @@ static bool resolve_symbol_capacity(
   return true;
 }
 
-static void print_symbols_capacity_failure(
+// The desktop host treats this instruction as a zero-argument toggle.
+// As with symbol capacity, duplicate declarations are rejected rather than
+// silently picking one from an include or a selected compile-time branch.
+static bool resolve_print_result(
+  const ProgramMetadata *metadata,
+  bool *print_result,
+  const ProgramInstruction **invalid_instruction,
+  const char **reason
+) {
+  *print_result = false;
+  *invalid_instruction = NULL;
+  *reason = NULL;
+
+  const ProgramInstruction *instruction = metadata->instructions;
+  while (instruction != NULL) {
+    if (strcmp(instruction->name, "print-result") == 0) {
+      *invalid_instruction = instruction;
+
+      if (*print_result) {
+        *reason = "instruction is declared more than once";
+        return false;
+      }
+      if (instruction->argc != 0) {
+        *reason = "expected no arguments";
+        return false;
+      }
+
+      *print_result = true;
+    }
+    instruction = instruction->next;
+  }
+  return true;
+}
+
+static void print_program_instruction_failure(
+  const char *instruction_name,
   const char *reason,
   const ProgramInstruction *instruction,
   const SourceRegistry *registry,
@@ -168,13 +203,19 @@ static void print_symbols_capacity_failure(
     location != NULL ? get_source_file(registry, location->source_id) : NULL;
 
   if (file == NULL) {
-    fprintf(stderr, "[FAIL] Invalid (instruction \"symbols-capacity\"): %s\n", reason);
+    fprintf(
+      stderr,
+      "[FAIL] Invalid (instruction \"%s\"): %s\n",
+      instruction_name,
+      reason
+    );
     return;
   }
 
   fprintf(
     stderr,
-    "[FAIL] Invalid (instruction \"symbols-capacity\"): %s:%" PRIu32 ":%" PRIu32 ": %s\n",
+    "[FAIL] Invalid (instruction \"%s\"): %s:%" PRIu32 ":%" PRIu32 ": %s\n",
+    instruction_name,
     file->path,
     location->line,
     location->column,
@@ -425,7 +466,7 @@ int main(int argc, char **argv) {
     goto done;
   }
 
-  // Resolve the host instruction only after all includes and compile-time
+  // Resolve host instructions only after all includes and compile-time
   // conditions have been parsed. The parser does not allocate symbol storage.
   uint32_t symbol_capacity = SYMBOL_CAPACITY;
   const ProgramInstruction *invalid_instruction = NULL;
@@ -436,7 +477,8 @@ int main(int argc, char **argv) {
     &invalid_instruction,
     &capacity_error
   )) {
-    print_symbols_capacity_failure(
+    print_program_instruction_failure(
+      "symbols-capacity",
       capacity_error,
       invalid_instruction,
       &source_registry,
@@ -447,6 +489,35 @@ int main(int argc, char **argv) {
     exit_code = 1;
     goto done;
   }
+
+  bool source_print_result = false;
+  const ProgramInstruction *invalid_print_instruction = NULL;
+  const char *print_error = NULL;
+  if (!resolve_print_result(
+    &program_metadata,
+    &source_print_result,
+    &invalid_print_instruction,
+    &print_error
+  )) {
+    print_program_instruction_failure(
+      "print-result",
+      print_error,
+      invalid_print_instruction,
+      &source_registry,
+      &cli,
+      source_highlight,
+      source_highlight_sh
+    );
+    exit_code = 1;
+    goto done;
+  }
+
+  // An explicit CLI setting wins over the instruction; otherwise the source
+  // instruction supplies the default.
+  bool print_result =
+    cli.print_result_explicit
+      ? cli.print_result
+      : source_print_result;
 
   symbol_storage = malloc((size_t)symbol_capacity * sizeof(*symbol_storage));
   if (symbol_storage == NULL) {
@@ -474,7 +545,7 @@ int main(int argc, char **argv) {
     case EVAL_OK:
     case EVAL_EXIT:
       if (eval_outcome.kind == EVAL_EXIT) exit_code = eval_outcome.as.exit_code;
-      if (!cli.print_result) goto done;
+      if (!print_result) goto done;
       const char *shown_symbol_kind = show_SymbolKind(eval_outcome.result.kind);
 
       switch (eval_outcome.result.kind) {

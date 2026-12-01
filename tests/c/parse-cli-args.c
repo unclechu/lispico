@@ -16,6 +16,7 @@ typedef struct {
   const char *expected_error;
   const char *expected_source;
   bool expected_print_result;
+  bool expected_print_result_explicit;
   bool expected_without_source_map;
   int expected_raw_args_start; // 0 means argc (no standalone `--`).
   size_t expected_definitions;
@@ -52,6 +53,7 @@ static void run_parse_test(
     ok = (
       strcmp(options.source_file, expected_source) == 0 &&
       options.print_result == test->expected_print_result &&
+      options.print_result_explicit == test->expected_print_result_explicit &&
       options.with_source_map == !test->expected_without_source_map &&
       options.raw_args_start == expected_raw_args_start &&
       options.definition_count == test->expected_definitions &&
@@ -65,10 +67,11 @@ static void run_parse_test(
   snprintf(
     actual,
     sizeof(actual),
-    "status=%d, source=%s, print=%d, map=%d, raw=%d, definitions=%zu, error=%s",
+    "status=%d, source=%s, print=%d, explicit=%d, map=%d, raw=%d, definitions=%zu, error=%s",
     status,
     options.source_file != NULL ? options.source_file : "(null)",
     options.print_result,
+    options.print_result_explicit,
     options.with_source_map,
     options.raw_args_start,
     options.definition_count,
@@ -397,8 +400,28 @@ int main(void) {
     { .name = "long equals source option", .argv = {"lispico", "--source-file=-file"},
       .expected_status = CLI_PARSE_OK, .expected_source = "-file" },
     { .name = "grouped print and source", .argv = {"lispico", "-ps", "script.lisp"},
-      .expected_status = CLI_PARSE_OK, .expected_print_result = true,
+      .expected_status = CLI_PARSE_OK,
+      .expected_print_result = true,
+      .expected_print_result_explicit = true,
       .expected_source = "script.lisp" },
+    { .name = "explicit long print-result",
+      .argv = {"lispico", "--print-result"},
+      .expected_status = CLI_PARSE_OK,
+      .expected_print_result = true,
+      .expected_print_result_explicit = true },
+    { .name = "explicit no-print-result",
+      .argv = {"lispico", "--no-print-result"},
+      .expected_status = CLI_PARSE_OK,
+      .expected_print_result_explicit = true },
+    { .name = "no-print-result wins when last",
+      .argv = {"lispico", "-p", "--no-print-result"},
+      .expected_status = CLI_PARSE_OK,
+      .expected_print_result_explicit = true },
+    { .name = "print-result wins when last",
+      .argv = {"lispico", "--no-print-result", "-p"},
+      .expected_status = CLI_PARSE_OK,
+      .expected_print_result = true,
+      .expected_print_result_explicit = true },
     { .name = "grouped print and help", .argv = {"lispico", "-ph"},
       .expected_status = CLI_PARSE_HELP },
     { .name = "long help", .argv = {"lispico", "--help", "--bad"},
@@ -406,10 +429,14 @@ int main(void) {
     { .name = "short help", .argv = {"lispico", "-h"},
       .expected_status = CLI_PARSE_HELP },
     { .name = "options after positional source", .argv = {"lispico", "script.lisp", "-p"},
-      .expected_status = CLI_PARSE_OK, .expected_source = "script.lisp",
-      .expected_print_result = true },
+      .expected_status = CLI_PARSE_OK,
+      .expected_source = "script.lisp",
+      .expected_print_result = true,
+      .expected_print_result_explicit = true },
     { .name = "raw arguments", .argv = {"lispico", "-p", "--", "--help", "--var"},
-      .expected_status = CLI_PARSE_OK, .expected_print_result = true,
+      .expected_status = CLI_PARSE_OK,
+      .expected_print_result = true,
+      .expected_print_result_explicit = true,
       .expected_raw_args_start = 3 },
     { .name = "raw arguments immediately after executable",
       .argv = {"lispico", "--", "script.lisp"}, .expected_status = CLI_PARSE_OK,

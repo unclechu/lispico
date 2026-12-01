@@ -470,6 +470,12 @@ CliParseStatus parse_cli_args(
 
     if (strcmp(arg, "--print-result") == 0) {
       options->print_result = true;
+      options->print_result_explicit = true;
+      continue;
+    }
+    if (strcmp(arg, "--no-print-result") == 0) {
+      options->print_result = false;
+      options->print_result_explicit = true;
       continue;
     }
 
@@ -670,7 +676,10 @@ CliParseStatus parse_cli_args(
       if (strchr(arg + 1, 'h') != NULL) return CLI_PARSE_HELP;
 
       for (size_t j = 1; arg[j] != '\0'; ++j) {
-        if (arg[j] == 'p') options->print_result = true;
+        if (arg[j] == 'p') {
+          options->print_result = true;
+          options->print_result_explicit = true;
+        }
         if (arg[j] == 's') {
           if (i + 1 >= argc)
             return cli_error(error, error_size, "option “-s” requires a file path");
@@ -731,6 +740,7 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "  -s, --source-file FILE         Read source from FILE (or “-” for stdin)\n"
     "      --source-file=FILE         Alternative form for the source path\n"
     "  -p, --print-result             Print the final evaluation result\n"
+    "      --no-print-result          Suppress final-result printing\n"
     "  -DNAME, -D NAME                Define a compile-time flag (repeatable)\n"
     "      --define NAME              Long form of -D (also --define=NAME)\n"
     "      --no-source-map            Use expression indices instead of line and column\n"
