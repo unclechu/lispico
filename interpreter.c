@@ -100,6 +100,103 @@ static void eval_settings_cb(EvalSettingsInterface *interface) {
     interface->report_failure(interface, fail_msg);
 }
 
+// The parser collects host instructions without interpreting their names.
+// This desktop host recognizes exactly one symbol-table capacity declaration.
+static bool resolve_symbol_capacity(
+  const ProgramMetadata *metadata,
+  uint32_t *capacity,
+  const ProgramInstruction **invalid_instruction,
+  const char **reason
+) {
+  bool found = false;
+  *capacity = SYMBOL_CAPACITY;
+  *invalid_instruction = NULL;
+  *reason = NULL;
+
+  const ProgramInstruction *instruction = metadata->instructions;
+  while (instruction != NULL) {
+    if (strcmp(instruction->name, "symbols-capacity") == 0) {
+      *invalid_instruction = instruction;
+
+      if (found) {
+        *reason = "instruction is declared more than once";
+        return false;
+      }
+      found = true;
+
+      if (instruction->argc != 1) {
+        *reason = "expected exactly one u32 argument";
+        return false;
+      }
+      if (instruction->args == NULL || instruction->args->value.type != TYPE_U32) {
+        *reason = "capacity must be a u32 literal";
+        return false;
+      }
+
+      uint32_t requested = instruction->args->value.as.u32;
+      if (requested == 0 || (requested & (requested - 1u)) != 0) {
+        *reason = "capacity must be a positive power of two";
+        return false;
+      }
+      #if SIZE_MAX <= UINT32_MAX
+        if (requested > (SIZE_MAX / sizeof(Symbol))) {
+          *reason = "capacity exceeds the host allocation size limit";
+          return false;
+        }
+      #endif
+
+      *capacity = requested;
+    }
+    instruction = instruction->next;
+  }
+  return true;
+}
+
+static void print_symbols_capacity_failure(
+  const char *reason,
+  const ProgramInstruction *instruction,
+  const SourceRegistry *registry,
+  const CliOptions *cli,
+  SourceHighlightMode source_highlight,
+  const char *source_highlight_sh
+) {
+  const ExpressionSourceLocation *location =
+    (instruction != NULL && instruction->has_source_location)
+      ? &instruction->source_location
+      : NULL;
+  const SourceFile *file =
+    location != NULL ? get_source_file(registry, location->source_id) : NULL;
+
+  if (file == NULL) {
+    fprintf(stderr, "[FAIL] Invalid (instruction \"symbols-capacity\"): %s\n", reason);
+    return;
+  }
+
+  fprintf(
+    stderr,
+    "[FAIL] Invalid (instruction \"symbols-capacity\"): %s:%" PRIu32 ":%" PRIu32 ": %s\n",
+    file->path,
+    location->line,
+    location->column,
+    reason
+  );
+  print_source_highlight(
+    stderr,
+    file->source,
+    file->length,
+    location,
+    cli->source_context_before,
+    "lisp",
+    source_highlight,
+    source_highlight_sh
+  );
+  print_source_include_trace(
+    stderr,
+    registry,
+    location->source_id
+  );
+}
+
 int main(int argc, char **argv) {
   CliOptions cli = {0};
   char parse_error[ERR_MSG_SIZE] = {'\0'};
@@ -155,12 +252,11 @@ int main(int argc, char **argv) {
     }
   }
 
-  // Host-provided fixed-capacity interpreter storage.
-  // Static storage keeps these tables off the C call stack.
+  // Parser and evaluator tables remain host-provided. The symbol table is
+  // allocated after parsing, using the optional program instruction.
   static Expression expression_storage[EXPR_CAPACITY] = {0};
   static ExpressionSourceLocation expression_source_location_storage[EXPR_CAPACITY] = {0};
   static ExpressionAllocation expression_allocation_storage[EXPR_ALLOCATION_CAPACITY] = {0};
-  static Symbol symbol_storage[SYMBOL_CAPACITY] = {0};
   static EvalRuntimeAllocation runtime_allocation_storage[EVAL_RUNTIME_ALLOCATION_CAPACITY] = {0};
   static uint32_t deferred_expression_storage[EVAL_DEFER_CAPACITY] = {0};
 
@@ -176,8 +272,8 @@ int main(int argc, char **argv) {
     .expression_allocations = expression_allocation_storage,
     .expression_allocation_capacity = EXPR_ALLOCATION_CAPACITY,
 
-    .symbols = symbol_storage,
-    .symbol_capacity = SYMBOL_CAPACITY,
+    .symbols = NULL,
+    .symbol_capacity = 0,
 
     .runtime_allocations = runtime_allocation_storage,
     .runtime_allocation_capacity = EVAL_RUNTIME_ALLOCATION_CAPACITY,
@@ -196,6 +292,8 @@ int main(int argc, char **argv) {
 
   int exit_code = 0;
   SourceRegistry source_registry = { .dynamic = true };
+  ProgramMetadata program_metadata = {0};
+  Symbol *symbol_storage = NULL;
 
   Array argv_as_Array = {
     .element_type = TYPE_STRING,
@@ -275,7 +373,6 @@ int main(int argc, char **argv) {
   }
 
   ParseDiagnostic parse_diagnostic = {0};
-  ProgramMetadata program_metadata = {0};
   if (!parse_source_with_includes_diagnostic_metadata_definitions(
     &interpreter,
     source,
@@ -324,6 +421,49 @@ int main(int argc, char **argv) {
     } else {
       fprintf(stderr, "[FAIL] Parsing failed: %s\n", parse_error);
     }
+    exit_code = 1;
+    goto done;
+  }
+
+  // Resolve the host instruction only after all includes and compile-time
+  // conditions have been parsed. The parser does not allocate symbol storage.
+  uint32_t symbol_capacity = SYMBOL_CAPACITY;
+  const ProgramInstruction *invalid_instruction = NULL;
+  const char *capacity_error = NULL;
+  if (!resolve_symbol_capacity(
+    &program_metadata,
+    &symbol_capacity,
+    &invalid_instruction,
+    &capacity_error
+  )) {
+    print_symbols_capacity_failure(
+      capacity_error,
+      invalid_instruction,
+      &source_registry,
+      &cli,
+      source_highlight,
+      source_highlight_sh
+    );
+    exit_code = 1;
+    goto done;
+  }
+
+  symbol_storage = malloc((size_t)symbol_capacity * sizeof(*symbol_storage));
+  if (symbol_storage == NULL) {
+    fprintf(
+      stderr,
+      "[FAIL] Unable to allocate %" PRIu32 " symbol-table entries (OOM?)\n",
+      symbol_capacity
+    );
+    exit_code = 1;
+    goto done;
+  }
+  if (!configure_interpreter_symbol_storage(
+    &interpreter,
+    symbol_storage,
+    symbol_capacity
+  )) {
+    fprintf(stderr, "[FAIL] Unable to attach symbol-table storage\n");
     exit_code = 1;
     goto done;
   }
@@ -432,6 +572,7 @@ int main(int argc, char **argv) {
     clean_evaluation(&interpreter);
     clean_symbols(&interpreter);
     clean_expressions(&interpreter);
+    free(symbol_storage);
     clean_source_registry(&source_registry);
     free(argv_as_Array.data);
     free(args_as_Array.data);

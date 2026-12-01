@@ -101,6 +101,53 @@ int main(void) {
   assert(interpreter.storage.expressions == expression_storage);
   assert(interpreter.storage.symbols == symbol_storage);
 
+  // Parse without a symbol table, then attach host-owned storage once.
+  Interpreter partial_interpreter = {0};
+  InterpreterStorage parser_storage = storage;
+  parser_storage.symbols = NULL;
+  parser_storage.symbol_capacity = 0;
+  assert(configure_interpreter_storage(&partial_interpreter, &parser_storage));
+  assert(partial_interpreter.storage.symbols == NULL);
+  assert(partial_interpreter.storage.symbol_capacity == 0);
+
+  source = "(instruction \"symbols-capacity\" 512) (+ 10 5)";
+  assert(parse_source(&partial_interpreter, source, strlen(source), &error));
+  assert(partial_interpreter.expression_count > 0);
+
+  // Evaluation cannot start until symbol storage has been attached.
+  outcome = evaluate(&partial_interpreter, NULL, NULL);
+  assert(outcome.kind == EVAL_FAIL);
+  assert(partial_interpreter.expression_count > 0);
+
+  static Symbol late_symbol_storage[512] = {0};
+  assert(!configure_interpreter_symbol_storage(&partial_interpreter, NULL, 512));
+  assert(!configure_interpreter_symbol_storage(&partial_interpreter, late_symbol_storage, 0));
+  assert(!configure_interpreter_symbol_storage(&partial_interpreter, late_symbol_storage, 3));
+
+  late_symbol_storage[0].kind = SYM_VARIABLE;
+  assert(configure_interpreter_symbol_storage(&partial_interpreter, late_symbol_storage, 512));
+  assert(late_symbol_storage[0].kind == SYM_EMPTY);
+  assert(partial_interpreter.storage.symbols == late_symbol_storage);
+  assert(partial_interpreter.storage.symbol_capacity == 512);
+  assert(!configure_interpreter_symbol_storage(&partial_interpreter, symbol_storage, 256));
+
+  outcome = evaluate(&partial_interpreter, NULL, NULL);
+  assert(outcome.kind == EVAL_OK);
+  assert(outcome.result.kind == SYM_VARIABLE);
+  assert(outcome.result.as.value.as.u32 == 15);
+
+  clean_evaluation(&partial_interpreter);
+  clean_symbols(&partial_interpreter);
+  clean_expressions(&partial_interpreter);
+
+  // A partial configuration must have BOTH a null pointer and zero capacity.
+  Interpreter invalid_interpreter = {0};
+  parser_storage.symbols = symbol_storage;
+  assert(!configure_interpreter_storage(&invalid_interpreter, &parser_storage));
+  parser_storage.symbols = NULL;
+  parser_storage.symbol_capacity = 256;
+  assert(!configure_interpreter_storage(&invalid_interpreter, &parser_storage));
+
   puts("Host-provided storage tests passed");
   return 0;
 }

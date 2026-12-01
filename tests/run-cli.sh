@@ -183,6 +183,68 @@ run_case 'reject -D value assignments' 1 '' 'do not accept values' -DDEBUG=1
 run_case 'reject --define value assignments' 1 '' 'do not accept values' --define=DEBUG=1
 run_case 'reject -D when followed by an option' 1 '' 'cannot start with a dash' -D -p
 
+# Symbol storage is allocated after parsing, using host-facing metadata.
+printf '(instruction "symbols-capacity" 1024) 42\n' > "$TMP_DIR/symbol-capacity.lisp"
+printf '(instruction "symbols-capacity" 0) 42\n' > "$TMP_DIR/symbol-capacity-zero.lisp"
+printf '(instruction "symbols-capacity" 3) 42\n' > "$TMP_DIR/symbol-capacity-not-power-of-two.lisp"
+printf '(instruction "symbols-capacity" "1024") 42\n' > "$TMP_DIR/symbol-capacity-string.lisp"
+printf '(instruction "symbols-capacity" -4) 42\n' > "$TMP_DIR/symbol-capacity-negative.lisp"
+printf '(instruction "symbols-capacity" 1024 2048) 42\n' > "$TMP_DIR/symbol-capacity-many-args.lisp"
+printf '(instruction "symbols-capacity") 42\n' > "$TMP_DIR/symbol-capacity-no-args.lisp"
+printf '(instruction "symbols-capacity" 1024) (instruction "symbols-capacity" 2048) 42\n' \
+  > "$TMP_DIR/symbol-capacity-duplicate.lisp"
+printf '(when-defined "BIG" (instruction "symbols-capacity" 1024)) 42\n' \
+  > "$TMP_DIR/symbol-capacity-conditional.lisp"
+printf '(include "symbol-capacity.lisp") 42\n' > "$TMP_DIR/symbol-capacity-included.lisp"
+printf '(include "symbol-capacity-not-power-of-two.lisp") 42\n' \
+  > "$TMP_DIR/symbol-capacity-included-invalid.lisp"
+
+printf 'Testing symbol-table capacity instruction…\n'
+run_case 'default symbol capacity unchanged' 0 $'SYM_VARIABLE(TYPE_U32(123))\n' '' \
+  -p "$TMP_DIR/stdin.lisp"
+run_case 'host uses declared symbol capacity' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p "$TMP_DIR/symbol-capacity.lisp"
+run_case 'host uses capacity with no source map' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  --no-source-map -p "$TMP_DIR/symbol-capacity.lisp"
+run_case 'host resolves capacity from included file' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p "$TMP_DIR/symbol-capacity-included.lisp"
+run_case 'host ignores excluded capacity instruction' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p "$TMP_DIR/symbol-capacity-conditional.lisp"
+run_case 'host applies selected capacity instruction' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p -DBIG "$TMP_DIR/symbol-capacity-conditional.lisp"
+run_case 'reject zero symbol capacity' 1 '' 'positive power of two' \
+  "$TMP_DIR/symbol-capacity-zero.lisp"
+run_case 'reject non-power-of-two symbol capacity' 1 '' 'positive power of two' \
+  "$TMP_DIR/symbol-capacity-not-power-of-two.lisp"
+run_case 'reject string symbol capacity' 1 '' 'u32 literal' \
+  "$TMP_DIR/symbol-capacity-string.lisp"
+run_case 'reject negative symbol capacity' 1 '' 'u32 literal' \
+  "$TMP_DIR/symbol-capacity-negative.lisp"
+run_case 'reject multiple capacity arguments' 1 '' 'exactly one u32 argument' \
+  "$TMP_DIR/symbol-capacity-many-args.lisp"
+run_case 'reject absent capacity argument' 1 '' 'exactly one u32 argument' \
+  "$TMP_DIR/symbol-capacity-no-args.lisp"
+run_case 'reject duplicate capacity instruction' 1 '' 'declared more than once' \
+  "$TMP_DIR/symbol-capacity-duplicate.lisp"
+run_case 'report invalid capacity source location' 1 '' \
+  "$TMP_DIR/symbol-capacity-not-power-of-two.lisp:1:1" \
+  "$TMP_DIR/symbol-capacity-not-power-of-two.lisp"
+run_case 'report invalid capacity in included file' 1 '' \
+  'Included from' "$TMP_DIR/symbol-capacity-included-invalid.lisp"
+run_case 'report invalid capacity without source map' 1 '' \
+  'positive power of two' --no-source-map "$TMP_DIR/symbol-capacity-not-power-of-two.lisp"
+
+# Demonstrate that this changes the actual table capacity, not just metadata.
+capacity_cli_args=()
+for ((i = 0; i < 520; ++i)); do
+  capacity_cli_args+=(--var "capacity-var-$i" u32:1)
+done
+run_case 'default symbol capacity cannot fit 520 CLI definitions' 1 '' \
+  'symbol' -p "$TMP_DIR/stdin.lisp" "${capacity_cli_args[@]}"
+run_case 'requested capacity fits 520 CLI definitions' 0 \
+  $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+  -p "$TMP_DIR/symbol-capacity.lisp" "${capacity_cli_args[@]}"
+
 printf 'Testing CLI source selection and result printing…\n'
 run_case 'no print result by default' 0 '' '' "$TMP_DIR/stdin.lisp"
 run_case 'print final result' 0 $'SYM_VARIABLE(TYPE_U32(123))\n' '' \

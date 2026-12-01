@@ -9,8 +9,6 @@ bool configure_interpreter_storage(Interpreter *interpreter, const InterpreterSt
     storage->expression_capacity == 0 ||
     storage->expression_allocations == NULL ||
     storage->expression_allocation_capacity == 0 ||
-    storage->symbols == NULL ||
-    storage->symbol_capacity == 0 ||
     storage->runtime_allocations == NULL ||
     storage->runtime_allocation_capacity == 0 ||
     storage->deferred_expression_indices == NULL ||
@@ -28,8 +26,14 @@ bool configure_interpreter_storage(Interpreter *interpreter, const InterpreterSt
     )
   ) return false;
 
-  // Open-addressed symbol hashing requires a power-of-two capacity.
-  if ((storage->symbol_capacity & (storage->symbol_capacity - 1u)) != 0) return false;
+  // Parser-only configuration may omit symbol storage. Evaluation still
+  // requires a table, which the host can attach after inspecting metadata.
+  if ((storage->symbols == NULL) != (storage->symbol_capacity == 0)) return false;
+  if (
+    storage->symbol_capacity != 0 &&
+    // Power of 2 is a must.
+    (storage->symbol_capacity & (storage->symbol_capacity - 1u)) != 0
+  ) return false;
 
   #if SIZE_MAX <= UINT32_MAX
     if (
@@ -80,10 +84,11 @@ bool configure_interpreter_storage(Interpreter *interpreter, const InterpreterSt
     storage->expression_allocations,
     (size_t)storage->expression_allocation_capacity * sizeof(*storage->expression_allocations)
   );
-  wipe_memory(
-    storage->symbols,
-    (size_t)storage->symbol_capacity * sizeof(*storage->symbols)
-  );
+  if (storage->symbols != NULL)
+    wipe_memory(
+      storage->symbols,
+      (size_t)storage->symbol_capacity * sizeof(*storage->symbols)
+    );
   wipe_memory(
     storage->runtime_allocations,
     (size_t)storage->runtime_allocation_capacity * sizeof(*storage->runtime_allocations)
@@ -93,5 +98,34 @@ bool configure_interpreter_storage(Interpreter *interpreter, const InterpreterSt
     (size_t)storage->deferred_expression_capacity * sizeof(*storage->deferred_expression_indices)
   );
 
+  return true;
+}
+
+// Attach a host-owned symbol table after parsing, before evaluation.
+// This is not a resize: a table can be attached only once, while absent.
+bool configure_interpreter_symbol_storage(
+  Interpreter *interpreter,
+  Symbol *symbols,
+  uint32_t capacity
+) {
+  if (
+    interpreter == NULL ||
+    !interpreter->configured ||
+    interpreter->storage.symbols != NULL ||
+    interpreter->storage.symbol_capacity != 0 ||
+    interpreter->symbol_count != 0 ||
+    symbols == NULL ||
+    capacity == 0 ||
+    // Check for power of 2 requirement.
+    (capacity & (capacity - 1u)) != 0
+  ) return false;
+
+  #if SIZE_MAX <= UINT32_MAX
+    if (capacity > (SIZE_MAX / sizeof(*symbols))) return false;
+  #endif
+
+  wipe_memory(symbols, (size_t)capacity * sizeof(*symbols));
+  interpreter->storage.symbols = symbols;
+  interpreter->storage.symbol_capacity = capacity;
   return true;
 }

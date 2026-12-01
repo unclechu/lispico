@@ -3395,7 +3395,11 @@ The host application provides:
 * Deferred-expression index storage and its capacity.
 
 Storage is configured using `configure_interpreter_storage()` before parsing
-or evaluation.
+or evaluation. For a parse-first workflow, the host may configure
+`symbols == NULL` and `symbol_capacity == 0`, then call
+`configure_interpreter_symbol_storage()` after parsing, before evaluation. The
+symbol table can only be attached once; this is **not** a resizing mechanism.
+Evaluation with no symbol table fails safely.
 
 The host may use static, stack, or dynamically allocated memory. Each table
 has an independently configurable capacity.
@@ -3418,29 +3422,28 @@ registration, or evaluation operation to fail.
 * The host must keep all configured table buffers valid for the interpreter’s
   lifetime.
 * Host-provided table buffers must not overlap.
-* Configuration currently occurs once, before interpreter initialization.
+* Initial configuration occurs once, before parsing or evaluation. A symbol
+  table omitted during initial configuration may be attached once afterward.
 * Returned string values may reference interpreter-managed memory. The host
   must copy them before cleanup if their contents are needed afterward.
 
-The desktop executable uses statically allocated tables with the default
-capacities defined in `constants.h`. Embedded applications may provide
-smaller buffers or use a different memory layout without modifying the parser
-or evaluator.
-
-**TODO:** The desktop executable will allocate its symbol table after parsing
-when the proposed `(instruction "symbols-capacity" N)` is available. That
-requires allowing a parser configuration with no symbol table yet; the current
-`configure_interpreter_storage()` rejects `symbols == NULL`. See
-[parse-time extensions](#todo-parse-time-extensions). Other storage tables
-remain host-provided.
+The desktop executable uses static storage for its expression and evaluator
+tables, and allocates its symbol table using `malloc()` **after parsing**. Its
+symbol capacity is selected using `(instruction "symbols-capacity" N)`, or the
+default `SYMBOL_CAPACITY` when the instruction is absent. The desktop host frees
+the symbol table after evaluation cleanup. Embedded applications may provide
+static storage, ignore this host instruction, or use a different memory layout
+without modifying the parser or evaluator. See
+[parse-time extensions](#todo-parse-time-extensions).
 
 Automatic table growth is not yet supported. It is a separate planned feature.
 
 ## <a id="todo-parse-time-extensions"></a>TODO: Parse-time extensions
 
 **TODO — further parse-time extensions remain.** Generic `(instruction)`
-collection, parser-owned `include-once`, and compile-time conditions are
-implemented; host-side instruction application and AST macros are still planned.
+collection, parser-owned `include-once`, compile-time conditions, and desktop
+`symbols-capacity` handling are implemented. Desktop `print-result` instruction
+handling and AST macros remain planned.
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
 expressions** at any expression-list position without inserting an implicit
@@ -3588,8 +3591,9 @@ previously collected metadata when parsing again, and leave the metadata empty
 on parsing failure. `free_program_metadata()` is safe to call repeatedly and
 never cleans parsed expressions or symbol storage. The existing parser entry
 points continue to work, discarding collected instructions automatically.
-The desktop executable now collects and releases metadata, but it does not yet
-interpret any host instructions.
+The desktop executable now collects and releases metadata and recognizes the
+`symbols-capacity` instruction. Other host instructions, including
+`print-result`, are still collected without being applied.
 
 The parser **does not interpret host-specific instruction meanings**. The
 host can ignore unknown instructions, apply known ones, or reject unsupported
@@ -3603,32 +3607,41 @@ configuration decisions. Parser-only state such as the macro registry,
 include-once tracking and compile-time flag definitions will not be required for
 runtime evaluation.
 
-#### TODO: Example host instructions
+#### Desktop host instructions
 
-`(instruction "symbols-capacity" 4096)` requests a symbol-table capacity. The
-parser records `4096`; it **does not** allocate, resize, round, or validate the
-symbol table’s size. The desktop host is intended to choose the declared
-capacity, or the default `SYMBOL_CAPACITY` when no instruction is present,
-then allocate its symbol table with `malloc()` **after parsing** and before
-evaluation. The desktop host should validate the chosen capacity against
-Lispico’s current power-of-two hash-table requirement and report a useful
-error if invalid. Another host may ignore the instruction or apply a
-different allocation policy. This is a requested capacity, not a parser-
-mandated minimum or a request for automatic table growth.
+`(instruction "symbols-capacity" N)` requests an exact symbol-table capacity.
+The parser simply collects the literal; it does **not** interpret, allocate,
+resize, or round the table. The desktop host scans the collected metadata
+after parsing and uses the requested value, or the default `SYMBOL_CAPACITY`
+if the instruction is absent, to allocate the symbol table with `malloc()`.
+It attaches that table through `configure_interpreter_symbol_storage()` before
+evaluation and releases the host-owned allocation after evaluation cleanup.
+The source is parsed **once**, without allocating any symbol table first.
 
-**TODO:** The desktop host does not yet apply this instruction or allocate its
-symbol table dynamically; it presently collects metadata and retains the
-existing static storage. The storage configuration API will need a small
-lifecycle adjustment for the planned workflow. `InterpreterStorage` already
-has a `Symbol *symbols` field that can hold `NULL`, but **the current**
-`configure_interpreter_storage()` rejects a null symbol-table pointer. The
-planned parse-first workflow must allow expression and parser storage to be
-configured while the symbol table is absent, and attach/configure the symbols
-before evaluation; it must not require parsing the entire source twice or
-reallocating a live symbol table.
+```lisp
+(instruction "symbols-capacity" 4096)
 
-`(instruction "print-result")` is collected today but its host behavior is
-**TODO**. It is intended to request the host’s final-result printing
+(var "answer" 42)
+answer
+```
+
+The desktop host requires exactly one `u32` literal argument with a positive
+power-of-two value. Zero, negative or floating-point values, strings, missing
+or extra arguments, and repeated `symbols-capacity` instructions are errors.
+A capacity too large for the host’s allocation size or an unsuccessful
+`malloc()` also fails. With source mapping enabled, invalid instructions
+identify their source location, including the include chain when applicable.
+Without source mapping, the host still explains the error. A rejected
+instruction does not trigger evaluation.
+
+The instruction may occur in an included file or a selected compile-time
+branch. Instructions in excluded branches have no effect. Other hosts may
+ignore this instruction or apply another storage policy. The value is an exact
+requested capacity, **not** a minimum and not a request for automatic growth.
+It must eventually be preserved as metadata in compiled binaries.
+
+`(instruction "print-result")` is collected today, but its desktop host
+behavior remains **TODO**. It is intended to request final-result printing
 behavior, equivalent in intent to the existing desktop `--print-result`
 option:
 
@@ -3916,16 +3929,18 @@ general-purpose compile-time evaluator.
 
 ### TODO: Implementation order and compiled-program behavior
 
-1. Generic `(instruction)` extraction, `ProgramMetadata` ownership/cleanup,
-   optional locations, and the parser/host storage lifecycle needed to inspect
-   metadata before allocating the desktop symbol table.
+1. **Done:** Generic `(instruction)` extraction, `ProgramMetadata`
+   ownership/cleanup, optional locations, and parser/host storage configuration
+   for allocating the desktop symbol table after parsing.
 2. **Done:** Parser-owned `(instruction "include-once")` with file-identity
    and recursive include tests.
 3. **Done:** `-D` compile-time definitions and `(when-defined)` /
    `(when-not-defined)` expression splicing, including skipped-body behavior.
-4. Macro definitions and explicit `(expand-macro)` expansion, including
+4. **Done:** Desktop host application of `(instruction "symbols-capacity" N)`
+   using a host-owned dynamically allocated symbol table.
+5. Macro definitions and explicit `(expand-macro)` expansion, including
    multi-expression substitution and declaration-before-use enforcement.
-5. Expansion provenance, diagnostics, recursion/size limits, and regression
+6. Expansion provenance, diagnostics, recursion/size limits, and regression
    coverage for includes, conditionals, macros, and source-map-disabled mode.
 
 Compiling to a Lispico binary should serialize the **already expanded final

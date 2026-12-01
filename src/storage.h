@@ -252,8 +252,20 @@ typedef struct Interpreter {
 } Interpreter;
 
 // Bind host-provided storage to one interpreter instance.
-// The interpreter must initially be zero-initialized.
-bool configure_interpreter_storage(Interpreter *interpreter, const InterpreterStorage *storage);
+// The interpreter must initially be zero-initialized. Symbol storage may be
+// omitted for parsing only when its pointer is NULL and its capacity is zero.
+bool configure_interpreter_storage(
+  Interpreter *interpreter,
+  const InterpreterStorage *storage
+);
+
+// Attach a host-owned symbol table once, after a parser-only configuration.
+// A nonempty table cannot be replaced or resized. The host retains ownership.
+bool configure_interpreter_symbol_storage(
+  Interpreter *interpreter,
+  Symbol *symbols,
+  uint32_t capacity
+);
 
 static inline bool get_last_evaluation_value(Interpreter *interpreter, Datum *result) {
   if (interpreter->eval_outcome.result.kind == SYM_EMPTY) return false;
