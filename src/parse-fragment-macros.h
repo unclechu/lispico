@@ -1,6 +1,13 @@
 // Parse-time AST macros. This file is intentionally included by parse.c: it
 // shares the parser’s lexical primitives but owns no evaluator state.
 
+// Example of the two stages of expansion:
+//   (macro "twice" (args "x") (+ x x))
+//   (expand-macro "twice" (+ 1 2))
+// First parse the template and actual argument into temporary `MacroNode` trees.
+// Then bind `x` to `(+ 1 2)` and emit `(+ (+ 1 2) (+ 1 2))` into interpreter
+// storage. Only the emitted expressions are evaluated, not the macro machinery.
+
 #include "parse-fragment-definitions.h"
 
 #include <string.h>
@@ -41,6 +48,8 @@ PARSE_PRIVATE bool allocate_text(Parser *parser, const char *text, size_t length
 
 #undef PARSE_PRIVATE
 
+// Free a sibling chain and every child subtree, including partially parsed nodes.
+// For `(+ x x)`, this frees the list node, its three children and their text.
 static void free_macro_nodes(MacroNode *node) {
   while (node != NULL) {
     MacroNode *next = node->next;
@@ -55,6 +64,7 @@ static void free_macro_nodes(MacroNode *node) {
   }
 }
 
+// Free the formal names stored for a declaration such as `(args "a" "b")`.
 static void free_macro_parameters(MacroParameter *parameter) {
   while (parameter != NULL) {
     MacroParameter *next = parameter->next;
@@ -68,6 +78,8 @@ static void free_macro_parameters(MacroParameter *parameter) {
   }
 }
 
+// Release all stored `(macro …)` definitions after the parse. Emitted runtime
+// expressions have their own storage and do not depend on these templates.
 static void free_macro_context(MacroContext *context) {
   MacroDefinition *definition = context->first;
   while (definition != NULL) {
@@ -85,6 +97,9 @@ static void free_macro_context(MacroContext *context) {
   *context = (MacroContext) {0};
 }
 
+// Copy a macro name, parameter name or node text into independent owned storage.
+// For a literal `"hello"`, the five decoded bytes are copied, followed by `\0`.
+// This also allows templates to outlive the source buffers of included files.
 static bool copy_macro_text(
   Parser *parser,
   const char *text,
@@ -100,6 +115,8 @@ static bool copy_macro_text(
   return true;
 }
 
+// Capture the position before consuming a syntax node or a macro form.
+// A template `(+ x 1)` and its substituted argument retain distinct locations.
 static ExpressionSourceLocation macro_source_location(const Parser *parser) {
   return (ExpressionSourceLocation) {
     .source_id = parser->source_id,
@@ -111,6 +128,9 @@ static ExpressionSourceLocation macro_source_location(const Parser *parser) {
 
 // Parse a raw syntax tree, not an expression-table node. Parse-time operations
 // inside the syntax are deferred until the macro is actually expanded.
+// Parse one complete expression, e.g. `(+ x 1)`, `x`, `"hello"` or `42`.
+// Used for both macro body expressions and actual arguments of `(expand-macro …)`.
+// The caller owns `*result` even if parsing fails after allocating a node.
 static bool parse_macro_node(Parser *parser, MacroNode **result) {
   if (!skip_layout(parser)) return false;
   if (parser->position >= parser->length || current_char(parser) == ')')
@@ -121,6 +141,8 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
   *node = (MacroNode) { .location = macro_source_location(parser) };
   *result = node; // The owner retains partial nodes for cleanup on failure.
 
+  // Parse a list like `(+ x 1)`: store `+`, `x` and `1` as three sibling
+  // children. Nested lists are recursively parsed as single child nodes.
   if (current_char(parser) == '(') {
     if (parser->depth >= PARSER_MAX_DEPTH)
       return parser_fail(parser, "Maximum nesting depth exceeded");
@@ -137,6 +159,8 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
         parser->depth--;
         return true;
       }
+      // Parse the next complete child, e.g. `(* x 2)` in `(+ (* x 2) 1)`.
+      // On failure keep the partially allocated child reachable for cleanup.
       MacroNode *child = NULL;
       if (!parse_macro_node(parser, &child)) {
         if (child != NULL) {
@@ -151,6 +175,8 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
     }
   }
 
+  // Parse a string literal, e.g. `"x"`. Its decoded contents are stored
+  // as EXPR_STRING and never substituted as a parameter reference.
   char text[EXPR_TEXT_SIZE] = {'\0'};
   size_t length = 0;
   if (current_char(parser) == '"') {
@@ -160,6 +186,7 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
     return copy_macro_text(parser, text, length, &node->text);
   }
 
+  // Read an unquoted atom such as `x`, `+`, `42`, `-7` or `1.5`.
   while (!is_atom_delimiter(parser)) {
     if (length >= sizeof(text) - 1u) // -1 to exclude `\0`
       return parser_fail(parser, "Macro atom is too long");
@@ -175,6 +202,9 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
     .length = length,
     .nul_terminated = true,
   };
+  // Convert numeric atoms to the same typed payload used by ordinary expressions.
+  // For example, `42` becomes EXPR_U32; signed and floating-point values retain
+  // their bit representations in `data`.
   if (is_number_start(atom)) {
     Value number = {0};
     if (parse_number_text(atom, TYPE_VOID, &number) != NUMBER_PARSE_OK)
@@ -193,6 +223,8 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
     }
     return true;
   }
+  // Non-numeric atoms become EXPR_NAME nodes, e.g. `x` or `+`.
+  // Whether `x` is a parameter reference is decided later, during expansion.
   if (length >= SYMBOL_NAME_SIZE)
     return parser_fail(parser, "Macro name exceeds SYMBOL_NAME_SIZE");
   node->kind = EXPR_NAME;
@@ -200,6 +232,8 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
   return copy_macro_text(parser, text, length, &node->text);
 }
 
+// Look up the literal name `foo` from `(expand-macro "foo" …)` in the
+// parse-local registry. Ordinary runtime names are not looked up here.
 static const MacroDefinition* find_macro(
   const MacroContext *context,
   const char *name
@@ -212,6 +246,9 @@ static const MacroDefinition* find_macro(
   return NULL;
 }
 
+// Parse `"foo"` in `(macro "foo" …)` or `(expand-macro "foo" …)`,
+// or a quoted formal name such as `"a"` in `(args "a" "b")`.
+// Return the decoded name without quotes; reject empty names and embedded NULs.
 static bool parse_macro_name(Parser *parser, char **name) {
   if (current_char(parser) != '"')
     return parser_fail(parser, "Macro name must be a literal string");
@@ -224,6 +261,8 @@ static bool parse_macro_name(Parser *parser, char **name) {
 }
 
 // Parse macro definition like `(macro "foo" (args "a" "b" "c") expr…)`.
+// The definition is registered for later expansions, but emits no runtime
+// expression. A body can be empty, and `(args)` is required even with no parameters.
 static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
   ExpressionSourceLocation location = macro_source_location(parser);
   advance(parser); // `(`
@@ -242,7 +281,7 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
   else parser->macros->last->next = definition;
   parser->macros->last = definition;
 
-  // Parse macro name.
+  // Parse the literal name `"foo"` from `(macro "foo" (args …) …)`.
   if (!parse_macro_name(parser, &definition->name)) return false;
   if (find_macro(parser->macros, definition->name) != definition)
     return parser_fail(parser, "Macro is already defined");
@@ -254,7 +293,7 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
   advance(parser); // `(` of expected opening `(args)`
   if (!skip_layout(parser)) return false;
 
-  // Confirm `(args)` declaration.
+  // Confirm the `args` keyword in `(args "a" "b" "c")`.
   const char args_keyword[] = "args";
   // -1 to exclude `\0` coming from the C string literal.
   for (size_t i = 0; i < sizeof(args_keyword) - 1u; ++i) {
@@ -277,6 +316,8 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
       advance(parser);
       break;
     }
+    // Create one formal parameter and link it before parsing its name, so
+    // `free_macro_context()` can also release it if the name is invalid.
     MacroParameter *parameter = malloc(sizeof(*parameter));
     if (parameter == NULL)
       return parser_fail(parser, "Unable to allocate macro parameter");
@@ -298,7 +339,10 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
     definition->parameter_count++;
   }
 
-  // Parse all expressions of the macro body.
+  // Parse all expressions after `(args …)` up to the definition’s closing `)`.
+  // In `(macro "foo" (args "a") (* a 2) (+ a 5))`, the body is the sibling
+  // chain `(* a 2)` -> `(+ a 5)`, without an implicit `(do …)` wrapper.
+  // Any parse-time forms inside those expressions remain syntax until expansion.
   MacroNode *body_tail = NULL;
   for (;;) {
     if (!skip_layout(parser)) return false;
@@ -323,6 +367,8 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
   }
 }
 
+// Find the actual argument for an unquoted formal name. For bindings
+// `a` -> `20` and `b` -> `(+ 1 2)`, looking up `b` returns the list AST.
 static const MacroBinding* find_macro_binding(
   const MacroBinding *bindings,
   const char *name
@@ -337,6 +383,9 @@ static const MacroBinding* find_macro_binding(
 
 // Resolve a substituted argument only for an instruction’s restricted
 // literal grammar. No ordinary expressions are evaluated at parse time.
+// E.g. `(instruction "custom" n)` with `n` bound to `123` resolves to the
+// numeric node `123`. If `n` refers to an outer parameter, follow that binding
+// too. A list like `(+ 1 2)` is not evaluated into a literal here.
 static const MacroNode* macro_literal_argument(
   const MacroNode *node,
   const MacroBinding *bindings
@@ -352,6 +401,10 @@ static const MacroNode* macro_literal_argument(
   return node;
 }
 
+// Process an instruction AST such as `(instruction "custom" n)` produced by
+// `(macro "value" (args "n") (instruction "custom" n))`.
+// Expanding it with `123` records the instruction `custom` and the numeric
+// argument `123` in `ProgramMetadata`; it emits no runtime expression.
 static bool emit_macro_instruction(
   Parser *parser,
   const MacroNode *node,
@@ -382,6 +435,9 @@ static bool emit_macro_instruction(
     instruction->has_source_location = true;
     instruction->source_location = node->location;
   }
+  // The head is `instruction`, the second child is `"custom"`, and all
+  // remaining children are instruction arguments (e.g. `n`). Resolve bound
+  // names and require the resulting nodes to be literal strings or numbers.
   const MacroNode *source = name->next;
   while (source != NULL) {
     const MacroNode *value = macro_literal_argument(source, bindings);
@@ -429,6 +485,8 @@ static bool emit_macro_instruction(
     source = source->next;
   }
 
+  // A generated `(instruction "include-once")` obeys the same placement and
+  // argument restrictions as a directly parsed declaration.
   if (strcmp(instruction->name, "include-once") == 0) {
     if (instruction->argc != 0)
       return parser_fail(parser, "(instruction \"include-once\") takes no arguments");
@@ -445,6 +503,10 @@ static bool emit_macro_instruction(
 
 // Clone syntax for a macro definition generated by another macro. Parameters
 // declared by the new macro shadow names bound in the outer expansion.
+// Example: `(macro "generate" (args "n") (macro "inner" (args "x") (+ x n)))`.
+// `(expand-macro "generate" 30)` clones the inner body as `(+ x 30)`.
+// Its own parameter `x` stays an EXPR_NAME even if the outer macro binds `x`.
+// The new definition owns the cloned nodes, independently of the caller’s AST.
 static bool clone_macro_syntax(
   Parser *parser,
   const MacroNode *source,
@@ -453,6 +515,7 @@ static bool clone_macro_syntax(
   MacroNode **result
 ) {
   if (source->kind == EXPR_NAME) {
+    // Preserve references to the new definition’s own formal parameters.
     bool shadowed_name = false;
     for (
       const MacroParameter *parameter = shadowed;
@@ -477,6 +540,8 @@ static bool clone_macro_syntax(
       }
     }
   }
+  // Clone this one node and its children, not its `next` sibling. The caller
+  // constructs the sibling chain, so a substitution never consumes adjacent arguments.
   MacroNode *node = malloc(sizeof(*node));
   if (node == NULL)
     return parser_fail(parser, "Unable to allocate macro expression");
@@ -512,6 +577,10 @@ static bool clone_macro_syntax(
   return true;
 }
 
+// Register a `(macro …)` AST produced by an outer expansion rather than by
+// reading source characters. E.g. expanding `generate` with `30` registers
+// `(macro "inner" (args "x") (+ x 30))`, using the example above.
+// No expression is emitted now; a later `(expand-macro "inner" 12)` emits `(+ 12 30)`.
 static bool emit_macro_definition(
   Parser *parser,
   const MacroNode *node,
@@ -529,6 +598,8 @@ static bool emit_macro_definition(
   if (find_macro(parser->macros, name->text) != NULL)
     return parser_fail(parser, "Macro is already defined");
 
+  // The list children are `macro`, `"inner"`, `(args "x")`, then `(+ x n)`.
+  // The signature must be a list headed by the unquoted name `args`.
   const MacroNode *signature = name->next;
   if (
     signature == NULL ||
@@ -548,6 +619,8 @@ static bool emit_macro_definition(
   if (!copy_macro_text(parser, name->text, name->text_length, &definition->name))
     return false;
 
+  // Build formal parameters from the string nodes after the `args` head.
+  // In `(args "x" "y")`, only `x` and `y` enter the parameter list.
   MacroParameter *tail = NULL;
   for (
     const MacroNode *parameter_node = signature->first_child->next;
@@ -588,6 +661,8 @@ static bool emit_macro_definition(
     definition->parameter_count++;
   }
 
+  // Clone each expression following `(args …)`, substituting outer arguments
+  // but preserving names shadowed by the newly declared parameters.
   MacroNode *body_tail = NULL;
   for (
     const MacroNode *body = signature->next;
@@ -619,6 +694,8 @@ static bool emit_macro_node(
 
 // Preserve expansion sites while unwinding parser errors. The innermost site
 // is appended first; source registry buffers remain owned by the host.
+// For a failing inner expansion called from an outer macro, append the
+// inner call site before the outer one while `expand_macro()` returns false.
 static void record_macro_parse_trace(
   Parser *parser,
   ExpressionSourceLocation site
@@ -655,6 +732,9 @@ static void record_macro_parse_trace(
 // An expansion invocation retains parameter bindings pointing into syntax
 // trees owned by its caller. No argument is evaluated, copied as text, or
 // inserted into the final expression table until substitution occurs.
+// Example: `(macro "foo" (args "a" "b") (* a 2) (+ b 5))` and
+// `(expand-macro "foo" 20 30)` bind `a` -> `20`, `b` -> `30`, then emit
+// `(* 20 2)` and `(+ 30 5)` as siblings, not as children of a wrapper call.
 static bool expand_macro(
   Parser *parser,
   const MacroDefinition *definition,
@@ -664,6 +744,9 @@ static bool expand_macro(
   const MacroExpansionFrame *active,
   ParsedExpressions *result
 ) {
+  // Reject body recursion such as `(macro "loop" (args) (expand-macro "loop"))`
+  // as well as mutual recursion. Finite nested calls in actual arguments are
+  // handled separately by `emit_macro_node()`.
   const MacroExpansionFrame *frame = active;
   uint32_t depth = 0;
   while (frame != NULL) {
@@ -675,6 +758,8 @@ static bool expand_macro(
   if (depth >= PARSER_MAX_DEPTH)
     return parser_fail(parser, "Macro expansion depth exceeded");
 
+  // Count actual arguments, not the descendants of each argument AST.
+  // `(expand-macro "foo" (+ 1 2) 30)` supplies exactly two arguments.
   size_t count = 0;
   for (
     const MacroNode *argument = arguments;
@@ -686,6 +771,10 @@ static bool expand_macro(
   if (count != definition->parameter_count)
     return parser_fail(parser, "Macro argument count mismatch");
 
+  // Pair the formal names with the actual AST nodes in declaration order.
+  // Each binding borrows its argument and the caller’s environment. For
+  // `(expand-macro "inner" x)` in an outer template, `x` may be resolved later
+  // using `caller_bindings` rather than inner’s newly constructed bindings.
   MacroBinding *bindings = NULL;
   const MacroParameter *parameter = definition->parameters;
   const MacroNode *argument = arguments;
@@ -706,6 +795,9 @@ static bool expand_macro(
     argument = argument->next;
   }
 
+  // Record this invocation’s call and definition locations. All ordinary
+  // expressions emitted in this invocation can share this registry-owned trace;
+  // a nested invocation creates its own trace linked to this one.
   const MacroExpansionTrace *trace = active != NULL ? active->trace : NULL;
   if (
     parser->interpreter->storage.expression_source_locations != NULL &&
@@ -731,6 +823,9 @@ static bool expand_macro(
     .trace = trace,
   };
   *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
+  // Emit every body expression in order and splice its result into the output.
+  // A body containing `(* a 2)` and `(+ b 5)` emits two sibling ranges; an
+  // instruction, definition or unselected condition may emit an empty range.
   const MacroNode *body = definition->body;
   while (body != NULL) {
     ParsedExpressions added = { .first = EXPR_NONE, .last = EXPR_NONE };
@@ -739,6 +834,8 @@ static bool expand_macro(
     body = body->next;
   }
 
+  // Only free the temporary bindings here; the definition and argument trees
+  // still belong to their original owners.
   while (bindings != NULL) {
     MacroBinding *next = bindings->next;
     wipe_memory(bindings, sizeof(*bindings));
@@ -758,6 +855,9 @@ static bool expand_macro(
     return false;
 }
 
+// Expand a single temporary AST node into zero or more runtime expressions.
+// For `(+ x x)` with `x` bound to `(* 2 3)`, emit `(+ (* 2 3) (* 2 3))`.
+// Special parse-time forms are processed here instead of becoming runtime nodes.
 static bool emit_macro_node(
   Parser *parser,
   const MacroNode *node,
@@ -766,6 +866,9 @@ static bool emit_macro_node(
   ParsedExpressions *result
 ) {
   *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
+  // Only unquoted name nodes can be parameter references: `x` can be replaced
+  // by a complete AST, while `"x"` remains a literal string. Function-name
+  // positions are treated just like other name nodes.
   if (node->kind == EXPR_NAME) {
     const MacroBinding *binding = find_macro_binding(bindings, node->text);
     if (binding != NULL) {
@@ -790,6 +893,8 @@ static bool emit_macro_node(
 
   if (node->kind == EXPR_LIST) {
     const MacroNode *head = node->first_child;
+    // Expand a nested call stored in the body, e.g. `(expand-macro "inner" x)`.
+    // The string node names the macro; subsequent siblings are actual arguments.
     if (
       head != NULL &&
       head->kind == EXPR_NAME &&
@@ -817,12 +922,16 @@ static bool emit_macro_node(
         result
       );
     }
+    // `(instruction "custom" x)` and `(macro "inner" (args) 42)` have
+    // parse-time effects, but their wrappers contribute no runtime expressions.
     if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "instruction") == 0) {
       return emit_macro_instruction(parser, node, bindings);
     }
     if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "macro") == 0) {
       return emit_macro_definition(parser, node, bindings);
     }
+    // Process a generated include such as `(include "other.lisp")` when
+    // include-aware parsing is enabled. Its path must be a literal string.
     if (
       head != NULL &&
       head->kind == EXPR_NAME &&
@@ -852,6 +961,9 @@ static bool emit_macro_node(
         result
       );
     }
+    // Select a generated compile-time branch, e.g. `(when-defined "DEBUG" x)`.
+    // The flag name must be literal; only the selected body is emitted, with
+    // the current bindings and no additional list or runtime scope.
     if (
       head != NULL &&
       head->kind == EXPR_NAME &&
@@ -897,6 +1009,8 @@ static bool emit_macro_node(
   if (node->kind == EXPR_LIST && parser->depth >= PARSER_MAX_DEPTH)
     return parser_fail(parser, "Maximum nesting depth exceeded");
 
+  // Ordinary syntax becomes an interpreter expression here. Numeric data is
+  // copied directly; names and strings receive their own runtime text storage.
   uint32_t index = EXPR_NONE;
   if (!new_expression(parser, node->kind, &index)) return false;
   Expression *expression = &parser->interpreter->storage.expressions[index];
@@ -905,6 +1019,8 @@ static bool emit_macro_node(
     if (!allocate_text(parser, node->text, node->text_length, &expression->data))
       return false;
   }
+  // Preserve the template node’s location (or the supplied argument’s location)
+  // and associate the runtime expression with the active expansion trace.
   if (parser->interpreter->storage.expression_source_locations != NULL) {
     parser->interpreter->storage.expression_source_locations[index] = node->location;
     if (
@@ -919,6 +1035,8 @@ static bool emit_macro_node(
   }
   *result = (ParsedExpressions) { .first = index, .last = index };
 
+  // Emit children of an ordinary list such as `(+ x x)`. Each child may expand
+  // to multiple siblings, so append ranges rather than assuming one output node.
   if (node->kind == EXPR_LIST) {
     parser->depth++;
     ParsedExpressions children = { .first = EXPR_NONE, .last = EXPR_NONE };
@@ -938,6 +1056,9 @@ static bool emit_macro_node(
   return true;
 }
 
+// Parse a source-level call such as `(expand-macro "foo" 20 (+ 1 2))`.
+// Resolve `foo`, collect the two actual arguments as raw ASTs, then expand
+// the template in their context. The call itself has no runtime expression.
 static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
   ExpressionSourceLocation call_location = macro_source_location(parser);
   Parser call_parser = *parser;
@@ -948,6 +1069,7 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
   for (size_t i = 0; i < sizeof(keyword) - 1u; ++i) advance(parser);
   if (!skip_layout(parser)) return false;
 
+  // Read `"foo"` and look up its earlier definition before parsing arguments.
   char *name = NULL;
   if (!parse_macro_name(parser, &name)) return false;
   const MacroDefinition *definition = find_macro(parser->macros, name);
@@ -956,6 +1078,8 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
   if (definition == NULL)
     return parser_fail(parser, "Macro is not defined before expansion");
 
+  // Collect `20` and `(+ 1 2)` as two sibling `MacroNode`s. The second argument
+  // has three children, but counts as one actual argument. No evaluation occurs.
   MacroNode *arguments = NULL;
   MacroNode *tail = NULL;
   for (;;) {
@@ -981,6 +1105,8 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     tail = argument;
   }
 
+  // Use the saved call-site parser for expansion diagnostics and relative
+  // includes, while the original parser has advanced past the closing `)`.
   // The call expression itself has no runtime node. Its children are cloned
   // into the surrounding list or program directly.
   bool success = expand_macro(
@@ -992,6 +1118,8 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     parser->active_macro,
     result
   );
+  // The expansion no longer needs its borrowed arguments; free their trees
+  // on both success and failure.
   free_macro_nodes(arguments);
   return success;
 

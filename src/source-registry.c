@@ -191,6 +191,8 @@ const MacroExpansionTrace* register_macro_expansion_trace(
   MacroExpansionTrace *trace = malloc(sizeof(*trace));
   if (trace == NULL) return NULL;
 
+  // Lazily create the expression-indexed array of trace pointers, not trace
+  // structures. If allocation fails, release the new trace and leave the registry unchanged.
   if (registry->expression_macro_traces == NULL) {
     #if SIZE_MAX <= UINT32_MAX
       if (expression_capacity > (SIZE_MAX / sizeof(*registry->expression_macro_traces))) {
@@ -220,6 +222,8 @@ const MacroExpansionTrace* register_macro_expansion_trace(
     .next = registry->macro_traces,
   };
 
+  // Keep the new trace in the registry’s ownership list even if this invocation
+  // emits no runtime expressions. The `parent` link instead records nesting.
   registry->macro_traces = trace;
   return trace;
 }
