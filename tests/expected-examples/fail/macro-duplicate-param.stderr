@@ -1,0 +1,3 @@
+[FAIL] Parsing failed: examples/fail/macro-duplicate-param.lisp:1:25: Duplicate macro parameter
+1 | (macro "x" (args "x" "x") x)
+  |                         ↑

@@ -537,6 +537,25 @@ run_case 'cannot modify array after --freeze' 1 '' 'is frozen' \
   --arr-new numbers u32 2 --freeze numbers --arr-set numbers 0 1 \
   "$TMP_DIR/numbers.lisp"
 
+printf '\nTesting parse-time AST macros with CLI definitions…\n'
+cat > "$TMP_DIR/macro-flags.lisp" <<'LISP'
+(when-defined "ALTERNATIVE" (macro "choice" (args) 123))
+(when-not-defined "ALTERNATIVE" (macro "choice" (args) 321))
+(expand-macro "choice")
+LISP
+run_case 'compile-time flags select macro definitions' 0 \
+  $'SYM_VARIABLE(TYPE_U32(123))\n' '' \
+  -p -DALTERNATIVE "$TMP_DIR/macro-flags.lisp"
+run_case 'absent flags select the other macro definition' 0 \
+  $'SYM_VARIABLE(TYPE_U32(321))\n' '' \
+  -p "$TMP_DIR/macro-flags.lisp"
+cat > "$TMP_DIR/macro-runtime-failure.lisp" <<'LISP'
+(macro "bad" (args) (assert false))
+(expand-macro "bad")
+LISP
+run_case 'macro expansion preserves runtime error locations' 1 '' \
+  'Expanded from' "$TMP_DIR/macro-runtime-failure.lisp"
+
 if (( failed != 0 )); then
   PASS_HL=$O_SECONDARY_COLOR
   FAIL_HL=$O_FAIL_COLOR

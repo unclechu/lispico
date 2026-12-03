@@ -1,0 +1,5 @@
+[FAIL] Parsing failed: examples/fail/macro-unknown-nested.lisp:2:1: Macro is not defined before expansion
+1 | (macro "foo" (args) (expand-macro "missing"))
+2 | (expand-macro "foo")
+  | ↑
+Expanded from examples/fail/macro-unknown-nested.lisp:2:1

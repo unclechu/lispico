@@ -31,7 +31,7 @@ See [examples](examples), they are also used as regression tests.
   * [Deferred expressions (`defer`)](#deferred-expressions)
   * [Shebang support](#shebang-support)
   * [Parse-time includes](#parse-time-includes)
-  * [**TODO**: Parse-time extensions](#todo-parse-time-extensions)
+  * [Parse-time extensions](#parse-time-extensions)
   * [File I/O](#file-io)
   * [Environment variables](#environment-variables)
   * [Sleep functions](#sleep-functions)
@@ -77,13 +77,6 @@ See [examples](examples), they are also used as regression tests.
 
   * Documentation: Document execution semantics, resource limits,
     and supported language syntax
-
-  * **TODO**: [Parse-time extensions](#todo-parse-time-extensions)
-    + [x] Generic `(instruction)` collection and program metadata
-    + [x] Parser-owned `(instruction "include-once")`
-    + [x] Compile-time flags (`-D`) and conditional expression splicing
-    + [ ] AST macros (`(macro)` and `(expand-macro)`)
-    + [ ] Optional macro-expansion source traces and safeguards
 
   * Compilation parsed expressions to binary
     + Support compiling to binary and evaluating binaries (skipping parsing step)
@@ -2497,7 +2490,7 @@ features:
 
   Repeated includes expand again by default. A file can opt into suppressing
   later inclusions using `(instruction "include-once")`; see
-  [parse-time extensions](#todo-parse-time-extensions).
+  [parse-time extensions](#parse-time-extensions).
 
 - <a id="file-io"></a>File I/O
 
@@ -3434,40 +3427,42 @@ default `SYMBOL_CAPACITY` when the instruction is absent. The desktop host frees
 the symbol table after evaluation cleanup. Embedded applications may provide
 static storage, ignore this host instruction, or use a different memory layout
 without modifying the parser or evaluator. See
-[parse-time extensions](#todo-parse-time-extensions).
+[parse-time extensions](#parse-time-extensions).
 
 Automatic table growth is not yet supported. It is a separate planned feature.
 
-## <a id="todo-parse-time-extensions"></a>TODO: Parse-time extensions
+## <a id="parse-time-extensions"></a>Parse-time extensions
 
-**TODO — further parse-time extensions remain.** Generic `(instruction)`
-collection, parser-owned `include-once`, compile-time conditions, and desktop
-`symbols-capacity` and `print-result` handling are implemented. AST macros
-remain planned.
+Generic `(instruction)` collection, parser-owned `include-once`, compile-time
+conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
+AST macros with optional expansion traces. Additional macro features such as
+hygienic temporary names and variadic arguments remain possible future
+extensions.
+
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
 expressions** at any expression-list position without inserting an implicit
 `(do)` scope. The intended parse-time constructs are deliberately limited and
 visibly distinct from ordinary runtime calls:
 
-| Planned construct                      | Purpose                                                                        |
-| ---                                    | ---                                                                            |
-| `(include "PATH")`                     | **Already implemented:** splice source expressions from a file.                |
-| `(instruction "NAME" [ARG…])`          | **Implemented:** collect literal instructions; `include-once` is parser-owned. |
-| `(when-defined "NAME" EXPR…)`          | **Implemented:** include expressions only when a compile-time flag exists.     |
-| `(when-not-defined "NAME" EXPR…)`      | **Implemented:** include expressions only when a compile-time flag is absent.  |
-| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                                           |
-| `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.                         |
+| Construct                              | Purpose                                                       |
+| ---                                    | ---                                                           |
+| `(include "PATH")`                     | Splice source expressions from a file.                        |
+| `(instruction "NAME" [ARG…])`          | Collect literal instructions; `include-once` is parser-owned. |
+| `(when-defined "NAME" EXPR…)`          | Include expressions only when a compile-time flag exists.     |
+| `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.  |
+| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                          |
+| `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.        |
 
 These are **parser operations, not native functions or evaluator special
 forms**. They do not execute at runtime and cannot be invoked through
-`(call)`. They should be recognized explicitly by the parser, not by
+`(call)`. They are recognized explicitly by the parser, not by
 searching ordinary function calls for macro names. Unlike a general-purpose
 compile-time interpreter, their arguments have deliberately restricted
 semantics. The final expression table contains only the expressions that
 remain after include expansion, conditional selection, and macro expansion.
 
-### Generic instructions and program metadata (implemented)
+### Generic instructions and program metadata
 
 An instruction is declared using a literal name and zero or more literal
 arguments:
@@ -3812,10 +3807,9 @@ bool success = parse_source_with_definitions(
 free_program_metadata(&metadata);
 ```
 
-Once AST macros are implemented, their declarations and expansions will be
-processed in selected branches and entirely ignored in excluded branches.
-This ensures compile-time flags can select between alternative macro
-definitions without an extra parser pass.
+AST macro declarations and expansions are processed in selected branches and
+entirely ignored in excluded branches. This ensures compile-time flags can
+select between alternative macro definitions without an extra parser pass.
 
 These forms are the intended way to omit development-only assertions from a
 compiled Pico program. There is **no proposed** `strip-assertions` instruction:
@@ -3823,12 +3817,12 @@ compiled Pico program. There is **no proposed** `strip-assertions` instruction:
 through `(call)`, so rewriting all assertion calls at parse time would be
 incomplete and inconsistent.
 
-### TODO: AST macros and explicit expansion
+### AST macros and explicit expansion
 
 Macros are **parse-time syntactic templates**, not functions. A macro must be
 defined before it is expanded during the same forward parsing traversal,
 including when its definition comes from an earlier `(include)`; no separate
-pre-scan or second parsing pass is planned. The `(args ...)` declaration is
+pre-scan or second parsing pass is needed. The `(args ...)` declaration is
 **mandatory**, even for a macro with zero parameters:
 
 ```lisp
@@ -3907,54 +3901,59 @@ an argument may be **evaluated more than once at runtime**:
 
 Macro names are kept in a parse-time namespace: a macro is **not** callable
 through `(call)` and a plain `(foo ...)` form remains an ordinary runtime
-call, not an implicit macro expansion. Macro expansion should validate the
-argument count and the structural validity of the resulting AST. Definitions
-and `(expand-macro)` calls disappear from the final expression table; the
+call, not an implicit macro expansion. Macro expansion validates the name,
+argument count, and syntax of macro definitions. Macro templates and actual
+arguments are represented by temporary, parser-owned AST nodes, and only the
+substituted result enters the runtime expression table. The parser frees all
+temporary macro nodes on success and failure. Definitions and
+`(expand-macro)` calls disappear from the final expression table; the
 resulting expanded expressions participate in ordinary runtime scope and
 control-flow semantics.
 
-#### TODO: Expansion diagnostics and resource limits
+Macros can expand into other macro calls, selected compile-time conditions,
+`(instruction)` declarations, `(include)` directives (when include-aware
+parsing is enabled), and further macro definitions. A generated instruction
+is collected in ordinary `ProgramMetadata`. A generated macro definition is
+available to later expansions in the same forward traversal. Includes emitted
+from a macro use the expansion site’s containing file to resolve relative
+paths. When a macro introduces another macro definition, the inner
+parameters shadow outer macro parameters of the same name.
 
-With optional source mapping enabled, generated expressions should preserve
-provenance for both the macro definition and expansion site (and retain
-original locations for argument-derived expressions where useful). Evaluation
-failures can then report an expansion trace along with existing include
-traces, for example:
+A macro argument containing a nested call to the same macro is allowed, as
+long as the cycle is only in the argument’s finite syntax. Recursive
+invocations coming from the expanded **macro body**, including mutually
+recursive macro definitions, are rejected.
+
+#### Expansion diagnostics and resource limits
+
+With optional source mapping enabled, generated expressions retain the
+original source location of their template node, or the actual argument node
+when substituted. The source registry lazily allocates macro-expansion trace
+storage when needed; it is released by `clean_source_registry()`. Evaluation
+failures print expansion sites from innermost to outermost, alongside existing
+include traces, for example:
 
 ```text
 [FAIL] Evaluation failed: macros.lisp:3:3: (assert) assertion failed
 Expanded from main.lisp:1:1
 ```
 
-Parsing failures during expansion should similarly identify the offending
-macro and its call site. With source mapping disabled, no source buffers or
-expansion-location tables should be required for evaluation.
+Parsing failures during expansion identify the outer expansion call site,
+and preserve available nested expansion sites in a separate trace. With source
+mapping disabled, no macro expansion-location tables or source buffers are
+retained for diagnostics. Macro definitions from included files remain usable
+after their source buffers are released because their temporary AST nodes own
+their string data.
 
 Inlining deliberately trades runtime function-call overhead for more parsed
-expressions and potentially larger compiled binaries. The parser must apply
-expression/allocation capacity checks to the **expanded** tree, reject
-recursive macro expansion cycles, and impose an expansion-depth limit to
-avoid unbounded expansion. An initial implementation need not provide
+expressions and potentially larger compiled binaries. The implementation
+checks the existing expression and expression-allocation capacities while
+constructing the **expanded** tree. It detects macro-body recursion cycles
+and limits expansion nesting to `PARSER_MAX_DEPTH`. It does not provide
 hygienic renaming, implicit temporary variables, variadic parameters, or a
-general-purpose compile-time evaluator.
-
-### TODO: Implementation order and compiled-program behavior
-
-1. **Done:** Generic `(instruction)` extraction, `ProgramMetadata`
-   ownership/cleanup, optional locations, and parser/host storage configuration
-   for allocating the desktop symbol table after parsing.
-2. **Done:** Parser-owned `(instruction "include-once")` with file-identity
-   and recursive include tests.
-3. **Done:** `-D` compile-time definitions and `(when-defined)` /
-   `(when-not-defined)` expression splicing, including skipped-body behavior.
-4. **Done:** Desktop host application of `(instruction "symbols-capacity" N)`
-   using a host-owned dynamically allocated symbol table.
-5. **Done:** Desktop host application of `(instruction "print-result")`,
-   including CLI overrides and validation.
-6. Macro definitions and explicit `(expand-macro)` expansion, including
-   multi-expression substitution and declaration-before-use enforcement.
-7. Expansion provenance, diagnostics, recursion/size limits, and regression
-   coverage for includes, conditionals, macros, and source-map-disabled mode.
+general-purpose compile-time evaluator. Expression arguments are substituted
+syntactically, so repeated parameters can repeat side effects at runtime.
+Compile-time features remain parser operations, never native-function calls.
 
 Compiling to a Lispico binary should serialize the **already expanded final
 expression tree** and any host-facing `ProgramMetadata` instructions. The
@@ -3996,7 +3995,7 @@ Options:
 `-D` / `--define` flags select parse-time conditional branches without
 creating runtime variables. Repeating the same flag is allowed. Values are not
 supported: use `-DDEBUG`, not `-DDEBUG=1`. For the complete rules and examples,
-see [compile-time conditions](#todo-parse-time-extensions).
+see [compile-time conditions](#parse-time-extensions).
 
 Without a source file, Lispico reads `/dev/stdin`. Exactly one source file may
 be specified, either positionally or through `--source-file` / `-s`; specifying

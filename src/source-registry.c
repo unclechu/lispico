@@ -92,8 +92,31 @@ const SourceFile* get_source_file(const SourceRegistry *registry, uint32_t sourc
   return &registry->files[source_id];
 }
 
+void reset_macro_expansion_traces(SourceRegistry *registry) {
+  if (registry == NULL) return;
+  MacroExpansionTrace *trace = registry->macro_traces;
+  while (trace != NULL) {
+    MacroExpansionTrace *next = trace->next;
+    wipe_memory(trace, sizeof(*trace));
+    free(trace);
+    trace = next;
+  }
+  registry->macro_traces = NULL;
+  if (registry->expression_macro_traces != NULL) {
+    wipe_memory(
+      (void*)registry->expression_macro_traces,
+      (size_t)registry->expression_macro_trace_capacity
+        * sizeof(*registry->expression_macro_traces)
+    );
+  }
+}
+
 void clean_source_registry(SourceRegistry *registry) {
   if (registry == NULL) return;
+  reset_macro_expansion_traces(registry);
+  if (registry->expression_macro_traces != NULL) {
+    free((void*)registry->expression_macro_traces);
+  }
   if (registry->files != NULL) {
     for (uint32_t i = 0; i < registry->count; ++i) {
       const SourceFile *file = &registry->files[i];
@@ -153,5 +176,95 @@ void print_source_include_trace(
       site->column
     );
     source_id = site->source_id;
+  }
+}
+
+const MacroExpansionTrace* register_macro_expansion_trace(
+  SourceRegistry *registry,
+  uint32_t expression_capacity,
+  ExpressionSourceLocation call_location,
+  ExpressionSourceLocation definition_location,
+  const MacroExpansionTrace *parent
+) {
+  if (registry == NULL || expression_capacity == 0) return NULL;
+
+  MacroExpansionTrace *trace = malloc(sizeof(*trace));
+  if (trace == NULL) return NULL;
+
+  if (registry->expression_macro_traces == NULL) {
+    #if SIZE_MAX <= UINT32_MAX
+      if (expression_capacity > (SIZE_MAX / sizeof(*registry->expression_macro_traces))) {
+        free(trace);
+        return NULL;
+      }
+    #endif
+
+    const MacroExpansionTrace **traces = calloc(
+      expression_capacity,
+      sizeof(*traces)
+    );
+
+    if (traces == NULL) {
+      free(trace);
+      return NULL;
+    }
+
+    registry->expression_macro_traces = traces;
+    registry->expression_macro_trace_capacity = expression_capacity;
+  }
+
+  *trace = (MacroExpansionTrace) {
+    .call_location = call_location,
+    .definition_location = definition_location,
+    .parent = parent,
+    .next = registry->macro_traces,
+  };
+
+  registry->macro_traces = trace;
+  return trace;
+}
+
+bool set_expression_macro_trace(
+  SourceRegistry *registry,
+  uint32_t expression_index,
+  const MacroExpansionTrace *trace
+) {
+  if (
+    registry == NULL ||
+    registry->expression_macro_traces == NULL ||
+    expression_index >= registry->expression_macro_trace_capacity
+  ) return false;
+
+  registry->expression_macro_traces[expression_index] = trace;
+  return true;
+}
+
+void print_macro_expansion_trace(
+  FILE *stream,
+  const SourceRegistry *registry,
+  uint32_t expression_index
+) {
+  if (
+    stream == NULL ||
+    registry == NULL ||
+    registry->expression_macro_traces == NULL ||
+    expression_index >= registry->expression_macro_trace_capacity
+  ) return;
+
+  const MacroExpansionTrace *trace = registry->expression_macro_traces[expression_index];
+  uint32_t depth = 0;
+  while (trace != NULL && depth < PARSER_MAX_DEPTH) {
+    const SourceFile *source = get_source_file(registry, trace->call_location.source_id);
+    if (source != NULL) {
+      fprintf(
+        stream,
+        "Expanded from %s:%" PRIu32 ":%" PRIu32 "\n",
+        source->path,
+        trace->call_location.line,
+        trace->call_location.column
+      );
+    }
+    trace = trace->parent;
+    depth++;
   }
 }

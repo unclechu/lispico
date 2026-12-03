@@ -459,6 +459,9 @@ int main(int argc, char **argv) {
       fputs(parse_diagnostic.include_trace, stderr);
       if (parse_diagnostic.include_trace_truncated)
         fputs("Additional include sites omitted (trace too long)\n", stderr);
+      fputs(parse_diagnostic.macro_trace, stderr);
+      if (parse_diagnostic.macro_trace_truncated)
+        fputs("Additional macro expansion sites omitted (trace too long)\n", stderr);
     } else {
       fprintf(stderr, "[FAIL] Parsing failed: %s\n", parse_error);
     }
@@ -612,6 +615,11 @@ int main(int argc, char **argv) {
             stderr,
             &source_registry,
             location->source_id
+          );
+          print_macro_expansion_trace(
+            stderr,
+            &source_registry,
+            eval_outcome.failure_expression_index
           );
         } else {
           fprintf(

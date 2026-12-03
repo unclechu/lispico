@@ -1,0 +1,3 @@
+[FAIL] Parsing failed: examples/fail/macro-invalid-name.lisp:1:10: Macro name must be nonempty and contain no null bytes
+1 | (macro "" (args) 1)
+  |          ↑

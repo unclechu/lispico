@@ -1,0 +1,4 @@
+[FAIL] Parsing failed: examples/fail/macro-argument-count.lisp:2:1: Macro argument count mismatch
+1 | (macro "one" (args "x") x)
+2 | (expand-macro "one" 1 2)
+  | ↑

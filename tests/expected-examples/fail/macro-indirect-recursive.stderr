@@ -1,0 +1,7 @@
+[FAIL] Parsing failed: examples/fail/macro-indirect-recursive.lisp:3:1: Recursive macro expansion detected
+1 | (macro "foo" (args) (expand-macro "bar"))
+2 | (macro "bar" (args) (expand-macro "foo"))
+3 | (expand-macro "foo")
+  | ↑
+Expanded from examples/fail/macro-indirect-recursive.lisp:1:21
+Expanded from examples/fail/macro-indirect-recursive.lisp:3:1

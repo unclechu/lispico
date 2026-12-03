@@ -1,0 +1,3 @@
+[FAIL] Parsing failed: examples/fail/macro-undefined.lisp:1:28: Macro is not defined before expansion
+1 | (expand-macro "not-defined" 42)
+  |                            ↑

@@ -15,9 +15,11 @@
 */
 
 #define _POSIX_C_SOURCE 200809L
+#define PARSE_IMPLEMENTATION
 
 #include <ctype.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,68 +27,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "parse.h"
-#include "number.h"
-#include "storage.h"
-#include "wipe-memory.h"
-
-// File identities that declared (instruction "include-once") during this parse.
-// This list is independent of the source registry and active include frames.
-typedef struct IncludeOnceEntry {
-  dev_t device;
-  ino_t inode;
-  struct IncludeOnceEntry *next;
-} IncludeOnceEntry;
-
-typedef struct IncludeFrame {
-  dev_t device;
-  ino_t inode;
-  const struct IncludeFrame *previous;
-} IncludeFrame;
-
-typedef struct {
-  SourceRegistry *registry;
-  const IncludeFrame *active;
-} IncludeContext;
-
-typedef struct {
-  Interpreter *interpreter;
-
-  // Input text
-  const char *source;
-  size_t length;
-  const char *path;
-  bool is_included;
-  uint32_t source_id;
-  IncludeContext *includes; // `NULL` for the original single-source parser API.
-  ProgramMetadata *metadata; // Owned by the current parse operation.
-  const ParseTimeDefinition *definitions; // Host-owned compile-time flags.
-  uint32_t conditional_depth; // Conditions do not introduce runtime scopes.
-  IncludeOnceEntry **include_once_entries; // Shared across the entire parse operation.
-  uint32_t file_base_depth; // Depth at which this file was included.
-  bool has_source_expressions; // Instructions do not count as source expressions.
-
-  // Parsing character position relative to the input
-  size_t position;
-  // Current line of the input where the parser is currently looking at
-  size_t line;
-  // Current column of the line of the input where the parser is currently looking at
-  size_t column;
-
-  // S-expression current depth
-  uint32_t depth;
-
-  // Error message pointer to report error message to
-  char (*error)[ERR_MSG_SIZE];
-  ParseDiagnostic *diagnostic; // Optional, for the host’s error renderer.
-} Parser;
-
-// A sequence of sibling expressions. An empty range has both indices set to
-// EXPR_NONE. Includes return zero or more expressions here.
-typedef struct {
-  uint32_t first;
-  uint32_t last;
-} ParsedExpressions;
+#include "parse-fragment-definitions.h"
 
 // Append a parsed range without introducing an additional expression or scope.
 // Empty ranges leave the existing sibling chain unchanged.
@@ -467,6 +408,8 @@ typedef enum {
   PARSE_TIME_INSTRUCTION,
   PARSE_TIME_WHEN_DEFINED,
   PARSE_TIME_WHEN_NOT_DEFINED,
+  PARSE_TIME_MACRO,
+  PARSE_TIME_EXPAND_MACRO,
 } ParseTimeForm;
 
 static ParseTimeForm detect_parse_time_form(Parser *parser) {
@@ -482,6 +425,10 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
   const char *name = probe.source + start;
 
   // -1 in conditions is for excluding `\0` coming implicitly from C string literal.
+  if (length == (sizeof("macro") - 1u) && memcmp(name, "macro", length) == 0)
+    return PARSE_TIME_MACRO;
+  if (length == (sizeof("expand-macro") - 1u) && memcmp(name, "expand-macro", length) == 0)
+    return PARSE_TIME_EXPAND_MACRO;
   if (length == (sizeof("instruction") - 1u) && memcmp(name, "instruction", length) == 0)
     return PARSE_TIME_INSTRUCTION;
   if (length == (sizeof("when-defined") - 1u) && memcmp(name, "when-defined", length) == 0)
@@ -792,6 +739,8 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
   return parsed;
 }
 
+#include "parse-fragment-macros.h"
+
 static bool include_fail_at(
   Parser *parser,
   size_t position,
@@ -899,6 +848,24 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
     return parser_fail(parser, "(include) expects exactly one literal string path");
   advance(parser); // `)`
 
+  return parse_include_file(
+    parser,
+    name,
+    include_position,
+    include_line,
+    include_column,
+    result
+  );
+}
+
+static bool parse_include_file(
+  Parser *parser,
+  const char *name,
+  size_t include_position,
+  size_t include_line,
+  size_t include_column,
+  ParsedExpressions *result
+) {
   char *path = include_path(parser, name);
   if (path == NULL) return parser_fail(parser, "Unable to allocate include path");
 
@@ -1035,6 +1002,8 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
     .source_id = source_id,
     .includes = &context,
     .metadata = parser->metadata,
+    .macros = parser->macros,
+    .active_macro = parser->active_macro,
     .definitions = parser->definitions,
     .conditional_depth = parser->conditional_depth,
     .include_once_entries = parser->include_once_entries,
@@ -1133,6 +1102,11 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   // ordinary metadata. Other expressions and includes prevent a later
   // include-once declaration in this source file.
   switch (detect_parse_time_form(parser)) {
+    case PARSE_TIME_MACRO:
+      return parse_macro_definition(parser, result);
+    case PARSE_TIME_EXPAND_MACRO:
+      parser->has_source_expressions = true;
+      return parse_macro_expansion(parser, result);
     case PARSE_TIME_INSTRUCTION:
       return parse_instruction(parser, result);
     case PARSE_TIME_WHEN_DEFINED:
@@ -1164,7 +1138,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   *result = (ParsedExpressions) { .first = index, .last = index };
 
   // A NULL map disables location tracking without changing expression storage.
-  if (parser->interpreter->storage.expression_source_locations != NULL)
+  if (parser->interpreter->storage.expression_source_locations != NULL) {
     parser->interpreter->storage.expression_source_locations[index] =
       (ExpressionSourceLocation) {
         .source_id = parser->source_id,
@@ -1172,6 +1146,19 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
         .line = line,
         .column = column,
       };
+    if (
+      parser->active_macro != NULL &&
+      parser->active_macro->trace != NULL &&
+      parser->includes != NULL &&
+      parser->includes->registry != NULL
+    ) {
+      if (!set_expression_macro_trace(
+        parser->includes->registry,
+        index,
+        parser->active_macro->trace
+      )) return parser_fail(parser, "Unable to record macro expression trace");
+    }
+  }
 
   return true;
 }
@@ -1220,6 +1207,7 @@ static bool parse_source_impl(
   if (metadata != NULL) free_program_metadata(metadata);
   ProgramMetadata collected = {0};
   IncludeOnceEntry *include_once_entries = NULL;
+  MacroContext macros = {0};
 
   if (
     interpreter == NULL ||
@@ -1232,6 +1220,8 @@ static bool parse_source_impl(
   }
 
   clean_expressions(interpreter);
+  if (includes != NULL && includes->registry != NULL)
+    reset_macro_expansion_traces(includes->registry);
 
   if (source != NULL && memchr(source, '\0', length) != NULL) {
     snprintf(*error, sizeof(*error), "Source contains a null byte");
@@ -1260,6 +1250,7 @@ static bool parse_source_impl(
     .path = path,
     .includes = includes,
     .metadata = &collected,
+    .macros = &macros,
     .definitions = definitions,
     .include_once_entries = &include_once_entries,
     .line = 1,
@@ -1284,6 +1275,8 @@ static bool parse_source_impl(
     free(entry);
     entry = next;
   }
+
+  free_macro_context(&macros);
 
   if (!success) {
     clean_expressions(interpreter);
