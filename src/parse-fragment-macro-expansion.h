@@ -6,6 +6,7 @@
 #pragma once
 
 #include "parse-fragment-definitions.h"
+#include "parse-fragment-compile-time.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -632,6 +633,11 @@ static bool emit_macro_node(
   ParsedExpressions *result
 ) {
   *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
+  // Confetti normalizes conditional bodies before knowing which will be
+  // selected. A deferred diagnostic is only an error when actually emitted.
+  if (node->kind == MACRO_NODE_SYNTAX_ERROR)
+    return parser_fail(parser, node->text);
+
   // Only unquoted name nodes can be parameter references: `x` can be replaced
   // by a complete AST, while `"x"` remains a literal string. Function-name
   // positions are treated just like other name nodes.
@@ -696,6 +702,23 @@ static bool emit_macro_node(
     if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "macro") == 0) {
       return emit_macro_definition(parser, node, bindings);
     }
+    // A generated `(define "DEBUG")` has the same parse-local effect as
+    // a source declaration. A parameter bound to a literal string is also
+    // accepted, e.g. `(macro "enable" (args "flag") (define flag))`.
+    if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "define") == 0) {
+      const MacroNode *argument = head->next;
+      const MacroNode *name = macro_literal_argument(argument, bindings);
+
+      if (
+        argument == NULL ||
+        argument->next != NULL ||
+        name == NULL ||
+        name->kind != EXPR_STRING ||
+        name->text == NULL
+      ) return parser_fail(parser, "(define) expects exactly one literal string flag name");
+
+      return define_parse_time_flag(parser, name->text, name->text_length);
+    }
     // Process a generated include such as `(include "other.lisp")` when
     // include-aware parsing is enabled. Its path must be a literal string.
     if (
@@ -747,17 +770,8 @@ static bool emit_macro_node(
         strlen(name->text) != name->text_length
       )
         return parser_fail(parser, "Compile-time condition expects a literal string flag name");
-      bool defined = false;
-      const ParseTimeDefinition *flag = parser->definitions;
-      while (flag != NULL) {
-        if (flag->name != NULL && strcmp(flag->name, name->text) == 0) {
-          defined = true;
-          break;
-        }
-        flag = flag->next;
-      }
       bool wanted = strcmp(head->text, "when-defined") == 0;
-      if (defined == wanted) {
+      if (flag_is_defined(parser, name->text) == wanted) {
         const MacroNode *child = name->next;
         while (child != NULL) {
           ParsedExpressions added = { .first = EXPR_NONE, .last = EXPR_NONE };

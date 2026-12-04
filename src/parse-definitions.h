@@ -1,7 +1,8 @@
 #pragma once
 
-// Presence-only compile-time definitions. Names are borrowed from the host;
-// the parser never modifies or frees these nodes or their names.
+// Host-supplied presence-only compile-time definitions, e.g. CLI `-DDEBUG`.
+// The parser never modifies or frees these nodes or their names. Source-defined
+// flags are stored separately and released at the end of each parse.
 typedef struct ParseTimeDefinition {
   const char *name;
   struct ParseTimeDefinition *next;

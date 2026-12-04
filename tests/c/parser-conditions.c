@@ -102,8 +102,49 @@ int main(void) {
   check_result(&interpreter, numeric, &enabled, 61, 0);
   check_result(&interpreter, numeric, NULL, 411, 0);
 
+  // Source definitions are presence-only, encounter-ordered, and shared
+  // with the host list without mutating it. Nested conditions see additions
+  // made by earlier siblings even inside one ordinary expression.
+  const char *defined =
+    "(define \"ENABLED\") (define \"ENABLED\") "
+    "(when-not-defined \"LOCAL\" (define \"LOCAL\")) "
+    "(+ 10 (when-defined \"LOCAL\" (define \"BAR\") "
+    "  (when-defined \"BAR\" 32)) "
+    "  (when-not-defined \"ENABLED\" 100))";
+  check_result(&interpreter, defined, &enabled, 42, 0);
+  check_result(&interpreter, defined, NULL, 42, 0);
+  assert(enabled.next == &absent && absent.next == NULL);
+  assert(strcmp(enabled.name, "ENABLED") == 0);
+  check_result(&interpreter,
+    "(when-defined \"BAR\" 100) (when-not-defined \"BAR\" 42)", NULL, 42, 0);
+  check_result(&interpreter,
+    "(when-defined \"MISSING\" (define \"LEAK\") (define)) "
+    "(when-not-defined \"LEAK\" 42)", NULL, 42, 0);
+  check_result(&interpreter,
+    "(when-defined \"LATER\" 100) (define \"LATER\") (when-defined \"LATER\" 42)",
+    NULL, 42, 0);
+  check_result(&interpreter,
+    "(macro \"choose\" (args) (when-defined \"AFTER\" 42) "
+    "  (when-not-defined \"AFTER\" 100)) "
+    "(macro \"enable\" (args \"flag\") (define flag)) "
+    "(expand-macro \"enable\" \"AFTER\") (expand-macro \"choose\")", NULL, 42, 0);
+  check_result(&interpreter,
+    "(macro \"delayed\" (args) (define \"NOT_YET\")) "
+    "(when-not-defined \"NOT_YET\" 42)", NULL, 42, 0);
+  check_failure(&interpreter, "(define)", NULL, "exactly one literal string");
+  check_failure(&interpreter, "(define NAME)", NULL, "exactly one literal string");
+  check_failure(&interpreter, "(define 42)", NULL, "exactly one literal string");
+  check_failure(&interpreter, "(define \"A\" \"B\")", NULL, "exactly one literal string");
+  check_failure(&interpreter, "(define \"\")", NULL, "nonempty");
+  check_failure(&interpreter, "(define \"A\\0B\")", NULL, "null bytes");
+  check_failure(&interpreter, "(define \"-A\")", NULL, "dash");
+  check_failure(&interpreter, "(define \"A=B\")", NULL, "do not accept values");
+  check_failure(&interpreter, "(define \"FAILED\") (define)", NULL, "literal string");
+  check_result(&interpreter, "(when-not-defined \"FAILED\" 42)", NULL, 42, 0);
+
   // With no matching body, no expression nodes are allocated at all.
   const char *empty =
+    "(define \"SOURCE_ONLY\") (define \"SOURCE_ONLY\") "
     "(when-not-defined \"ENABLED\") "
     "(when-defined \"UNKNOWN\" (instruction \"unused\"))";
   ProgramMetadata empty_metadata = {0};
@@ -112,6 +153,7 @@ int main(void) {
     &interpreter, empty, strlen(empty), &enabled, &empty_metadata, &empty_error
   ));
   assert(interpreter.expression_count == 0);
+  assert(interpreter.expression_allocation_count == 0);
   assert(empty_metadata.instructions_count == 0);
   free_program_metadata(&empty_metadata);
   clean_expressions(&interpreter);
@@ -174,16 +216,19 @@ int main(void) {
   snprintf(main_path, sizeof(main_path), "%s/main.lisp", directory);
   snprintf(child_path, sizeof(child_path), "%s/child.lisp", directory);
   write_file(child_path,
+    "(when-defined \"ROOT_FLAG\" (define \"CHILD_FLAG\"))\n"
     "(when-defined \"ENABLED\" (instruction \"include-once\"))\n"
     "(when-defined \"ENABLED\" (instruction \"from-child\"))\n"
     "(when-not-defined \"ENABLED\" (instruction \"from-disabled\"))\n"
     "(when-defined \"ENABLED\" 17)\n"
   );
   const char *root_source =
+    "(define \"ROOT_FLAG\") "
     "(when-defined \"ENABLED\" (include \"child.lisp\")) "
     "(when-defined \"ENABLED\" (include \"child.lisp\")) "
     "(when-defined \"NEVER\" (include \"does-not-exist.lisp\")) "
-    "(when-not-defined \"ENABLED\" 19)";
+    "(when-defined \"ENABLED\" (when-not-defined \"CHILD_FLAG\" (assert false))) "
+    "(when-not-defined \"ENABLED\" (when-defined \"CHILD_FLAG\" (assert false)) 19)";
   write_file(main_path, root_source);
   SourceRegistry registry = { .dynamic = true };
   uint32_t source_id = UINT32_MAX;

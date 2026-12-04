@@ -16,5 +16,13 @@
   (instruction "not-collected")
   (macro "not-defined" (args) (assert false)))
 
+; Source flags are equivalent to -D, including repeated declarations.
+(define "LOCAL_EXAMPLE")
+(define "LOCAL_EXAMPLE")
+(when-defined "LOCAL_EXAMPLE" (define "DERIVED_EXAMPLE"))
+(when-not-defined "DEFAULT_EXAMPLE" (define "DEFAULT_EXAMPLE"))
+(when-not-defined "DERIVED_EXAMPLE" (assert false))
+(when-not-defined "DEFAULT_EXAMPLE" (assert false))
+
 (assert (== value 7))
 value

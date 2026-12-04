@@ -3449,6 +3449,7 @@ visibly distinct from ordinary runtime calls:
 | ---                                    | ---                                                           |
 | `(include "PATH")`                     | Splice source expressions from a file.                        |
 | `(instruction "NAME" [ARG…])`          | Collect literal instructions; `include-once` is parser-owned. |
+| `(define "NAME")`                      | Define a presence-only compile-time flag.                     |
 | `(when-defined "NAME" EXPR…)`          | Include expressions only when a compile-time flag exists.     |
 | `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.  |
 | `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                          |
@@ -3735,8 +3736,9 @@ to handle the instruction when inspecting program metadata.
 ### Compile-time flags and conditional expressions (implemented)
 
 The CLI supports `-DNAME`, `-D NAME`, `--define NAME`, and `--define=NAME`
-to define presence-only flags for **parsing only**. Flags are repeatable;
-duplicates are equivalent to one definition:
+to seed presence-only flags for **parsing only**. Source code can also define
+flags using `(define "NAME")`. Both forms are repeatable; duplicates are
+equivalent to one definition:
 
 ```sh
 lispico -DDEBUG -DASSERTIONS program.lisp
@@ -3748,6 +3750,26 @@ assignment. Unlike `--var`, it creates **no runtime symbol** or runtime value.
 Neither ordinary runtime variables nor arbitrary runtime expressions are
 consulted when selecting branches. CLI flags are processed only before the
 standalone `--` separator; flags after `--` remain script arguments.
+
+```lisp
+(define "NAME")
+(define "NAME") ; A duplicate has no effect.
+(when-not-defined "ASSERTIONS" (define "ASSERTIONS"))
+(when-defined "DEBUG" (define "LOGGING"))
+```
+
+Source definitions take effect in encounter order, including inside selected
+conditions, included files and expanded macros. They are visible to every
+subsequent condition in the same parse (even inside another expression), but
+never retroactively change an earlier selection. Defining a flag already
+provided by `-D` is a no-op. A macro template has no effect until expanded;
+a generated `(define flag)` may use a parameter bound to a literal string.
+`(define)` expects exactly one nonempty literal string without embedded NUL
+bytes, a leading dash, or an `=` assignment. It creates no runtime expression,
+runtime symbol, expression allocation or program instruction. The parser
+releases its source-defined flags on success or failure; the next parse starts
+with only its host-supplied flags. A `define` before `include-once` is allowed
+under the same placement rules as other parse-time declarations.
 
 ```lisp
 (when-defined "DEBUG"
@@ -3764,13 +3786,13 @@ standalone `--` separator; flags after `--` remain script arguments.
 A selected conditional contributes its body’s **zero or more expressions as
 siblings** at the conditional’s position, just like `(include)`. A disabled
 conditional contributes no expressions and does not process nested includes,
-instructions, macro declarations or expansions inside the excluded body.
-A disabled branch is scanned **lexically**, respecting balanced parentheses,
-quoted strings, escapes, and nested comments, but its contents are not parsed
-as Lispico expressions. Its ordinary and parse-time operations have no side
-effects. Unterminated strings, comments, and unbalanced delimiters still fail
-parsing. Nesting conditions is allowed, and their flag-name arguments must be
-nonempty literal strings without embedded NUL bytes. No implicit `(do)` scope
+instructions, flag definitions, macro declarations or expansions inside the
+excluded body. A disabled branch is scanned **lexically**, respecting balanced
+parentheses, quoted strings, escapes, and nested comments, but its contents are
+not parsed as Lispico expressions. Its ordinary and parse-time operations have
+no side effects. Unterminated strings, comments, and unbalanced delimiters still
+fail parsing. Nesting conditions is allowed, and their flag-name arguments must
+be nonempty literal strings without embedded NUL bytes. No implicit `(do)` scope
 is introduced. Conditional forms can appear anywhere `(include)` is accepted,
 including within another expression’s argument list. A condition can produce
 zero expressions when its branch is disabled or its body is empty.
@@ -3788,7 +3810,8 @@ CLI. The new `parse_source_with_definitions()` and
 `parse_source_with_includes_diagnostic_metadata_definitions()` entry points
 accept a borrowed linked list of those definitions. The host owns the names
 and nodes; parsing does not modify or free them. Older parse entry points
-remain available and behave as though no flags were defined.
+remain available and begin with no host-supplied flags;
+source definitions still work.
 
 ```c
 ParseTimeDefinition debug = { .name = "DEBUG" };

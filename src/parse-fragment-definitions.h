@@ -28,6 +28,24 @@ typedef struct {
   const IncludeFrame *active;
 } IncludeContext;
 
+// A source-defined flag, e.g. `(define "DEBUG")`. The parser owns the
+// node and its name (stored inline); host-supplied `-D` flags remain borrowed.
+typedef struct SourceDefinition {
+  struct SourceDefinition *next;
+  char name[];
+} SourceDefinition;
+
+// One presence-only flag set shared by all files, conditions and expansions
+// in a parse. Source additions never modify the caller's linked list.
+typedef struct {
+  const ParseTimeDefinition *host;
+  SourceDefinition *source;
+} ParseTimeDefinitionContext;
+
+// A deferred Confetti syntax diagnostic in a conditional body. It is not a
+// runtime `ExpressionKind` and can only report an error if that node is emitted.
+#define MACRO_NODE_SYNTAX_ERROR 0u
+
 // Raw macro syntax is held outside the runtime expression table. Nodes contain
 // complete expressions, so substitutions never modify string fragments.
 // For example, `(macro "twice" (args "x") (+ x x))` stores `(+ x x)` as a
@@ -35,9 +53,9 @@ typedef struct {
 // `(expand-macro "twice" (+ 1 2))` also stores `(+ 1 2)` as a `MacroNode` tree
 // until substitution. Neither tree is evaluated or stored in runtime storage yet.
 typedef struct MacroNode {
-  uint32_t kind; // EXPR_LIST, EXPR_NAME, EXPR_STRING, EXPR_U32, EXPR_I32 or EXPR_F32.
+  uint32_t kind; // `ExpressionKind`, or `MACRO_NODE_SYNTAX_ERROR` for deferred diagnostics.
   uint32_t data; // Numeric value or its 32-bit representation, e.g. for `42`.
-  char *text; // Owned text of a name or decoded string literal, e.g. `x` or `"hello"`.
+  char *text; // Owned name, decoded string literal or deferred syntax error message.
   size_t text_length; // Text length in bytes, excluding the terminating `\0`.
   ExpressionSourceLocation location; // Original position in the template or argument source.
   struct MacroNode *first_child; // First expression inside a list, e.g. `+` in `(+ x x)`.
@@ -115,7 +133,7 @@ typedef struct {
   ProgramMetadata *metadata; // Owned by the current parse operation.
   MacroContext *macros; // Shared across includes and selected conditions.
   const MacroExpansionFrame *active_macro; // Parent when parsing macro-generated includes.
-  const ParseTimeDefinition *definitions; // Host-owned compile-time flags.
+  ParseTimeDefinitionContext *definitions; // Shared host and source-defined flags.
   uint32_t conditional_depth; // Conditions do not introduce runtime scopes.
   IncludeOnceEntry **include_once_entries; // Shared across the entire parse operation.
   uint32_t file_base_depth; // Depth at which this file was included.

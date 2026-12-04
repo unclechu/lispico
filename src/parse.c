@@ -406,6 +406,7 @@ typedef enum {
   PARSE_TIME_NONE = 0,
   PARSE_TIME_INCLUDE,
   PARSE_TIME_INSTRUCTION,
+  PARSE_TIME_DEFINE,
   PARSE_TIME_WHEN_DEFINED,
   PARSE_TIME_WHEN_NOT_DEFINED,
   PARSE_TIME_MACRO,
@@ -431,6 +432,8 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     return PARSE_TIME_EXPAND_MACRO;
   if (length == (sizeof("instruction") - 1u) && memcmp(name, "instruction", length) == 0)
     return PARSE_TIME_INSTRUCTION;
+  if (length == (sizeof("define") - 1u) && memcmp(name, "define", length) == 0)
+    return PARSE_TIME_DEFINE;
   if (length == (sizeof("when-defined") - 1u) && memcmp(name, "when-defined", length) == 0)
     return PARSE_TIME_WHEN_DEFINED;
   if (length == (sizeof("when-not-defined") - 1u) && memcmp(name, "when-not-defined", length) == 0)
@@ -443,6 +446,29 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     return PARSE_TIME_INCLUDE;
 
   return PARSE_TIME_NONE;
+}
+
+#include "parse-fragment-compile-time.h"
+
+// Parse `(define "DEBUG")` directly, without allocating runtime expressions.
+// Register only after the entire form has been validated.
+static bool parse_define(Parser *parser, ParsedExpressions *result) {
+  *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
+  advance(parser); // `(`
+  if (!skip_layout(parser)) return false;
+  // -1 to exclude `\0` coming from C string literal
+  for (size_t i = 0; i < sizeof("define") - 1u; ++i) advance(parser);
+  if (!skip_layout(parser)) return false;
+  if (current_char(parser) != '"')
+    return parser_fail(parser, "(define) expects exactly one literal string flag name");
+  char name[EXPR_TEXT_SIZE] = {0};
+  size_t length = 0;
+  if (!parse_string_text(parser, &name, &length)) return false;
+  if (!skip_layout(parser)) return false;
+  if (current_char(parser) != ')')
+    return parser_fail(parser, "(define) expects exactly one literal string flag name");
+  advance(parser);
+  return define_parse_time_flag(parser, name, length);
 }
 
 // Parse a literal argument directly into metadata, without touching the
@@ -715,17 +741,7 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
 
   if (!skip_layout(parser)) return false;
 
-  bool is_defined = false;
-  const ParseTimeDefinition *definition = parser->definitions;
-  while (definition != NULL) {
-    if (definition->name != NULL && strcmp(definition->name, name) == 0) {
-      is_defined = true;
-      break;
-    }
-    definition = definition->next;
-  }
-
-  if (is_defined != defined_case) {
+  if (flag_is_defined(parser, name) != defined_case) {
     if (!skip_excluded_condition(parser)) return false;
     *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
     return true;
@@ -1098,9 +1114,9 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   uint32_t line = (uint32_t)parser->line;
   uint32_t column = (uint32_t)parser->column;
 
-  // Instructions do not count as source expressions, allowing any preceding
-  // ordinary metadata. Other expressions and includes prevent a later
-  // include-once declaration in this source file.
+  // Instructions and flag definitions do not count as source expressions.
+  // Ordinary expressions and includes prevent a later include-once declaration
+  // in this source file.
   switch (detect_parse_time_form(parser)) {
     case PARSE_TIME_MACRO:
       return parse_macro_definition(parser, result);
@@ -1109,6 +1125,8 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
       return parse_macro_expansion(parser, result);
     case PARSE_TIME_INSTRUCTION:
       return parse_instruction(parser, result);
+    case PARSE_TIME_DEFINE:
+      return parse_define(parser, result);
     case PARSE_TIME_WHEN_DEFINED:
       return parse_condition(parser, result, true);
     case PARSE_TIME_WHEN_NOT_DEFINED:
@@ -1208,6 +1226,7 @@ static bool parse_source_impl(
   ProgramMetadata collected = {0};
   IncludeOnceEntry *include_once_entries = NULL;
   MacroContext macros = {0};
+  ParseTimeDefinitionContext flags = { .host = definitions };
 
   if (
     interpreter == NULL ||
@@ -1251,7 +1270,7 @@ static bool parse_source_impl(
     .includes = includes,
     .metadata = &collected,
     .macros = &macros,
-    .definitions = definitions,
+    .definitions = &flags,
     .include_once_entries = &include_once_entries,
     .line = 1,
     .column = 1,
@@ -1277,6 +1296,7 @@ static bool parse_source_impl(
   }
 
   free_macro_context(&macros);
+  free_source_definitions(&flags);
 
   if (!success) {
     clean_expressions(interpreter);
