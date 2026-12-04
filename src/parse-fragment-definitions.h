@@ -46,6 +46,11 @@ typedef struct {
 // runtime `ExpressionKind` and can only report an error if that node is emitted.
 #define MACRO_NODE_SYNTAX_ERROR 0u
 
+// An implicitly quoted Confetti target, e.g. `x = 42` or `$x[i]`. Its
+// sole child is the bare name AST, substituted before becoming `EXPR_STRING`.
+// This wrapper is private syntax and never occupies a runtime expression slot.
+#define MACRO_NODE_QUOTED_NAME (UINT32_MAX - 1u)
+
 // Raw macro syntax is held outside the runtime expression table. Nodes contain
 // complete expressions, so substitutions never modify string fragments.
 // For example, `(macro "twice" (args "x") (+ x x))` stores `(+ x x)` as a
@@ -53,7 +58,7 @@ typedef struct {
 // `(expand-macro "twice" (+ 1 2))` also stores `(+ 1 2)` as a `MacroNode` tree
 // until substitution. Neither tree is evaluated or stored in runtime storage yet.
 typedef struct MacroNode {
-  uint32_t kind; // `ExpressionKind`, or `MACRO_NODE_SYNTAX_ERROR` for deferred diagnostics.
+  uint32_t kind; // `ExpressionKind` or a private `MACRO_NODE_*` syntax kind.
   uint32_t data; // Numeric value or its 32-bit representation, e.g. for `42`.
   char *text; // Owned name, decoded string literal or deferred syntax error message.
   size_t text_length; // Text length in bytes, excluding the terminating `\0`.

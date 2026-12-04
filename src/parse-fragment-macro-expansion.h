@@ -638,6 +638,20 @@ static bool emit_macro_node(
   if (node->kind == MACRO_NODE_SYNTAX_ERROR)
     return parser_fail(parser, node->text);
 
+  // Confetti assignment/indexing sugar implicitly quotes a bare target name.
+  // In `macro "put" args x {x = 42}`, expanding with `number` must emit
+  // `(set "number" 42)`, not `(set "x" 42)`. Resolve names through their
+  // original binding environments, but never evaluate or accept strings/lists.
+  // The wrapper survives cloning generated macro definitions as well.
+  if (node->kind == MACRO_NODE_QUOTED_NAME) {
+    const MacroNode *name = macro_literal_argument(node->first_child, bindings);
+    if (name == NULL || name->kind != EXPR_NAME || name->text == NULL)
+      return parser_fail(parser, "Assignment or indexed target expects a bare symbol name");
+    MacroNode quoted = *name;
+    quoted.kind = EXPR_STRING;
+    return emit_macro_node(parser, &quoted, NULL, active, result);
+  }
+
   // Only unquoted name nodes can be parameter references: `x` can be replaced
   // by a complete AST, while `"x"` remains a literal string. Function-name
   // positions are treated just like other name nodes.
