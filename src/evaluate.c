@@ -1605,6 +1605,55 @@ static bool evaluate_expression_impl(
         return true;
       }
 
+      // Special form: evaluate a value once, then evaluate an expression with
+      // that value available via `(get-context)`. No `(do)` scope is created.
+      // Contexts are dynamically scoped and survive nested function calls.
+      if (strcmp(function_name, "with-context") == 0) {
+        uint32_t value_index = fn->next;
+        if (
+          value_index == EXPR_NONE ||
+          value_index >= interpreter->expression_count
+        ) {
+          report_evaluation_failure(interpreter, "(with-context) expects exactly 2 arguments");
+          return false;
+        }
+
+        uint32_t body_index = interpreter->storage.expressions[value_index].next;
+        if (
+          body_index == EXPR_NONE ||
+          body_index >= interpreter->expression_count ||
+          interpreter->storage.expressions[body_index].next != EXPR_NONE
+        ) {
+          report_evaluation_failure(interpreter, "(with-context) expects exactly 2 arguments");
+          return false;
+        }
+
+        Datum context_value = { .kind = SYM_EMPTY };
+        if (!evaluate_expression(interpreter, value_index, &context_value)) {
+          wipe_memory(&context_value, sizeof(context_value));
+          return false;
+        }
+
+        // The value descriptor is borrowed rather than copied. Keep any
+        // runtime-owned string or array storage alive through manual `(gc)`.
+        PUSH_GC_ROOT(interpreter, context_gc_root, &context_value, 1);
+        EvalContextFrame frame = {
+          .value = &context_value,
+          .previous = interpreter->context_frame,
+        };
+        interpreter->context_frame = &frame;
+
+        // Even a `(return)`, `(leave)`, `(goto)`, exit or failure must restore
+        // the enclosing context before this C activation unwinds.
+        bool ok = evaluate_expression(interpreter, body_index, result);
+
+        interpreter->context_frame = frame.previous;
+        POP_GC_ROOT(interpreter, context_gc_root);
+        wipe_memory(&frame, sizeof(frame));
+        wipe_memory(&context_value, sizeof(context_value));
+        return ok;
+      }
+
       // Special form: evaluate the condition, then only the selected branch.
       if (strcmp(function_name, "if") == 0) {
         // Require a condition and a true branch; false branch is optional.
@@ -2146,6 +2195,10 @@ void clean_evaluation(Interpreter *interpreter) {
   // Wipe only these borrowed pointer slots, not the frames they once linked.
   wipe_memory(&interpreter->gc_roots, sizeof(interpreter->gc_roots));
   interpreter->gc_roots = NULL;
+
+  // `(with-context)` frames must have unwound before evaluator cleanup.
+  wipe_memory(&interpreter->context_frame, sizeof(interpreter->context_frame));
+  interpreter->context_frame = NULL;
 
   // (label) & (goto)
   interpreter->pending_jump_index = EXPR_NONE;

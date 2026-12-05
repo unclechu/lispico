@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/with-context-value-failure.lisp:1:15: (fail) evaluation failed: context value failed
+1 | (with-context (fail "context value failed") (get-context))
+  |               ↑

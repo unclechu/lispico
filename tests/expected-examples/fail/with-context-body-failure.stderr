@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/with-context-body-failure.lisp:1:17: (fail) evaluation failed: context body failed
+1 | (with-context 7 (fail "context body failed"))
+  |                 ↑

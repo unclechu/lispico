@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/with-context-no-arguments.lisp:1:1: (with-context) expects exactly 2 arguments
+1 | (with-context)
+  | ↑

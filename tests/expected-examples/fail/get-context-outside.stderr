@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/get-context-outside.lisp:1:1: (get-context) requires an active (with-context)
+1 | (get-context)
+  | ↑

@@ -1,0 +1,208 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../../src/storage.h"
+#include "../../src/parse.h"
+#include "../../src/evaluate.h"
+
+static EvalOutcome run_program(
+  Interpreter *interpreter,
+  const char *source,
+  EvalOutcomeKind expected_kind
+) {
+  char parse_error[ERR_MSG_SIZE] = {'\0'};
+  assert(parse_source(interpreter, source, strlen(source), &parse_error));
+
+  EvalOutcome outcome = evaluate(interpreter, NULL, NULL);
+  if (outcome.kind != expected_kind && outcome.kind == EVAL_FAIL)
+    fprintf(stderr, "Evaluation failed: %s\n", outcome.as.fail_msg);
+  assert(outcome.kind == expected_kind);
+
+  // Every context frame must unwind through returns, exits, jumps and failure.
+  assert(interpreter->context_frame == NULL);
+  assert(interpreter->gc_roots == NULL);
+  assert(interpreter->local_scope == NULL);
+  assert(interpreter->active_local_scope == NULL);
+  assert(interpreter->function_call == NULL);
+  assert(interpreter->current_sequence_depth == 0);
+  assert(interpreter->pending_leave_count == 0);
+  assert(interpreter->pending_jump_index == EXPR_NONE);
+
+  return outcome;
+}
+
+static void finish_program(Interpreter *interpreter) {
+  clean_evaluation(interpreter);
+  clean_symbols(interpreter);
+  clean_expressions(interpreter);
+  assert(interpreter->context_frame == NULL);
+}
+
+static void expect_number(
+  Interpreter *interpreter,
+  const char *source,
+  uint32_t expected
+) {
+  EvalOutcome outcome = run_program(interpreter, source, EVAL_OK);
+  assert(outcome.result.kind == SYM_VARIABLE);
+  assert(outcome.result.as.value.type == TYPE_U32);
+  assert(outcome.result.as.value.as.u32 == expected);
+  finish_program(interpreter);
+}
+
+static void expect_failure(
+  Interpreter *interpreter,
+  const char *source,
+  const char *message
+) {
+  EvalOutcome outcome = run_program(interpreter, source, EVAL_FAIL);
+  assert(strstr(outcome.as.fail_msg, message) != NULL);
+  finish_program(interpreter);
+}
+
+int main(void) {
+  static Expression expressions[2048] = {0};
+  static ExpressionAllocation expression_allocations[2048] = {0};
+  static Symbol symbols[512] = {0};
+  static EvalRuntimeAllocation runtime_allocations[512] = {0};
+  static uint32_t deferred_indices[128] = {0};
+
+  InterpreterStorage storage = {
+    .expressions = expressions,
+    .expression_capacity = 2048,
+    .expression_allocations = expression_allocations,
+    .expression_allocation_capacity = 2048,
+    .symbols = symbols,
+    .symbol_capacity = 512,
+    .runtime_allocations = runtime_allocations,
+    .runtime_allocation_capacity = 512,
+    .deferred_expression_indices = deferred_indices,
+    .deferred_expression_capacity = 128,
+  };
+  Interpreter interpreter = {0};
+  assert(configure_interpreter_storage(&interpreter, &storage));
+
+  expect_number(
+    &interpreter,
+    "(with-context 123 (+ (get-context) (with-context 321 (+ (get-context) 10))))",
+    454
+  );
+  expect_number(
+    &interpreter,
+    "(with-context 7 (+ (get-context) (with-context (+ (get-context) 1) "
+    " (get-context)) (get-context)))",
+    22
+  );
+  expect_number(
+    &interpreter,
+    "(fn \"reader\" (get-context)) "
+    "(fn \"inner\" (with-context 100 (reader))) "
+    "(with-context 11 (+ (reader) (inner) (reader)))",
+    122
+  );
+  expect_number(
+    &interpreter,
+    "(macro \"duplicate\" (args \"v\") "
+    "(with-context v (+ (get-context) (get-context)))) "
+    "(expand-macro \"duplicate\" 10)",
+    20
+  );
+  expect_number(
+    &interpreter,
+    "(var \"counter\" 0) "
+    "(with-context (set \"counter\" (+ counter 1)) "
+    "  (assert (== (get-context) 1))) "
+    "counter",
+    1
+  );
+  expect_number(
+    &interpreter,
+    "(fn \"early\" (with-context 17 (return (get-context)))) (early)",
+    17
+  );
+  expect_number(
+    &interpreter,
+    "(do (with-context 13 (leave 1 (get-context))) 99)",
+    13
+  );
+  expect_number(
+    &interpreter,
+    "(var \"counter\" 0) "
+    "(do (label \"retry\") "
+    "    (set \"counter\" (+ counter 1)) "
+    "    (if (== counter 1) (with-context 7 (goto retry)))) "
+    "counter",
+    2
+  );
+  EvalOutcome exit_outcome = run_program(
+    &interpreter,
+    "(with-context 12 (exit 0 (get-context)))",
+    EVAL_EXIT
+  );
+  assert(exit_outcome.as.exit_code == 0);
+  assert(exit_outcome.result.kind == SYM_VARIABLE);
+  assert(exit_outcome.result.as.value.as.u32 == 12);
+  finish_program(&interpreter);
+
+  // Returning a temporary string through the context must reuse its single
+  // backing allocation rather than allocate a second string.
+  EvalOutcome string_result = run_program(
+    &interpreter,
+    "(with-context (str \"hello\") (get-context))",
+    EVAL_OK
+  );
+  assert(string_result.result.kind == SYM_VARIABLE);
+  assert(string_result.result.as.value.type == TYPE_STRING);
+  assert(interpreter.runtime_allocation_count == 1);
+  assert(
+    string_result.result.as.value.as.string.base ==
+    interpreter.storage.runtime_allocations[0].data
+  );
+  finish_program(&interpreter);
+
+  // Same guarantee for the descriptor backing of an anonymous array.
+  EvalOutcome array_result = run_program(
+    &interpreter,
+    "(with-context (arr 10 20) (get-context))",
+    EVAL_OK
+  );
+  assert(array_result.result.kind == SYM_ARRAY);
+  assert(interpreter.runtime_allocation_count == 1);
+  assert(array_result.result.as.array.base == interpreter.storage.runtime_allocations[0].data);
+  assert(((uint32_t*)array_result.result.as.array.data)[1] == 20);
+  finish_program(&interpreter);
+
+  // An otherwise unreachable context remains a GC root through the body,
+  // including when it holds strings nested inside an array.
+  EvalOutcome retained_result = run_program(
+    &interpreter,
+    "(with-context (arr (str \"A\") (str \"B\")) "
+    " (do (gc) (arr-get (get-context) 1)))",
+    EVAL_OK
+  );
+  assert(retained_result.result.kind == SYM_VARIABLE);
+  assert(retained_result.result.as.value.type == TYPE_STRING);
+  assert(retained_result.result.as.value.as.string.length == 1);
+  assert(retained_result.result.as.value.as.string.data[0] == 'B');
+  finish_program(&interpreter);
+
+  expect_failure(&interpreter, "(get-context)", "requires an active (with-context)");
+  expect_failure(&interpreter, "(with-context 1)", "expects exactly 2 arguments");
+  expect_failure(&interpreter, "(with-context 1 2 3)", "expects exactly 2 arguments");
+  expect_failure(&interpreter, "(with-context 1 (get-context 1))", "does not take any arguments");
+  expect_failure(&interpreter, "(with-context (fail \"value failed\") 1)", "value failed");
+  expect_failure(&interpreter, "(with-context 1 (fail \"body failed\"))", "body failed");
+  expect_failure(
+    &interpreter,
+    "(with-context 2 (with-context (fail \"inner failed\") (get-context)))",
+    "inner failed"
+  );
+
+  // The evaluator can be reused after a failure; stale contexts cannot leak.
+  expect_failure(&interpreter, "(get-context)", "requires an active (with-context)");
+  expect_number(&interpreter, "(with-context 2 (get-context))", 2);
+
+  puts("Context evaluation tests passed");
+  return 0;
+}

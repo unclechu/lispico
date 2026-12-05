@@ -29,6 +29,25 @@ Datum std_last_val(Interpreter *interpreter, const Datum*, size_t argc) {
   return return_value;
 }
 
+// (get-context) — Read the innermost dynamically bound context value.
+// Return the descriptor without copying any string or array backing storage.
+Datum std_get_context(Interpreter *interpreter, const Datum*, size_t argc) {
+  Datum return_value = { .kind = SYM_EMPTY };
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  const char fn_name[] = "get-context";
+
+  if (!validate_argc(interpreter, fn_name, &fail_msg, 0, argc)) return return_value;
+
+  if (interpreter->context_frame == NULL) {
+    snprintf(fail_msg, sizeof(fail_msg), "(get-context) requires an active (with-context)");
+    report_evaluation_failure(interpreter, fail_msg);
+    wipe_memory(fail_msg, sizeof(fail_msg));
+    return return_value;
+  }
+
+  return *interpreter->context_frame->value;
+}
+
 // (depth) — Get the current `(do)` sequence nesting level
 Datum std_depth(Interpreter *interpreter, const Datum*, size_t argc) {
   Datum return_value = { .kind = SYM_EMPTY };

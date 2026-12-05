@@ -9,11 +9,13 @@ ADD_STDLIB_FN_TYPE_DEF(std_fn_depth);
 ADD_STDLIB_FN_TYPE_DEF(std_fn_return_depth);
 ADD_STDLIB_FN_TYPE_DEF(std_get_arg);
 ADD_STDLIB_FN_TYPE_DEF(std_last_val);
+ADD_STDLIB_FN_TYPE_DEF(std_get_context);
 ADD_STDLIB_FN_TYPE_DEF(std_loop_break_depth);
 ADD_STDLIB_FN_TYPE_DEF(std_break);
 
 #define POPULATE_STDLIB_SEQUENCES() \
   ADD_FN_SYMBOL("last-val", std_last_val); \
+  ADD_FN_SYMBOL("get-context", std_get_context); \
   ADD_FN_SYMBOL("depth", std_depth); \
   ADD_FN_SYMBOL("call-depth", std_call_depth); \
   ADD_FN_SYMBOL("fn-depth", std_fn_depth); \

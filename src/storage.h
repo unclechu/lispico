@@ -42,6 +42,15 @@ typedef struct EvalGCRootFrame {
   struct EvalGCRootFrame *previous;
 } EvalGCRootFrame;
 
+// Dynamically scoped value bound by `(with-context VALUE EXPR)`. Frames live
+// on the evaluator’s C stack, and remain visible across function calls.
+// A frame borrows a `Datum` descriptor; string/array backing data is never copied.
+// The associated Datum is separately protected by an active GC root frame.
+typedef struct EvalContextFrame {
+  const Datum *value;
+  struct EvalContextFrame *previous;
+} EvalContextFrame;
+
 // Preserve an outer activation’s local symbol while the same `(do)` runs
 // recursively. The original global symbol entry is restored on return.
 typedef struct {
@@ -195,6 +204,9 @@ typedef struct Interpreter {
 
   // Active evaluator stack roots for manually invoked garbage collection.
   EvalGCRootFrame *gc_roots;
+
+  // Innermost active `(with-context)`, shared by nested user function calls.
+  EvalContextFrame *context_frame;
 
   // Most recent symbol definition error.
   symbol_define_error_t symbol_define_error;

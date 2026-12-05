@@ -2124,6 +2124,50 @@ features:
       (* (+ (+ 1 2) 4) 2) ; 14
       ```
 
+    + `(with-context VALUE EXPR)` — Evaluate `VALUE` exactly once, then
+      evaluate `EXPR` with that value available through `(get-context)`.
+      Return the result of `EXPR`. It is a **special form**, so the second
+      expression is not evaluated before the context has been installed.
+
+    + `(get-context)` — Return the innermost active context value. This is a
+      zero-argument native function; calling it without an active
+      `(with-context)` is an evaluation failure. An `empty` context is valid
+      and `(get-context)` then returns `SYM_EMPTY`.
+
+      ```lisp
+      (assert (==
+        (with-context 123
+          (+ (get-context) (with-context 321 (+ (get-context) 10))))
+        454))
+
+      (fn "read-context" (get-context))
+      (assert (== (with-context 25 (read-context)) 25))
+
+      (macro "double-context" (args "n")
+        (with-context n (+ (get-context) (get-context))))
+      (assert (== (expand-macro "double-context" 21) 42))
+      ```
+
+      Contexts are dynamically scoped, including across nested user-defined
+      function calls. An inner `(with-context)` shadows the outer context
+      while evaluating its body; once it finishes, the previous context is
+      restored. The outer context remains visible while evaluating the inner
+      `VALUE` expression. Context restoration also happens on failures,
+      `(return)`, `(leave)`, `(goto)`, and `(exit)`.
+
+      `(with-context)` introduces **no implicit `(do)` scope**, so `(depth)`
+      and local name visibility are unaffected. It is also independent of
+      `(last-val)`, which retains its existing sequence-result semantics.
+
+      Strings and arrays are **borrowed**: only the value descriptor is
+      retained; their underlying byte buffers and array storage are not
+      copied or newly allocated. Their existing mutability and view metadata
+      are preserved. While a context is active, its backing data (including
+      string-array elements) is protected from manual `(gc)`. The context
+      frame itself lives on the evaluator’s C stack, not in runtime storage.
+      Context values may reflect in-place modifications to shared backing
+      storage. See `examples/with-context.lisp` and `tests/c/context.c`.
+
     + Sequence nesting depth
 
       + `(depth)` — Returns the current nesting level of `(do)` sequences as
@@ -2379,6 +2423,7 @@ features:
   special evaluator forms (exceptions to this rule):
 
   - `(do)`
+  - `(with-context)`
   - `(if)`
   - `(and)`
   - `(or)`
