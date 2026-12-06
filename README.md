@@ -3480,9 +3480,11 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 
 Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
-AST macros with optional expansion traces. Additional macro features such as
-hygienic temporary names and variadic arguments remain possible future
-extensions.
+AST macros with optional expansion traces are implemented. The additional
+**parse-time metaprogramming forms** described below (`seq`, `macro-if`,
+`macro-stringify`, argument-type predicates, definition predicates, and `error`)
+are **TODO: design only, not implemented yet**. Hygienic temporary names and
+variadic macro parameters remain possible later extensions.
 
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
@@ -3490,15 +3492,19 @@ expressions** at any expression-list position without inserting an implicit
 `(do)` scope. The intended parse-time constructs are deliberately limited and
 visibly distinct from ordinary runtime calls:
 
-| Construct                              | Purpose                                                       |
-| ---                                    | ---                                                           |
-| `(include "PATH")`                     | Splice source expressions from a file.                        |
-| `(instruction "NAME" [ARG…])`          | Collect literal instructions; `include-once` is parser-owned. |
-| `(define "NAME")`                      | Define a presence-only compile-time flag.                     |
-| `(when-defined "NAME" EXPR…)`          | Include expressions only when a compile-time flag exists.     |
-| `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.  |
-| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                          |
-| `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.        |
+| Construct                              | Purpose                                                        |
+| ---                                    | ---                                                            |
+| `(include "PATH")`                     | Splice source expressions from a file.                         |
+| `(instruction "NAME" [ARG…])`          | Collect literal instructions; `include-once` is parser-owned.  |
+| `(define "NAME")`                      | Define a presence-only compile-time flag.                      |
+| `(when-defined "NAME" EXPR…)`          | Include expressions only when a compile-time flag exists.      |
+| `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.   |
+| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                           |
+| `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.         |
+| **TODO** `(seq EXPR…)`                 | Splice zero or more sibling expressions without a scope.       |
+| **TODO** `(macro-if COND THEN [ELSE])` | Select and expand a branch during parsing.                     |
+| **TODO** `(macro-stringify ARG)`       | Turn a name, string, or numeric literal into a string literal. |
+| **TODO** `(error "MESSAGE")`           | Stop parsing immediately with a source-located error.          |
 
 These are **parser operations, not native functions or evaluator special
 forms**. They do not execute at runtime and cannot be invoked through
@@ -4029,6 +4035,227 @@ Pico or another embedding host can inspect that metadata and choose how to
 configure storage and execution. Runtime evaluation need not contain the
 parser, macro expansion machinery, or command-line compile-time flags; debug
 source/expansion maps may be optional binary sections.
+
+### **TODO** — General parse-time metaprogramming and AST splicing (design)
+
+**Not implemented.** The following forms extend the existing one-pass macro,
+include, and compile-time definition system. They are **parser operations**, not
+runtime functions, and are recognized by name only where the parser permits
+parse-time constructs. They are not available through `(call)` and do not
+remain in the final runtime expression table. Existing `(include)`, `(define)`,
+`(when-defined)`, `(when-not-defined)`, `(macro)`, and `(expand-macro)` remain
+supported with their current semantics.
+
+#### **TODO** — `(seq)` as a general expression-list splice
+
+`(seq EXPR…)` produces its zero or more contained expressions as **siblings at
+the point of expansion**. It is not a runtime special form, does not create an
+implicit `(do)` scope, and does not add an extra AST node to the final program.
+It works anywhere parse-time expansion works, including in an ordinary call’s
+argument list, a `(do)` body, another macro, or an included file:
+
+```lisp
+(+ 1 (seq 2 3))
+; Expands to: (+ 1 2 3)
+
+(macro "three" (args) (seq 2 3 4))
+(+ 1 (expand-macro "three"))
+; Expands to: (+ 1 2 3 4)
+```
+
+A list of call arguments is not treated differently from a `(do)` expression
+list. The parser does **not** reject expansion merely because it changes the
+number of arguments in a surrounding call. Normal evaluation semantics and
+argument-count validation apply to the generated call. In particular,
+`(macro-if)` and `(seq)` are allowed inside nested argument lists, just like
+`(include)` and `(expand-macro)`. An empty `(seq)` contributes no expressions.
+
+`(seq)` can explicitly wrap a macro body or a selected `(when-defined)` /
+`(when-not-defined)` body, although those existing constructs already splice
+their body expressions without introducing a scope:
+
+```lisp
+(when-defined "DEBUG"
+  (seq
+    (println "One")
+    (println "Two")))
+
+(macro "emit-two" (args)
+  (seq (println "One") (println "Two")))
+```
+
+By contrast, `(do EXPR…)` emits **one ordinary runtime expression**, with its
+existing scope and control-flow semantics. There is no implicit `(do)` wrapper.
+
+#### **TODO** — `(macro-if)` and restricted parse-time conditions
+
+`(macro-if CONDITION THEN [ELSE])` evaluates its condition **while parsing**,
+then expands **only** the selected branch at the call site. `ELSE` is optional;
+when omitted and the condition is false, the construct contributes no
+expressions. A branch may be one expression, `(seq EXPR…)`, `(do EXPR…)`,
+`(expand-macro …)`, or another `(macro-if …)`; the selected expansion may
+produce zero, one, or multiple siblings at **any expression-list position**.
+No rule requires a selected branch to yield exactly one expression.
+
+```lisp
+(macro-if (is-defined "DEBUG")
+  (seq
+    (include "debug.lisp")
+    (println "Debug mode"))
+  (seq
+    (include "release.lisp")
+    (println "Release mode")))
+
+(macro "choose-arguments" (args "value")
+  (macro-if (arg-type-is value u32)
+    (seq 2 3)
+    4))
+
+(+ 1 (expand-macro "choose-arguments" 10))
+; Expands to: (+ 1 2 3)
+
+(+ 1 (expand-macro "choose-arguments" "text"))
+; Expands to: (+ 1 4)
+```
+
+`(macro-if)` works **both inside and outside macros**, including selected
+branches and files read through `(include)` from the beginning of its
+implementation. `is-defined` and `is-not-defined` consult the existing
+presence-only definition set populated by `-D`, `(define)`, selected
+conditions, includes, and macro expansions, in encounter order. The existing
+`(when-defined)` and `(when-not-defined)` remain convenient alternatives.
+Only the chosen branch is processed for includes, declarations, instructions,
+errors, and further expansions. An unchosen branch has no parse-time or
+runtime effects; ordinary lexical/structural checks still apply.
+
+The **entire** allowed condition language is intentionally small:
+
+| Parse-time condition operation | Meaning                                             |
+| ---                            | ---                                                 |
+| `(is-defined "FLAG")`          | True when a compile-time flag is present.           |
+| `(is-not-defined "FLAG")`      | True when a compile-time flag is absent.            |
+| `(arg-type-is PARAM TYPE)`     | Test the supplied syntax of a bound macro argument. |
+| `(arg-type-is-not PARAM TYPE)` | Logical complement of `arg-type-is`.                |
+| `(and COND…)`                  | Lazy, short-circuit conjunction.                    |
+| `(or COND…)`                   | Lazy, short-circuit disjunction.                    |
+
+Supported `TYPE` identifiers are `name`, `s`, `u32`, `i32`, `f32`, and
+`number`. `name` means an unquoted `EXPR_NAME`, **not** the runtime type of a
+variable. `s` means a quoted string literal; `u32`, `i32`, and `f32` inspect
+numeric **literal** types; `number` matches any of those three numeric types.
+The negative predicate returns the exact opposite of the positive predicate.
+The parameter must name a bound macro argument; using an unknown parameter or
+using an argument-type predicate without an active macro binding is a
+**parse-time failure**. Neither predicate evaluates an argument or looks up a
+runtime variable. A name such as `true` is still a name syntactically, even
+if the runtime defines a numeric value for it. Numeric literals are classified
+by their existing parsed types, without converting them at runtime.
+
+Conditions may nest `(and)` and `(or)` freely. Both operations evaluate left
+to right and **short-circuit**; for example, an unbound argument predicate in
+the right operand of `(and (is-defined "X") …)` is not evaluated when `X`
+is absent. An unknown function name, wrong number of operands, or unsupported
+condition expression is a parse-time error **if reached**. In particular,
+ordinary runtime functions, arbitrary variable references, arithmetic,
+`(call)`, and a full evaluator are **not** available in conditions.
+
+```lisp
+(macro "check" (args "arg1" "arg2")
+  (macro-if
+    (and
+      (or
+        (arg-type-is arg1 u32)
+        (arg-type-is arg1 i32))
+      (arg-type-is arg2 s))
+    (seq (foo) (bar))
+    (seq (baz) (bzz))))
+```
+
+#### **TODO** — `(macro-stringify)` and source-spelling preservation
+
+`(macro-stringify ARG)` is a **parse-time AST transformation**, not a runtime
+string conversion. It accepts a macro parameter resolving to a literal or a
+direct literal in a parse-time expression. It emits an ordinary `EXPR_STRING`.
+It does not evaluate, interpolate, or stringify complex expressions.
+
+| Source syntax (or substituted argument) | Generated string literal                     |
+| ---                                     | ---                                          |
+| `some-variable` (`EXPR_NAME`)           | `"some-variable"`                            |
+| `"some-variable"` (`EXPR_STRING`)       | `"some-variable"` (identity of string value) |
+| `1_000_000` (`u32`)                     | `"1_000_000"`                                |
+| `-1_000` (`i32`)                        | `"-1_000"`                                   |
+| `1_234.5_0` (`f32`)                     | `"1_234.5_0"`                                |
+| `1.25e+3` (`f32`)                       | `"1.25e+3"`                                  |
+| `(+ 1 2)` or `(str "x")`                | Parse-time failure                           |
+
+**Numeric literals must preserve their original source spelling**, including
+underscores, signs, decimal points, and exponent notation. They must not be
+reformatted from a parsed numeric value. Implementing this requires retaining
+(or associating) the original numeric lexeme through temporary AST creation,
+macro substitution, and nested forwarding even when the numeric value has
+already been parsed. Existing string literals retain their **string value**,
+not an extra layer of quote characters; names produce that name’s exact text
+as a string literal. This is separate from runtime `(type s …)`.
+
+```lisp
+(macro "freeze-target" (args "target")
+  (freeze (macro-stringify target)))
+
+(var "some-variable" 1)
+(expand-macro "freeze-target" some-variable)
+; Expands to: (freeze "some-variable")
+
+(macro "print-source-number" (args "value")
+  (println (macro-stringify value)))
+(expand-macro "print-source-number" 1_000_000)
+; Expands to: (println "1_000_000")
+```
+
+Nested macro forwarding preserves the **syntax resulting from the previous
+expansion**. Passing `1_000_000` directly through several macros retains its
+`u32` literal kind and original text; passing `(macro-stringify value)` makes
+the receiving macro observe an `s` string literal instead. Argument
+introspection examines the supplied expression tree, never its evaluated
+result. No substitution occurs inside existing string-literal text.
+
+#### **TODO** — `(error)` for immediate parse-time failures
+
+`(error "MESSAGE")` stops parsing **immediately when encountered in a selected
+parse-time path**, with a source-located parsing diagnostic. Its single
+argument must be a directly supplied string literal (or a macro argument
+substituted with such a literal), not a runtime string-building expression.
+It works at top level, in includes, in macro expansions, and within selected
+`(when-defined)`, `(when-not-defined)`, or `(macro-if)` branches. An `error`
+in an unselected branch is not executed:
+
+```lisp
+(when-defined "UNSUPPORTED"
+  (error "This build configuration is unsupported"))
+
+(macro "require-number" (args "value")
+  (macro-if (arg-type-is-not value number)
+    (error "Expected a numeric literal")))
+```
+
+Like other parse-time operations, `(error)` disappears from successful final
+programs. Failure diagnostics should preserve available source, include, and
+macro-expansion traces when source mapping is enabled.
+
+#### **TODO** — Implementation and regression coverage
+
+- [ ] Recognize `seq`, `macro-if`, `macro-stringify`, and `error` as parser
+      constructs without exposing them as runtime functions.
+- [ ] Implement the restricted, lazy condition evaluator; reject unknown
+      functions and invalid argument-type contexts without runtime evaluation.
+- [ ] Preserve original numeric lexemes through parsing and nested macro
+      forwarding for `macro-stringify`.
+- [ ] Apply selected-branch expansion recursively and permit zero or more
+      sibling expressions **in any argument list**, as for includes/macros.
+- [ ] Preserve selected `include-once` placement behavior, definition order,
+      instruction collection, diagnostics, and expansion limits.
+- [ ] Add passing and failing examples for all literal types, negative
+      predicates, short-circuit conditions, included files, error branches,
+      generated macros, nested forwarding, and multi-expression splicing.
 
 ## Command-line interface
 
