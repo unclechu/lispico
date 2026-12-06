@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/write-file-late-array-content.lisp:1:1: (write-file) expects a string content value at argument 3, got kind: SYM_ARRAY
+1 | (write-file "/dev/null" "good" (arr 1 2))
+  | ↑

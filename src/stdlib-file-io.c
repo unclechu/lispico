@@ -605,7 +605,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     return return_value;
 }
 
-// (write-file) — Truncate/create a file and write a string in small chunks.
+// (write-file) — Truncate/create a file and stream string fragments in small chunks.
 Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
   Datum return_value = { .kind = SYM_EMPTY };
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
@@ -614,34 +614,53 @@ Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
   FILE *file = NULL;
   bool borrowed_stream = false;
 
-  if (!validate_argc(interpreter, fn_name, &fail_msg, 2, argc)) return return_value;
+  if (argc < 2) {
+    snprintf(
+      fail_msg,
+      sizeof(fail_msg),
+      "(%s) expects a filename and at least 1 content argument",
+      fn_name
+    );
+    goto fail;
+  }
   if (!validate_file_name(&args[0], fn_name, &fail_msg, &filename_string)) goto fail;
 
-  if (args[1].kind != SYM_VARIABLE) {
-    snprintf(
-      fail_msg,
-      sizeof(fail_msg),
-      "(%s) expects a string content value, got kind: %s",
-      fn_name,
-      show_SymbolKind(args[1].kind)
-    );
-    goto fail;
-  }
-  if (args[1].as.value.type != TYPE_STRING) {
-    snprintf(
-      fail_msg,
-      sizeof(fail_msg),
-      "(%s) expects a string content value, got type: %s",
-      fn_name,
-      show_ValueType(args[1].as.value.type)
-    );
-    goto fail;
-  }
-
-  String content = args[1].as.value.as.string;
-  if (content.length != 0 && content.data == NULL) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid string content", fn_name);
-    goto fail;
+  // Check all fragments before opening/truncating the destination file.
+  // The fragment strings are borrowed directly; no combined buffer is needed.
+  for (size_t i = 1; i < argc; ++i) {
+    if (args[i].kind != SYM_VARIABLE) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(%s) expects a string content value at argument %zu, got kind: %s",
+        fn_name,
+        i + 1,
+        show_SymbolKind(args[i].kind)
+      );
+      goto fail;
+    }
+    if (args[i].as.value.type != TYPE_STRING) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(%s) expects a string content value at argument %zu, got type: %s",
+        fn_name,
+        i + 1,
+        show_ValueType(args[i].as.value.type)
+      );
+      goto fail;
+    }
+    String content = args[i].as.value.as.string;
+    if (content.length != 0 && content.data == NULL) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(%s) invalid string content at argument %zu",
+        fn_name,
+        i + 1
+      );
+      goto fail;
+    }
   }
 
   const char *filename = filename_string.data;
@@ -668,14 +687,18 @@ Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  // `fwrite()` receives only small chunks even if the Lispico string is large.
-  // A short write is an I/O failure; do not return success for partial files.
-  for (size_t offset = 0; offset < content.length;) {
-    size_t remaining = content.length - offset;
-    size_t chunk_size = remaining > FILE_IO_CHUNK_SIZE ? FILE_IO_CHUNK_SIZE : remaining;
-    size_t written = fwrite(content.data + offset, 1, chunk_size, file);
-    if (written != chunk_size) goto write_failed;
-    offset += written;
+  // Stream all fragments consecutively in bounded chunks, preserving
+  // embedded NUL bytes and never allocating a concatenated content buffer.
+  // A short write is an I/O failure; partial files may remain on disk.
+  for (size_t i = 1; i < argc; ++i) {
+    String content = args[i].as.value.as.string;
+    for (size_t offset = 0; offset < content.length;) {
+      size_t remaining = content.length - offset;
+      size_t chunk_size = remaining > FILE_IO_CHUNK_SIZE ? FILE_IO_CHUNK_SIZE : remaining;
+      size_t written = fwrite(content.data + offset, 1, chunk_size, file);
+      if (written != chunk_size) goto write_failed;
+      offset += written;
+    }
   }
 
   // Flush host-owned streams, and close files opened here. Both operations

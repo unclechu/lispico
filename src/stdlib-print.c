@@ -190,7 +190,7 @@ const char* show_StdPrintVariant(StdPrintVariant variant) {
   }
 }
 
-// Generic standard library printing implementation
+// Generic standard library printing implementation (concatenates strings without allocation).
 Datum std_generic_print(
   Interpreter *interpreter,
   StdPrintVariant variant,
@@ -201,30 +201,41 @@ Datum std_generic_print(
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   const char *fn_name = show_StdPrintVariant(variant);
 
-  if (!validate_argc(interpreter, fn_name, &fail_msg, 1, argc)) {
-    return return_value;
-  } else if (args[0].kind != SYM_VARIABLE) {
-    snprintf(
-      fail_msg,
-      sizeof(fail_msg),
-      "(%s) argument must be a varaible, got instead: %s",
-      fn_name,
-      show_SymbolKind(args[0].kind)
-    );
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
-    return return_value;
-  } else if (args[0].as.value.type != TYPE_STRING) {
-    snprintf(
-      fail_msg,
-      sizeof(fail_msg),
-      "%s argument must be a string, got instead: %s",
-      fn_name,
-      show_ValueType(args[0].as.value.type)
-    );
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
-    return return_value;
+  if (argc == 0) {
+    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects at least 1 argument", fn_name);
+    goto fail;
+  }
+
+  // Validate every argument before producing any output, so a later type
+  // error does not leave a partial message on the stream.
+  for (size_t i = 0; i < argc; ++i) {
+    if (args[i].kind != SYM_VARIABLE) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(%s) argument %zu must be a variable, got instead: %s",
+        fn_name,
+        i + 1,
+        show_SymbolKind(args[i].kind)
+      );
+      goto fail;
+    }
+    if (args[i].as.value.type != TYPE_STRING) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(%s) argument %zu must be a string, got instead: %s",
+        fn_name,
+        i + 1,
+        show_ValueType(args[i].as.value.type)
+      );
+      goto fail;
+    }
+    const String *string = &args[i].as.value.as.string;
+    if (string->length != 0 && string->data == NULL) {
+      snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid string argument %zu", fn_name, i + 1);
+      goto fail;
+    }
   }
 
   FILE *stream =
@@ -236,17 +247,21 @@ Datum std_generic_print(
   // configuration. The state belongs to stdout/stderr, never an Interpreter.
   flockfile(stream);
   standard_stream_state(stream)->used = true;
-  fwrite(
-    args[0].as.value.as.string.data,
-    sizeof(char),
-    args[0].as.value.as.string.length,
-    stream
-  );
+  for (size_t i = 0; i < argc; ++i) {
+    String string = args[i].as.value.as.string;
+    if (string.length == 0) continue;
+    fwrite(string.data, sizeof(char), string.length, stream);
+  }
 
   if (variant == STD_PRINTLN || variant == STD_EPRINTLN) fputc('\n', stream);
   funlockfile(stream);
 
   return return_value;
+
+  fail:
+    report_evaluation_failure(interpreter, fail_msg);
+    wipe_memory(fail_msg, sizeof(fail_msg));
+    return return_value;
 }
 
 // (print)

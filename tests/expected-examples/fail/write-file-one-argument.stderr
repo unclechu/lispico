@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/write-file-one-argument.lisp:1:1: (write-file) expects a filename and at least 1 content argument
+1 | (write-file "/dev/null")
+  | ↑

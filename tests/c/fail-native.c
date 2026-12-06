@@ -103,7 +103,44 @@ int main(void) {
     &interpreter,
     "(fail \"a\" \"b\")",
     EVAL_FAIL,
-    "(fail) expects 0 or 1 arguments"
+    "(fail) evaluation failed: ab"
+  );
+
+  check_program(
+    &interpreter,
+    "(fail \"\" \"\")",
+    EVAL_FAIL,
+    "(fail) evaluation failed"
+  );
+  check_program(
+    &interpreter,
+    "(fail \"prefix\" \"\" \"-\" \"suffix\")",
+    EVAL_FAIL,
+    "(fail) evaluation failed: prefix-suffix"
+  );
+  check_program(
+    &interpreter,
+    "(fail \"prefix\" 123)",
+    EVAL_FAIL,
+    "(fail) message must be a string"
+  );
+  check_program(
+    &interpreter,
+    "(fail \"first\\0rest\" \"second\")",
+    EVAL_FAIL,
+    "(fail) evaluation failed: first"
+  );
+  check_program(
+    &interpreter,
+    "(call \"fail\" \"a\" \"b\")",
+    EVAL_FAIL,
+    "(fail) evaluation failed: ab"
+  );
+  check_program(
+    &interpreter,
+    "(apply \"fail\" (arr \"a\" \"b\"))",
+    EVAL_FAIL,
+    "(fail) evaluation failed: ab"
   );
 
   // Existing `(assert)` validation and messages are unchanged and still eager.

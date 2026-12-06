@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/print-no-arguments.lisp:1:1: (print) expects at least 1 argument
+1 | (print)
+  | ↑

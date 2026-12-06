@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/eprintln-late-non-string.lisp:1:1: (eprintln) argument 2 must be a string, got instead: TYPE_U32
+1 | (eprintln "must not appear" 123)
+  | ↑

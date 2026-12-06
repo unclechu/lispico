@@ -2035,15 +2035,25 @@ features:
       + Printing to stdout
         + `(println "hello there")`
         + `(print "hi")`
-        + `(println (str "hello" "there"))`
+        + `(println "hello" " " "there")`
       + Printing to stderr
         + `(eprintln "hello there")`
         + `(eprint "hi")`
-        + `(eprintln (str "hello" "there"))`
+        + `(eprintln "hello" " " "there")`
 
-      Note that these printing functions will print `\0` NUL bytes as-is,
-      without actually terminating a string. Original string length is the
-      actual string limit.
+      `(print STRING…)`, `(println STRING…)`, `(eprint STRING…)`, and
+      `(eprintln STRING…)` each require **at least one** string argument.
+      All arguments are evaluated eagerly and must be strings. Their bytes
+      are written consecutively, **without separators**, without allocating
+      a combined string. The `*ln` variants append exactly one newline after
+      all fragments. A later invalid argument is detected before anything is
+      written. Individual fragments, including empty strings and read-only
+      slices, are accepted.
+
+      These functions print embedded `\0` NUL bytes as-is, using each
+      string’s explicit byte length rather than terminating at NUL. The
+      entire call holds one stream lock, so fragments from concurrent
+      Lispico print calls cannot interleave with each other.
 
       + Flush buffered output explicitly:
         + `(flush-stdout)` — Flush stdout using C’s `fflush()`.
@@ -2294,12 +2304,23 @@ features:
     + `(assert (== (+ 2 2) 5))` →
       Evaluation failure with error message: `(assert) assertion failed`
 
-    + `(fail [MESSAGE])` — Always reports an evaluation failure. The optional
-      argument must evaluate to a string. With no message, or an empty string,
+    + `(fail [MESSAGE…])` — Always reports an evaluation failure. Each
+      optional argument must evaluate to a string. Arguments are concatenated
+      directly **without separators**. With no arguments or only empty strings,
       it reports `(fail) evaluation failed`.
 
     + `(fail "Something went wrong")` → Evaluation failure with message:
       `(fail) evaluation failed: Something went wrong`
+
+    + `(fail "Expected " (type s 3) " items")` → Evaluation failure with
+      message: `(fail) evaluation failed: Expected 3 items`
+
+    `(fail)` builds its diagnostic directly in the evaluator’s fixed-size
+    `ERR_MSG_SIZE` buffer, without allocating a joined string. Messages that
+    exceed the buffer are truncated; the usual `(fail)` prefix consumes part
+    of the buffer. As in the previous single-message form, an embedded NUL
+    terminates the visible diagnostic text. All arguments are evaluated and
+    validated before the failure is reported.
 
     Both functions are ordinary native functions. Their arguments are
     evaluated eagerly, including an optional `(assert)` message even if the
@@ -2310,7 +2331,7 @@ features:
     (var "limit" 4)
     (var "input" "Hello")
     (if (> (str-size input) limit)
-      (fail (str "Input exceeds " (type s limit) " bytes")))
+      (fail "Input exceeds " (type s limit) " bytes"))
     ```
 
     On failure, Lispico reports the usual expression location and source
@@ -2609,12 +2630,19 @@ features:
       waiting for input.
     + Open, read, allocation, and close errors cause evaluation failure.
 
-  * `(write-file FILENAME CONTENT)` — Write a string to a file or stream.
+  * `(write-file FILENAME CONTENT…)` — Concatenate and write one or more
+    string fragments to a file or stream, with no separators.
 
+    + Requires a filename and **at least one** string content argument.
+      All arguments are evaluated eagerly; every content argument is validated
+      before the destination is opened, so a later type error cannot truncate
+      an existing file or emit partial output.
     + Opens the filename in binary mode, **creating or truncating** the file.
       Existing contents are lost when opening succeeds.
-    + Writes bytes in chunks of at most 4096 bytes, preserving embedded NULs
-      and writing exactly `String.length` bytes.
+    + Streams each fragment in chunks of at most 4096 bytes, preserving
+      embedded NULs and writing exactly `String.length` bytes per fragment.
+      No combined content allocation is needed; temporary filename storage
+      may still be necessary for a non-NUL-terminated filename view.
     + Checks short writes and `fclose()` errors, including buffered output
       failures. A failure may leave a partially written file behind.
     + Supports `/dev/stdout`, `/dev/stderr`, and other writable device files.
@@ -2636,7 +2664,7 @@ features:
   (if (== read-file-status read-file-status-truncated)
     (println "Only the first 1024 bytes were read"))
   (write-file "backup.txt" contents)
-  (write-file "/dev/stdout" "Hello from Lispico!\n")
+  (write-file "/dev/stdout" "Hello" " from " "Lispico!\n")
   ```
 
   To read piped input, supply a source file to the interpreter so stdin remains
@@ -2864,7 +2892,7 @@ features:
     + Subtract two `u32` timestamps to measure elapsed time across a wrap,
       provided the actual interval is shorter than one full wrap period.
     + A failed OS clock read reports an evaluation failure.
-    + POSIX `clock_gettime(CLOCK_MONOTONIC, ...)` is used on desktop systems.
+    + POSIX `clock_gettime(CLOCK_MONOTONIC, …)` is used on desktop systems.
       **TODO** Raspberry Pi Pico timing support will be implemented separately.
 
     ```lisp
@@ -3899,7 +3927,7 @@ incomplete and inconsistent.
 Macros are **parse-time syntactic templates**, not functions. A macro must be
 defined before it is expanded during the same forward parsing traversal,
 including when its definition comes from an earlier `(include)`; no separate
-pre-scan or second parsing pass is needed. The `(args ...)` declaration is
+pre-scan or second parsing pass is needed. The `(args …)` declaration is
 **mandatory**, even for a macro with zero parameters:
 
 ```lisp
@@ -3907,7 +3935,7 @@ pre-scan or second parsing pass is needed. The `(args ...)` declaration is
   (println "Hello"))
 ```
 
-Everything after `(args ...)` belongs to the macro’s body. Those expressions
+Everything after `(args …)` belongs to the macro’s body. Those expressions
 are expanded **as written**, without an implicit `(do)` wrapper. The macro
 name is a literal string and expansion is always explicit:
 
@@ -3930,7 +3958,7 @@ The three generated expressions are **siblings inside the enclosing argument
 list**; they are not collapsed into one expression and do not introduce a
 new scope. As with `(include)`, this can happen anywhere an expression list
 accepts sibling expressions. If a scope is desired, the macro author writes
-`(do ...)` explicitly:
+`(do …)` explicitly:
 
 ```lisp
 (macro "scoped-foo" (args "a" "b")
@@ -3977,7 +4005,7 @@ an argument may be **evaluated more than once at runtime**:
 ```
 
 Macro names are kept in a parse-time namespace: a macro is **not** callable
-through `(call)` and a plain `(foo ...)` form remains an ordinary runtime
+through `(call)` and a plain `(foo …)` form remains an ordinary runtime
 call, not an implicit macro expansion. Macro expansion validates the name,
 argument count, and syntax of macro definitions. Macro templates and actual
 arguments are represented by temporary, parser-owned AST nodes, and only the
