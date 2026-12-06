@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  lispico-executable-tests:
     runs-on: ubuntu-latest
 
     steps:
@@ -40,13 +40,25 @@ jobs:
         env:
           LISPICO_EXECUTABLE: ./result/bin/lispico
 
-      - name: Run C tests
-        run: nix-shell --run './tests/run-c.sh'
-
       - name: Measure time and memory usage for all examples
         run: nix-shell --run './tests/measure-examples.sh'
         env:
           LISPICO_EXECUTABLE: ./result/bin/lispico
+
+  c-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      - name: Run C tests
+        run: nix-shell --run './tests/run-c.sh'
 
   memory-checks:
     runs-on: ubuntu-latest
