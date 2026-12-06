@@ -20,10 +20,15 @@ static Datum trigger_eval_failure(
   bool should_fail = true;
 
   // `(fail)` accepts any number of string fragments, including zero.
-  // `(assert)` retains one condition and at most one optional message.
+  // `(assert)` requires one condition, followed by any number of strings.
   if (!unconditional) {
-    if (argc != 1 && argc != 2) {
-      snprintf(fail_msg, sizeof(fail_msg), "(%s) expects 1 or 2 arguments", fn_name);
+    if (argc < 1) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(%s) expects at least 1 argument",
+        fn_name
+      );
       goto fail;
     }
 
@@ -45,9 +50,8 @@ static Datum trigger_eval_failure(
     should_fail = !condition;
   }
 
-  // `(assert)` keeps its original single optional message, including
-  // eager validation when the assertion succeeds. `(fail)` validates every
-  // fragment before building its fixed-capacity diagnostic.
+  // Both functions validate every message fragment, even when an
+  // `(assert)` condition succeeds.
   for (size_t i = message_index; i < argc; ++i) {
     if (args[i].kind != SYM_VARIABLE || args[i].as.value.type != TYPE_STRING) {
       snprintf(fail_msg, sizeof(fail_msg), "(%s) message must be a string", fn_name);
@@ -115,7 +119,7 @@ static Datum trigger_eval_failure(
     return return_value;
 }
 
-// (assert) — Fail evaluation when a numeric condition is false.
+// (assert) — Require a true numeric condition; concatenate optional failure fragments.
 Datum std_assert(Interpreter *interpreter, const Datum *args, size_t argc) {
   return trigger_eval_failure(interpreter, args, argc, "assert", false);
 }

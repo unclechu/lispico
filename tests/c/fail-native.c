@@ -143,7 +143,7 @@ int main(void) {
     "(fail) evaluation failed: ab"
   );
 
-  // Existing `(assert)` validation and messages are unchanged and still eager.
+  // `(assert)` supports any number of eagerly checked string fragments.
   check_program(&interpreter, "(assert true)", EVAL_OK, NULL);
   check_program(&interpreter, "(assert false)", EVAL_FAIL, "(assert) assertion failed");
   check_program(
@@ -151,6 +151,66 @@ int main(void) {
     "(assert false \"no\")",
     EVAL_FAIL,
     "(assert) assertion failed: no"
+  );
+  check_program(
+    &interpreter,
+    "(assert false \"Expected \" (type s 3) \" items\")",
+    EVAL_FAIL,
+    "(assert) assertion failed: Expected 3 items"
+  );
+  check_program(
+    &interpreter,
+    "(assert false \"prefix\" \"\" \"-\" \"suffix\")",
+    EVAL_FAIL,
+    "(assert) assertion failed: prefix-suffix"
+  );
+  check_program(
+    &interpreter,
+    "(assert false \"\" \"\")",
+    EVAL_FAIL,
+    "(assert) assertion failed"
+  );
+  check_program(
+    &interpreter,
+    "(assert false \"first\\0rest\" \"second\")",
+    EVAL_FAIL,
+    "(assert) assertion failed: first"
+  );
+  check_program(
+    &interpreter,
+    "(assert true \"a\" \"b\" \"\")",
+    EVAL_OK,
+    NULL
+  );
+  check_program(
+    &interpreter,
+    "(assert true \"prefix\" 123)",
+    EVAL_FAIL,
+    "(assert) message must be a string"
+  );
+  check_program(
+    &interpreter,
+    "(assert false \"prefix\" 123)",
+    EVAL_FAIL,
+    "(assert) message must be a string"
+  );
+  check_program(
+    &interpreter,
+    "(assert)",
+    EVAL_FAIL,
+    "(assert) expects at least 1 argument"
+  );
+  check_program(
+    &interpreter,
+    "(call \"assert\" false \"a\" \"b\")",
+    EVAL_FAIL,
+    "(assert) assertion failed: ab"
+  );
+  check_program(
+    &interpreter,
+    "(apply \"assert\" false (arr \"a\" \"b\"))",
+    EVAL_FAIL,
+    "(assert) assertion failed: ab"
   );
   check_program(
     &interpreter,

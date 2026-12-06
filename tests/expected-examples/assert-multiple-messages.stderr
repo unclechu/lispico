@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/assert-multiple-messages.lisp:1:1: (assert) assertion failed: Expected 3 results
+1 | (assert false "Expected " (type s 3) " results")
+  | ↑

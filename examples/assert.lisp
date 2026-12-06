@@ -4,3 +4,6 @@
 (assert 0.5)
 (assert (== 10 (+ 5 5)) "Arithmetic failed")
 (assert (== "hello" (str "he" "llo")) "String concatenation failed")
+(assert true "Multiple " "fragments" " are allowed")
+(assert true "" "")
+(assert true "Number " (type s 42))

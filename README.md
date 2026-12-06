@@ -2291,9 +2291,10 @@ features:
 
   * Assertions and explicit evaluation failures
 
-    + `(assert CONDITION [MESSAGE])` — Succeeds when `CONDITION` is a nonzero
-      numeric value. If the condition is false, reports an evaluation failure
-      with optional string message.
+    + `(assert CONDITION [MESSAGE…])` — Succeeds when `CONDITION` is a nonzero
+      numeric value. Optional arguments must evaluate to strings, and are
+      concatenated **without separators** into an evaluation failure message
+      when the condition is false.
 
     + `(assert (== 10 (+ 5 5)) "Arithmetic failed")` → Success
 
@@ -2302,6 +2303,13 @@ features:
       `(assert) assertion failed: Two plus two should equal five`
 
     + `(assert (== (+ 2 2) 5))` →
+      Evaluation failure with error message: `(assert) assertion failed`
+
+    + `(assert false "Expected " (type s 3) " results")` →
+      Evaluation failure with error message:
+      `(assert) assertion failed: Expected 3 results`
+
+    + `(assert false "" "")` →
       Evaluation failure with error message: `(assert) assertion failed`
 
     + `(fail [MESSAGE…])` — Always reports an evaluation failure. Each
@@ -2315,16 +2323,16 @@ features:
     + `(fail "Expected " (type s 3) " items")` → Evaluation failure with
       message: `(fail) evaluation failed: Expected 3 items`
 
-    `(fail)` builds its diagnostic directly in the evaluator’s fixed-size
-    `ERR_MSG_SIZE` buffer, without allocating a joined string. Messages that
-    exceed the buffer are truncated; the usual `(fail)` prefix consumes part
-    of the buffer. As in the previous single-message form, an embedded NUL
-    terminates the visible diagnostic text. All arguments are evaluated and
-    validated before the failure is reported.
+    Both `(assert)` and `(fail)` build their diagnostics directly in the
+    evaluator’s fixed-size `ERR_MSG_SIZE` buffer, without allocating a joined
+    string. Messages exceeding the buffer are truncated; each function’s
+    diagnostic prefix consumes part of the buffer. An embedded NUL terminates
+    the visible diagnostic text. All arguments are evaluated and validated
+    before a failure is reported.
 
     Both functions are ordinary native functions. Their arguments are
-    evaluated eagerly, including an optional `(assert)` message even if the
-    assertion succeeds. A dynamically constructed message can be made
+    evaluated eagerly, including every `(assert)` message fragment even if
+    the assertion succeeds. A dynamically constructed message can be made
     conditional by placing `(fail)` inside an `(if)` branch:
 
     ```lisp
@@ -2336,8 +2344,8 @@ features:
 
     On failure, Lispico reports the usual expression location and source
     excerpt, unlike `(exit)`, which terminates evaluation without reporting
-    an evaluation failure. `(fail)` also works through native `(call)` and
-    `(apply)` dispatch.
+    an evaluation failure. Both `(assert)` and `(fail)` work through native
+    `(call)` and `(apply)` dispatch.
 
   * Type inspection
 
