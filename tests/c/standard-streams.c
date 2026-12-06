@@ -156,6 +156,25 @@ static void run_scenario(int scenario) {
       check_program(&interpreter, "(eprint \"A\")", EVAL_OK, NULL);
       check_program(&interpreter, "(set-stderr-buffering 0)", EVAL_FAIL, "already been used or configured");
       break;
+    case 9:
+      // A zero-argument newline call must still count as using its stream.
+      check_program(&interpreter, "(println)", EVAL_OK, NULL);
+      check_program(
+        &interpreter,
+        "(set-stdout-buffering 8)",
+        EVAL_FAIL, "already been used or configured"
+      );
+      check_program(&interpreter, "(set-stderr-buffering 8)", EVAL_OK, NULL);
+      break;
+    case 10:
+      check_program(&interpreter, "(eprintln)", EVAL_OK, NULL);
+      check_program(
+        &interpreter,
+        "(set-stderr-buffering 8)",
+        EVAL_FAIL, "already been used or configured"
+      );
+      check_program(&interpreter, "(set-stdout-buffering 8)", EVAL_OK, NULL);
+      break;
     default:
       assert(false);
       break;
@@ -164,7 +183,7 @@ static void run_scenario(int scenario) {
 
 int main(void) {
   // Fork ensures each scenario begins with fresh process-global stream state.
-  for (int scenario = 0; scenario < 9; ++scenario) {
+  for (int scenario = 0; scenario < 11; ++scenario) {
     pid_t pid = fork();
     assert(pid >= 0);
     if (pid == 0) {

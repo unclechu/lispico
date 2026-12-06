@@ -2036,19 +2036,22 @@ features:
         + `(println "hello there")`
         + `(print "hi")`
         + `(println "hello" " " "there")`
+        + `(println)` — Print an empty line
       + Printing to stderr
         + `(eprintln "hello there")`
         + `(eprint "hi")`
         + `(eprintln "hello" " " "there")`
+        + `(eprintln)` — Print an empty line to stderr
 
-      `(print STRING…)`, `(println STRING…)`, `(eprint STRING…)`, and
-      `(eprintln STRING…)` each require **at least one** string argument.
-      All arguments are evaluated eagerly and must be strings. Their bytes
-      are written consecutively, **without separators**, without allocating
-      a combined string. The `*ln` variants append exactly one newline after
-      all fragments. A later invalid argument is detected before anything is
-      written. Individual fragments, including empty strings and read-only
-      slices, are accepted.
+      `(print STRING…)` and `(eprint STRING…)` require **at least one**
+      string argument. `(println [STRING…])` and `(eprintln [STRING…])`
+      also accept **zero arguments**, printing exactly one empty line.
+      All supplied arguments are evaluated eagerly and must be strings.
+      Their bytes are written consecutively, **without separators**, without
+      allocating a combined string. The `*ln` variants append exactly one
+      newline after all fragments. A later invalid argument is detected before
+      anything is written. Individual fragments, including empty strings and
+      read-only slices, are accepted.
 
       These functions print embedded `\0` NUL bytes as-is, using each
       string’s explicit byte length rather than terminating at NUL. The

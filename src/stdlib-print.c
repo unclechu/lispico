@@ -201,7 +201,7 @@ Datum std_generic_print(
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   const char *fn_name = show_StdPrintVariant(variant);
 
-  if (argc == 0) {
+  if (argc == 0 && (variant == STD_PRINT || variant == STD_EPRINT)) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) expects at least 1 argument", fn_name);
     goto fail;
   }
