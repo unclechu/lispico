@@ -59,8 +59,8 @@ See [examples](examples), they are also used as regression tests.
 
     + Evaluator and control flow
       + [x] Existing success and failure regression examples
-      + [ ] Audit registered operations for missing cases
-      + [ ] Expand combined control-flow edge cases
+      + [x] Audit registered operations for missing cases
+      + [x] Expand combined control-flow edge cases
 
     + Storage and lifecycle
       + [x] Basic storage capacity tests
@@ -1072,7 +1072,8 @@ features:
       Use explicit type conversion (`(div -7 (type i32 2))`)
     - `(mod 5.5 2.0)` — Result is `1.5`
       (C `fmodf` behavior for `f32`;
-      for `u32` and `i32` C `%` is used instead)
+      for `u32` and `i32` C `%` is used instead; signed operands are
+      widened so `(mod i32-min -1)` returns `i32` zero)
     - `(- 2 3)` — Result is `UINT32_MAX`/`4294967295`
       (defaulting to `u32`, number underflow, you might want to explicitly
       convert the values to `i32` first when expecting negative value as a

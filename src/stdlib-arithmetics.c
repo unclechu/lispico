@@ -234,7 +234,9 @@ Datum std_div(Interpreter *interpreter, const Datum *args, size_t argc) {
   return std_variadic_arithmetic(interpreter, args, argc, "div", ARITH_DIV);
 }
 
-ADD_ARITHMETIC_FN_TYPED_NO_ZERO_DIVISOR(std_mod, "mod", a % b, a % b, fmodf(a, b))
+// Signed remainder is representable even when the corresponding quotient
+// overflows i32 (`INT32_MIN % -1`). Widen the operands before division.
+ADD_ARITHMETIC_FN_TYPED_NO_ZERO_DIVISOR(std_mod, "mod", a % b, (int64_t)a % (int64_t)b, fmodf(a, b))
 
 // Unary rounding
 ADD_UNARY_ROUNDING_FN(std_floor, "floor", floorf(x))
