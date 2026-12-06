@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/discard-too-many-arguments.lisp:1:1: (discard) expects exactly 1 argument, got instead: 2
+1 | (discard 1 2)
+  | ↑

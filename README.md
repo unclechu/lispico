@@ -2137,6 +2137,24 @@ features:
       (* (+ (+ 1 2) 4) 2) ; 14
       ```
 
+    + `(discard EXPR)` — Evaluate exactly one expression normally, for its
+      side effects, but always return `SYM_EMPTY` instead of its value.
+      It is an ordinary native function, not a special form: the evaluator
+      evaluates `EXPR` exactly once before calling `(discard)`. The argument
+      can produce any kind of value, including a string, array, or `empty`.
+      The result is not copied, and `(discard)` allocates no storage itself.
+      Failures and control-flow operations within `EXPR` still propagate;
+      `(discard)` cannot suppress them. Incorrect argument counts are
+      evaluation failures.
+
+      ```lisp
+      (var "count" 0)
+      (assert (== (type-of (discard (set "count" 1))) void))
+      (assert (== count 1))
+      (assert (== (type-of (discard (+ 20 22))) void))
+      (discard (println "Printed without returning a value"))
+      ```
+
     + `(with-context VALUE EXPR)` — Evaluate `VALUE` exactly once, then
       evaluate `EXPR` with that value available through `(get-context)`.
       Return the result of `EXPR`. It is a **special form**, so the second

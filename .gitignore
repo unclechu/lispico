@@ -16,3 +16,6 @@ lispico-*-tests
 
 # direnv configuration
 .envrc
+
+# Temporary development patches
+*.patch

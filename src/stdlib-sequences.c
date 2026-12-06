@@ -6,6 +6,19 @@
 #include "wipe-memory.h"
 #include "evaluate.h"
 
+// (discard EXPR) — Evaluate an expression for its effects, discarding its result.
+// As an ordinary native function, its one argument is evaluated by the
+// evaluator before this function is invoked. No value data is copied.
+Datum std_discard(Interpreter *interpreter, const Datum*, size_t argc) {
+  Datum result = { .kind = SYM_EMPTY };
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  const char fn_name[] = "discard";
+
+  if (!validate_argc(interpreter, fn_name, &fail_msg, 1, argc)) return result;
+
+  return result;
+}
+
 // (last-val) — Read last evaluation result in a sequence of expressions
 Datum std_last_val(Interpreter *interpreter, const Datum*, size_t argc) {
   Datum return_value = { .kind = SYM_EMPTY };
