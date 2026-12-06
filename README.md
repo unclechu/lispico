@@ -50,30 +50,6 @@ See [examples](examples), they are also used as regression tests.
 
 - **TODO** before removing WIP warning
 
-  * Automated tests
-
-    + Parser
-      + [x] Numeric parser tests
-      + [x] CLI parser tests
-      + [x] Lisp source parser syntax, comments, escaping and AST tests
-      + [x] Parser failure atomicity and limits
-
-    + Evaluator and control flow
-      + [x] Existing success and failure regression examples
-      + [x] Audit registered operations for missing cases
-      + [x] Expand combined control-flow edge cases
-
-    + Storage and lifecycle
-      + [x] Basic storage capacity tests
-      + [x] Interpreter isolation and multithreading tests
-      + [x] Exact capacity boundaries and symbol table exhaustion
-      + [x] Dedicated sequential evaluation and cleanup tests
-      + [x] Returned-value lifetime and ownership tests
-
-    + Memory verification
-      + [x] Directly verify allocation wiping and freeing
-      + [x] Run sanitizer and leak-checking builds
-
   * Using Lispico as a dynamic library option
 
   * Documentation: Document execution semantics, resource limits,
