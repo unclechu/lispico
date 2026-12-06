@@ -47,3 +47,39 @@ jobs:
         run: nix-shell --run './tests/measure-examples.sh'
         env:
           LISPICO_EXECUTABLE: ./result/bin/lispico
+
+  memory-checks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [address, thread, valgrind]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+
+      # High mmap entropy can prevent sanitizer shadow memory from being mapped.
+      # Limit it only in the isolated hosted sanitizer jobs, not on local hosts.
+      - name: Configure sanitizer address space
+        if: matrix.mode != 'valgrind'
+        run: |
+          (
+            set -o errexit || exit; set -o errtrace; set -o nounset; set -o pipefail
+            MMAP_RND_BITS=$(sudo sysctl -n vm.mmap_rnd_bits)
+            if (( MMAP_RND_BITS > 28 )); then
+              if ! sudo sysctl -w vm.mmap_rnd_bits=28; then
+                >&2 echo \
+                  '::warning::Cannot reduce vm.mmap_rnd_bits;' \
+                  'continuing with the existing setting…'
+              fi
+            fi
+          )
+
+      - name: Run memory checks (${{ matrix.mode }})
+        run: nix-shell --pure --run './tests/run-memory-checks.sh ${{ matrix.mode }}'

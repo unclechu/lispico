@@ -42,6 +42,7 @@ See [examples](examples), they are also used as regression tests.
 - [Memory management and cleanup](#memory-management-and-cleanup)
 - [Interpreter instances and thread safety](#interpreter-instances-and-thread-safety)
 - [Testing](#testing)
+  * [Sanitizers and leak checking](#sanitizers-and-leak-checking)
 - [Local Vim configuration example](#local-vim-configuration-example)
 - [License](#license)
 
@@ -71,7 +72,7 @@ See [examples](examples), they are also used as regression tests.
 
     + Memory verification
       + [x] Directly verify allocation wiping and freeing
-      + [ ] Run sanitizer and leak-checking builds
+      + [x] Run sanitizer and leak-checking builds
 
   * Using Lispico as a dynamic library option
 
@@ -5267,7 +5268,9 @@ Two C tests cover interpreter isolation:
   evaluation, allocation, control flow, failures, and cleanup using eight
   pthreads and 3,000 iterations per thread.
 
-The multithreaded test is built with GCC ThreadSanitizer using
+The multithreaded test runs with pthreads in the ordinary C test suite. A
+separate GCC ThreadSanitizer build (`tests/run-memory-checks.sh thread`)
+instruments both the test and all interpreter objects using
 `-fsanitize=thread` to detect data races in exercised code paths.
 
 Passing these tests provides evidence of thread safety but does not guarantee
@@ -5277,7 +5280,7 @@ instance is accessed safely.
 
 ## Testing
 
-You can run all the tests:
+You can run all the ordinary (non-instrumented) tests:
 
 ```console
 # Enter nix-shell first (to supply dependencies)
@@ -5323,6 +5326,53 @@ injected parser allocation failures. The wrappers are test-only, require a
 linker supporting `--wrap`, and do not alter the interpreter’s allocator API.
 The tracked scenarios do not exercise `realloc()` or constitute a general
 heap leak check; sanitizer and leak-checking builds are separate.
+
+### Sanitizers and leak checking
+
+On Linux, the nix-shell supplies GCC and Valgrind (`pkgs.valgrind`). Run the
+memory checks in separate configurations:
+
+```sh
+nix-shell --pure --run './tests/run-memory-checks.sh address'
+nix-shell --pure --run './tests/run-memory-checks.sh thread'
+nix-shell --pure --run './tests/run-memory-checks.sh valgrind'
+```
+
+* `address`: AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer.
+  Builds the interpreter and all C tests with `-O1 -g`, frame pointers and
+  `-fsanitize=address,undefined`. Leak detection is enabled, recovery is
+  disabled and diagnostics cause a nonzero exit status. Runs all C tests,
+  example regressions, file I/O, CLI and source highlighting tests against
+  the instrumented builds.
+* `thread`: ThreadSanitizer instruments all interpreter objects and the
+  multithreaded test, independently of the address sanitizer build. Data
+  race reports cause a nonzero exit status.
+* `valgrind`: builds unsanitized test executables with debug information and
+  runs Memcheck on eight representative C suites covering parser failures,
+  macros, control-flow unwinding, evaluation reuse, ownership, storage
+  boundaries and memory wiping. Invalid accesses and definite, indirect
+  or possible leaks fail the run (`--error-exitcode=99`). Still-reachable
+  allocations are reported but do not by themselves constitute a failure.
+  Valgrind is required for this mode, not silently skipped when missing.
+
+The configurations build in temporary output directories, leave the ordinary
+executables untouched, and run sequentially with longer per-test timeouts.
+The ordinary regression tests and their exact-output fixtures are unchanged.
+The CI workflow runs all three configurations in separate Nix-shell jobs;
+no sanitizer or Valgrind packages are installed via the host package manager.
+On the isolated Linux CI runners only, the sanitizer jobs reduce
+`vm.mmap_rnd_bits` to 28 if necessary to avoid shadow-memory mapping failures.
+
+The C runner can also build a selected set of suites from shared interpreter
+objects, e.g.:
+
+```sh
+tests/run-c.sh tests/c/parser-limits.c tests/c/memory-wiping.c
+```
+
+The runner accepts `C_TEST_TIMEOUT` (default `30s`), `C_TEST_OUTPUT_DIR`
+(default `.`), and `C_TEST_VALGRIND=1` to run selected unsanitized tests under
+Memcheck. Do not mix Valgrind with sanitizer compiler flags.
 
 Measure time and memory usage for all examples individually:
 
