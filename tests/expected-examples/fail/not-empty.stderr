@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/not-empty.lisp:1:1: (not) condition must be a numeric value
+1 | (not empty)
+  | ↑

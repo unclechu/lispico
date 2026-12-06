@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/xor-array.lisp:1:1: (xor) condition must be a numeric value
+1 | (xor (arr 1 2))
+  | ↑

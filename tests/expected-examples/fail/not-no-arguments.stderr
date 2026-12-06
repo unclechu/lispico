@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/not-no-arguments.lisp:1:1: (not) expects exactly 1 argument, got instead: 0
+1 | (not)
+  | ↑

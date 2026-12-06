@@ -50,5 +50,8 @@ bool populate_stdlib(Interpreter *interpreter, char (*error_message)[ERR_MSG_SIZ
   /* Comparisons */ \
   POPULATE_STDLIB_COMPARISONS(); \
   \
+  /* Boolean operations */ \
+  POPULATE_STDLIB_BOOLEAN(); \
+  \
   /* Jumps */ \
   POPULATE_STDLIB_JUMPS();

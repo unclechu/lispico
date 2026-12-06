@@ -2011,6 +2011,36 @@ features:
         + `(and true "hello")` → Evaluation failure (strings are not accepted)
         + `(or false "hello")` → Evaluation failure (strings are not accepted)
 
+      + Negation: `(not VALUE)` returns `u32` `1` for zero and `u32` `0`
+        for any nonzero numeric input. It accepts exactly one `u32`, `i32`,
+        or `f32` value, including values other than the boolean constants:
+        + `(not 0)` → `1`
+        + `(not -12)` → `0`
+        + `(not 0.0)` → `1`
+        + `(not 1.5)` → `0`
+        + `(not (not 12))` → `1`
+
+      + Exclusive OR: `(xor VALUE…)` returns `u32` `1` if an **odd** number
+        of its numeric inputs are nonzero, or `u32` `0` otherwise. It accepts
+        zero or more numeric arguments, mixing `u32`, `i32`, and `f32` freely:
+        + `(xor)` → `0`
+        + `(xor 12)` → `1`
+        + `(xor 12 21)` → `0` (both inputs are truthy)
+        + `(xor 12 0)` → `1`
+        + `(xor true true true)` → `1`
+        + `(xor true true false false)` → `0`
+
+        Unlike `(!=)`, `(xor)` compares **truth values**, not numeric values:
+        `(xor 12 21)` is false even though `(!= 12 21)` is true.
+        Every argument is evaluated exactly once, in normal native-call order;
+        `(xor)` does **not** short-circuit, because later truthy inputs can
+        change the result. It can be called dynamically through `(call)` and
+        `(apply)`, like `(not)`.
+
+      + Both new operations reject strings, arrays, and empty values with an
+        evaluation failure. They return only normalized `u32` `0` or `1` and
+        do not allocate result storage.
+
       + `(and)` and `(or)` are evaluator special forms with short-circuit
         evaluation. `(and)` stops at the first false condition, while `(or)`
         stops at the first true condition. Remaining expressions are not

@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/xor-late-string.lisp:1:1: (xor) condition must be a numeric value
+1 | (xor 12 "hello")
+  | ↑

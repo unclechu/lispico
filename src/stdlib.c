@@ -8,6 +8,7 @@
 #include "stdlib-pow-n-log.h"
 #include "stdlib-trigonometry.h"
 #include "stdlib-comparisons.h"
+#include "stdlib-boolean.h"
 #include "stdlib-strings.h"
 #include "stdlib-arrays.h"
 #include "stdlib-variables.h"
