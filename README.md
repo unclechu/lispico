@@ -70,7 +70,7 @@ See [examples](examples), they are also used as regression tests.
       + [x] Returned-value lifetime and ownership tests
 
     + Memory verification
-      + [ ] Directly verify allocation wiping and freeing
+      + [x] Directly verify allocation wiping and freeing
       + [ ] Run sanitizer and leak-checking builds
 
   * Using Lispico as a dynamic library option
@@ -5313,6 +5313,16 @@ CLI error behavior. `tests/run-source-highlight.sh` tests the `bat` preset
 with a fake executable, including tab conversion and silent fallback, as well
 as shell execution, context variables, environment overrides, and warnings.
 All are also run in CI.
+
+The `tests/c/memory-wiping.c` suite verifies `wipe_memory()` directly and
+uses GNU-compatible linker wrappers (configured in `memory-wiping.env`)
+to inspect the full requested allocation size immediately before `free()`.
+It checks runtime buffers, expression allocations, metadata, temporary parser
+allocations and recursive local snapshots on success and failure, including
+injected parser allocation failures. The wrappers are test-only, require a
+linker supporting `--wrap`, and do not alter the interpreter’s allocator API.
+The tracked scenarios do not exercise `realloc()` or constitute a general
+heap leak check; sanitizer and leak-checking builds are separate.
 
 Measure time and memory usage for all examples individually:
 
