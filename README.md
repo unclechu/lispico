@@ -17,6 +17,8 @@ See [examples](examples), they are also used as regression tests.
 
 ## Table of contents
 
+- [Source syntax](#source-syntax)
+- [Execution semantics](#execution-semantics)
 - [Features](#features)
   * [Primitive data types](#primitive-data-types)
   * [Basic arithmetics](#basic-arithmetics)
@@ -37,23 +39,145 @@ See [examples](examples), they are also used as regression tests.
   * [Sleep functions](#sleep-functions)
   * [**TODO** for next releases](#todo)
 - [Undefined behavior](#undefined-behavior)
+- [Host-provided interpreter storage](#host-provided-interpreter-storage)
+  * [Resource limits](#resource-limits)
 - [Command-line interface](#command-line-interface)
 - **[Usage examples](#usage-examples)**
 - [Memory management and cleanup](#memory-management-and-cleanup)
+  * [Reusing an interpreter](#reusing-an-interpreter)
 - [Interpreter instances and thread safety](#interpreter-instances-and-thread-safety)
 - [Testing](#testing)
   * [Sanitizers and leak checking](#sanitizers-and-leak-checking)
 - [Local Vim configuration example](#local-vim-configuration-example)
 - [License](#license)
 
+## Source syntax
+
+A source program consists of zero or more expressions, without an enclosing
+list being required. The basic source expression kinds are names, numeric
+literals, string literals, and parenthesized lists. The parser builds a tree
+of expressions, not a tree of runtime values.
+
+* Whitespace separates expressions. Parentheses, double quotes, `;`, and
+  the opening block-comment delimiter `#|` also terminate atoms, so spaces
+  are not required at those boundaries. For example, `(+ 1 2)(* 3 4)`
+  contains two top-level expressions. LF and CRLF line endings are supported.
+
+* `;` starts a comment continuing to the next LF or the end of the source.
+  Block comments are delimited by `#|` and `|#` and may be nested. Comments
+  do not contribute expressions. Comment delimiters inside strings are
+  ordinary string contents.
+
+* A shebang (`#!`) is recognized only at the beginning of a source file.
+
+* Names are case-sensitive atoms, not restricted to C-style identifiers.
+  Punctuation such as `+`, `<=`, and `str-size` is allowed. A token beginning
+  with a decimal digit, or a decimal point followed by a digit, optionally
+  preceded by `+` or `-`, is parsed as a number. An invalid number-like token
+  such as `123abc` or `0xFF` is a parsing error, not a name. The standalone
+  operators `+` and `-` are names. Name-taking functions accept evaluated
+  nonempty strings without embedded NUL bytes; names which cannot be written
+  as bare atoms can be accessed by string-based operations such as `(get)`.
+
+* Numeric literals use decimal syntax with an optional sign. Integer literals
+  without a minus sign are `u32`; those with a minus sign (including `-0`)
+  are `i32`. A decimal point or an `e` / `E` exponent makes a literal `f32`.
+  At least one mantissa digit is required; an exponent must contain digits
+  and may have its own sign. For example, `+42`, `.5`, `1.`, `1.e3`, and
+  `-1.25E-2` are valid. Underscores may separate digits, as described under
+  [primitive data types](#primitive-data-types). Hexadecimal, binary, and
+  octal-prefix syntax are not supported; leading zeros do not select octal.
+
+* Strings are delimited by double quotes. The supported escape sequences are:
+
+  | Escape | Decoded byte         |
+  | ---    | ---                  |
+  | `\"`   | Double quote         |
+  | `\\`   | Backslash            |
+  | `\n`   | Line feed (LF)       |
+  | `\r`   | Carriage return (CR) |
+  | `\t`   | Horizontal tab       |
+  | `\0`   | NUL                  |
+
+  Unknown escapes, an unescaped LF inside a parsed string literal, and
+  unterminated strings are parsing errors. Use `\n` for a line feed in a
+  string. Lengths and limits are measured in bytes, not Unicode characters.
+  A decoded `\0` counts as one byte and does not terminate the Lispico
+  string’s logical contents.
+
+* Lists contain zero or more expressions. Balanced parentheses alone do not
+  make a list valid for evaluation: `()` parses successfully but fails if
+  evaluated because it has no function name. An ordinary call must start
+  with a bare name, e.g. `(+ 1 2)`, not a string or another list. Use `(call)`
+  or `(apply)` for dynamic function names.
+
+* Traditional LISP reader quotation, quoted lists, dotted pairs, and bracketed
+  array literals are not supported. Use `(arr)` or `(arr-new)` to construct
+  arrays. The implemented [parse-time extensions](#parse-time-extensions)
+  have their own rules for interpreting syntax before evaluation.
+
+In-memory parser entry points take a source pointer and explicit byte length;
+no terminating NUL byte is required or included in that length. Actual NUL
+bytes in the source are rejected, including inside comments or strings.
+Empty input and input containing only layout/comments are valid programs.
+See [resource limits](#resource-limits) for maximum text and nesting sizes.
+
+## Execution semantics
+
+Parsing and evaluation are separate operations. The parser resolves supported
+parse-time constructs such as includes, compile-time conditions, and macro
+expansions before evaluation. Ordinary names and function calls are resolved
+at runtime; a syntactically valid program may therefore fail during evaluation.
+Parsing does not run ordinary stdlib functions or evaluate user-defined
+function bodies.
+
+* Top-level expressions execute in order, and normally the result of the last
+  expression is the program’s result, even if it is `SYM_EMPTY`. An empty
+  program and an empty `(do)` return `SYM_EMPTY` on successful evaluation.
+  The top-level sequence does not introduce a pseudo-local scope.
+
+* Numeric and string literals produce values; bare names resolve through the
+  active local scopes and then the global table. A reference can produce a
+  scalar, array, or label, but does not invoke a function. `empty` is the
+  reserved result literal, distinct from a variable with type `void`.
+
+* Ordinary calls evaluate their arguments once, from left to right, in the
+  caller’s scope before invoking the function. Direct calls first resolve the
+  callee, preferring a registered user-defined function over a native function
+  of the same name. A function’s ordinary arguments are evaluated eagerly,
+  including those of `(call)` and `(apply)`.
+
+* [Evaluator special forms](#special-forms) control their own evaluation.
+  For example, `(if)` evaluates only its selected branch, `(and)` and `(or)`
+  short-circuit, `(defer)` registers an expression for later evaluation, and
+  `(fn)` registers a body without executing it. These forms are recognized by
+  the evaluator before ordinary function lookup, rather than invoked as native
+  functions. See the [control flow](#control-flow-and-sequences),
+  [function](#user-defined-pseudo-functions), and [defer](#deferred-expressions)
+  sections for their individual rules.
+
+* Evaluation can complete normally (`EVAL_OK`), terminate explicitly through
+  `(exit)` (`EVAL_EXIT`, with an exit status and result), or fail (`EVAL_FAIL`,
+  with a diagnostic and the failing expression index when available).
+  The desktop host returns status `0` for normal completion, the requested
+  exit status for `(exit)`, and `1` for parsing or evaluation failure (host I/O
+  failures can also produce status `1`). Final-result printing is optional.
+
+* An evaluation failure does not roll back earlier assignments, output, or
+  other side effects. Active scopes unwind and registered deferred expressions
+  run according to their normal cleanup rules. This differs from parser
+  failure, which discards the partially built expression program.
+
+For C hosts, see [evaluation cleanup](#evaluation-cleanup) for repeated
+execution, value lifetimes, and the cleanup sequence. The individual feature
+sections below specify operand types, argument counts, result values, and
+failure conditions.
+
 ## Features
 
 - **TODO** before removing WIP warning
 
   * Using Lispico as a dynamic library option
-
-  * Documentation: Document execution semantics, resource limits,
-    and supported language syntax
 
   * Compilation parsed expressions to binary
     + Support compiling to binary and evaluating binaries (skipping parsing step)
@@ -117,7 +241,7 @@ See [examples](examples), they are also used as regression tests.
 To keep the implementation simple, the language supports only a limited set of
 features:
 
-- Global state stored in a single static hash-table.
+- Global symbols stored in a single host-provided, fixed-capacity hash-table.
 
   `(do)` provides pseudo-local name scopes using generated symbol prefixes.
   The symbols themselves still live in the same global table, rather than
@@ -129,9 +253,9 @@ features:
   * `i32`
   * `f32` (32-bit `float` in C)
 
-  Non-negative numbers are defaulting to `u32`, negative ones defaulting to
-  `i32`, fractional numbers default to `f32`. When you want specific type
-  for a number you can use `(type)` expression:
+  Integer literals without a minus sign default to `u32`, those with a minus
+  sign to `i32`, and literals with a decimal point or exponent to `f32`.
+  When you want a specific type for a number you can use `(type)` expression:
 
   * `(type i32 123)`
   * `(type f32 123)`
@@ -180,16 +304,17 @@ features:
 
 - Booleans
 
-  There are no real booleans in the language, there is no boolean type.
-  Booleans work similar to C `bool`. `0` (`u32`) means false and anything but
-  `0` means true. There are `true` (`u32` `1`) and `false` (`u32` `0`) variables
-  defined in the stdlib. `(if)` accepts a numeric value as a condition.
+  There is no separate boolean type in the language. Numeric zero (`u32`,
+  `i32`, or `f32`) is false and nonzero numeric values are true. There are
+  `true` (`u32` `1`) and `false` (`u32` `0`) variables defined in the stdlib.
+  `(if)` accepts a numeric value as a condition.
 
 - <a id="strings"></a>Strings
 
   * Literals
     + A string wrapped with double quotes (`"foo"`)
-      where quotation marks inside can be escaped with a backslash `\"`
+      where quotation marks inside can be escaped with a backslash `\"`.
+      See [source syntax](#source-syntax) for all supported escapes.
 
   * Semantics and behavior
 
@@ -2497,11 +2622,13 @@ features:
   Conventional LISP comments:
 
   * `; Arbitrary text until the end of a line`
-  * `#| Arbitrary inline comment text |#`
+  * `#| Arbitrary inline or multiline comment text |#` (may be nested)
 
-- When you need to pass input values for the program you just pre-populate the
-  symbols/definitions hash-table with values that can be read then inside the
-  program
+- To pass input values to a program from C, populate the symbols table using
+  the settings callback passed to `evaluate()`. The desktop host also accepts
+  command-line variables and arrays.
+  See [reusing an interpreter](#reusing-an-interpreter)
+  and the [command-line interface](#command-line-interface).
 
 - <a id="shebang-support"></a>Shebang support
 
@@ -3493,12 +3620,15 @@ The host application provides:
 
 * Expression storage and its capacity.
 * Expression allocation tracking storage and its capacity.
+* Optional expression source-location storage and its capacity
+  (must cover every possible expression index when supplied).
 * Symbol hash-table storage and its capacity.
 * Runtime allocation tracking storage and its capacity.
 * Deferred-expression index storage and its capacity.
 
-Storage is configured using `configure_interpreter_storage()` before parsing
-or evaluation. For a parse-first workflow, the host may configure
+Storage is configured using `configure_interpreter_storage()` on a
+zero-initialized `Interpreter` before parsing or evaluation. For a parse-first
+workflow, the host may configure
 `symbols == NULL` and `symbol_capacity == 0`, then call
 `configure_interpreter_symbol_storage()` after parsing, before evaluation. The
 symbol table can only be attached once; this is **not** a resizing mechanism.
@@ -3513,22 +3643,98 @@ The interpreter tracks used entries independently of the configured
 capacities. Exceeding a table’s capacity causes the corresponding parsing,
 registration, or evaluation operation to fail.
 
+#### Resource limits
+
+The defaults and fixed implementation limits are defined in
+[`src/constants.h`](src/constants.h). Table capacities are host configuration
+values, not universal language limits. The desktop executable uses the
+following capacities by default:
+
+| Resource                                       | Constant                           | Default capacity |
+| ---                                            | ---                                | ---:             |
+| Parsed expression nodes                        | `EXPR_CAPACITY`                    | 4096             |
+| Expression allocations                         | `EXPR_ALLOCATION_CAPACITY`         | 512              |
+| Symbol-table slots                             | `SYMBOL_CAPACITY`                  | 512              |
+| Runtime allocations                            | `EVAL_RUNTIME_ALLOCATION_CAPACITY` | 512              |
+| Simultaneously registered deferred expressions | `EVAL_DEFER_CAPACITY`              | 256              |
+| Optional expression source locations           | `EXPR_CAPACITY`                    | 4096             |
+
+* An expression slot is consumed by each list node, its head name, and its
+  child expressions, not just by each function call. Includes and macro
+  expansions share the final expression tables; identical names and decoded
+  string literals share an expression allocation.
+
+* Symbol capacity includes the stdlib, host-defined symbols, labels,
+  user-defined functions, and generated local symbols. Leaving a local scope
+  resets its values but does not release its occupied symbol slots. The desktop
+  host can select a different power-of-two capacity with
+  `(instruction "symbols-capacity" N)`;
+  see [desktop host instructions](#desktop-host-instructions).
+
+* Runtime allocation capacity counts tracked allocations, not bytes or
+  variables. A string array can require one allocation for the descriptors
+  and additional allocations for individual strings. Manual `(gc)` makes
+  slots available again by releasing unreachable runtime allocations.
+
+* Deferred expression capacity counts pending registrations across active
+  sequences, not the number of `(defer)` forms in the source.
+
+The following limits apply independently of those table capacities:
+
+| Resource                                                          | Constant                         | Current limit        |
+| ---                                                               | ---                              | ---:                 |
+| Bare name or symbol name                                          | `SYMBOL_NAME_SIZE`               | 63 bytes             |
+| Decoded string literal                                            | `EXPR_TEXT_SIZE`                 | 255 bytes            |
+| Numeric literal or numeric conversion text                        | `NUMBER_TEXT_CAPACITY`           | 127 bytes            |
+| Nested parsed S-expression lists                                  | `PARSER_MAX_DEPTH`               | 64                   |
+| Nested macro expansions                                           | `PARSER_MAX_DEPTH`               | 64                   |
+| Ordinary call arguments                                           | `EVAL_ARG_CAPACITY`              | 32                   |
+| Nested user-defined function calls                                | `EVAL_FUNCTION_CALL_DEPTH_LIMIT` | 128                  |
+| Desktop source input, per file (including stdin and each include) | `SOURCE_CAPACITY`                | 65536 bytes (64 KiB) |
+| Error message buffer                                              | `ERR_MSG_SIZE`                   | 2048 bytes           |
+
+The three text limits exclude the terminating NUL; numeric text includes
+signs, decimal points, exponents, and digit-separating underscores. The name
+limit also applies to the complete internal name: `_FN_` and `_LOCAL_N_`
+prefixes reduce the space available for user-defined function and local names.
+The ordinary call argument limit excludes the head name of the list, but
+includes the name argument when using `(call)` or `(apply)`. It does not impose
+a 32-expression limit on special forms such as `(do)` or `(and)`. Parse-time
+conditionals and macro processing also enforce parser nesting limits.
+
+`SOURCE_CAPACITY` is a file-reading limit, not a length restriction imposed
+by `parse_source()` on a host-provided in-memory buffer. Each included file
+has its own input limit, but all emitted expressions share the configured
+expression capacity. The optional source registry has its own capacity and
+can grow dynamically (the desktop host enables this); it is distinct from
+interpreter table storage.
+
+Fixed table sizes are not a total memory or execution-time budget. Heap
+allocations for string/array contents, temporary parsing structures, program
+metadata, include buffers, and recursive scope snapshots require additional
+memory. Evaluator frames also use the C stack. Allocation requests can fail
+before table capacity is reached. The parser nesting and user-function depth
+limits are not a general C-stack exhaustion guard, and there is no general
+instruction-count or execution-time limit. Hosts must account for available
+stack/heap memory and potentially unbounded loops when embedding Lispico.
+
 #### Ownership and cleanup
 
 * The host owns the table buffers and is responsible for their lifetime.
 * Lispico never frees or reallocates host-provided table storage.
 * `clean_expressions()`, `clean_symbols()`, and `clean_evaluation()` reset or
   wipe the corresponding tables without releasing their backing storage.
-* Memory allocated by Lispico for expression data and runtime string values
-  remains owned by Lispico and is wiped and freed during the corresponding
-  cleanup operation.
+* Memory allocated by Lispico for expression data and runtime string/array
+  values remains owned by Lispico and is wiped and freed during the
+  corresponding cleanup operation.
 * The host must keep all configured table buffers valid for the interpreter’s
   lifetime.
 * Host-provided table buffers must not overlap.
 * Initial configuration occurs once, before parsing or evaluation. A symbol
   table omitted during initial configuration may be attached once afterward.
-* Returned string values may reference interpreter-managed memory. The host
-  must copy them before cleanup if their contents are needed afterward.
+* Returned string and array values may reference interpreter-managed memory.
+  The host must copy their contents before the corresponding cleanup if they
+  are needed afterward (see [evaluation cleanup](#evaluation-cleanup)).
 
 The desktop executable uses static storage for its expression and evaluator
 tables, and allocates its symbol table using `malloc()` **after parsing**. Its
@@ -5171,6 +5377,35 @@ Memory is managed in three categories:
   including string literals. These are wiped and freed by
   `clean_expressions()`. Expression allocations are not managed by `(gc)`.
 
+#### Reusing an interpreter
+
+`evaluate(interpreter, settings_cb, state)` starts a new evaluation of the
+existing parsed expressions. It clears the symbol table and previous runtime
+allocations, registers the platform-independent stdlib, and invokes the
+optional settings callback before executing the first expression. The callback
+can register host-defined symbols and native functions, or report a failure.
+Platform-specific functions supplied by the desktop host are not automatically
+registered by the core evaluator. Host-defined symbols must be populated on
+each run, not inserted into the symbol table before calling `evaluate()`.
+
+A host can parse once and evaluate the same program repeatedly, passing
+new input through the settings callback. Successful, failed, and explicitly
+terminated evaluations can all be followed by another evaluation. The parsed
+expression tables and their optional source-location table remain intact.
+Global variables and runtime-owned values from the previous run do not survive
+this reset; external side effects are not undone. A host must copy any needed
+runtime-backed results before starting another evaluation.
+
+Parsing a different source clears the old parsed expressions first; a parsing
+failure leaves the expression tables empty rather than restoring the previous
+program. Clean up the previous evaluation and symbols before replacing its
+parsed expressions, since those may hold references to the old expression
+storage. If using a source registry for another program, release its old
+contents and register the new main source as entry `0` before the next parse.
+Release any separately collected `ProgramMetadata` with
+`free_program_metadata()` when it is no longer needed (or reuse it through the
+metadata-aware parser API, which clears its previous contents).
+
 After evaluating a program, call:
 
 ```c
@@ -5336,8 +5571,10 @@ executables untouched, and run sequentially with longer per-test timeouts.
 The ordinary regression tests and their exact-output fixtures are unchanged.
 The CI workflow runs all three configurations in separate Nix-shell jobs;
 no sanitizer or Valgrind packages are installed via the host package manager.
-On the isolated Linux CI runners only, the sanitizer jobs reduce
+On the isolated Linux CI runners only, the sanitizer jobs attempt to reduce
 `vm.mmap_rnd_bits` to 28 if necessary to avoid shadow-memory mapping failures.
+If the runner denies this change, the job reports a warning and continues
+with the existing kernel setting.
 
 The C runner can also build a selected set of suites from shared interpreter
 objects, e.g.:
