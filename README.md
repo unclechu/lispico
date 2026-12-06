@@ -54,8 +54,8 @@ See [examples](examples), they are also used as regression tests.
     + Parser
       + [x] Numeric parser tests
       + [x] CLI parser tests
-      + [ ] Lisp source parser syntax, comments, escaping and AST tests
-      + [ ] Parser failure atomicity and limits
+      + [x] Lisp source parser syntax, comments, escaping and AST tests
+      + [x] Parser failure atomicity and limits
 
     + Evaluator and control flow
       + [x] Existing success and failure regression examples
