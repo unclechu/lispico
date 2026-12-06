@@ -65,9 +65,9 @@ See [examples](examples), they are also used as regression tests.
     + Storage and lifecycle
       + [x] Basic storage capacity tests
       + [x] Interpreter isolation and multithreading tests
-      + [ ] Exact capacity boundaries and symbol table exhaustion
-      + [ ] Dedicated sequential evaluation and cleanup tests
-      + [ ] Returned-value lifetime and ownership tests
+      + [x] Exact capacity boundaries and symbol table exhaustion
+      + [x] Dedicated sequential evaluation and cleanup tests
+      + [x] Returned-value lifetime and ownership tests
 
     + Memory verification
       + [ ] Directly verify allocation wiping and freeing
