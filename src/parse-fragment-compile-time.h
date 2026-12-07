@@ -1,4 +1,4 @@
-// Presence-only compile-time flags shared by both parser frontends.
+// Typed compile-time definitions shared by both parser frontends.
 #pragma once
 
 #include "parse-fragment-definitions.h"
@@ -16,101 +16,164 @@ PARSE_PRIVATE bool parser_fail(Parser *parser, const char *message);
 
 #undef PARSE_PRIVATE
 
-// Host flags are borrowed and must remain unchanged, even if source code
-// removes one of them with `(undefine "DEBUG")`.
-static bool host_flag_is_defined(const ParseTimeDefinitionContext *context, const char *name) {
+// Host definitions are borrowed. A zero-initialized value in a host node
+// retains the original meaning of a presence-only flag, namely `u32:1`.
+static const ParseTimeValue default_parse_time_value = {
+  .kind = EXPR_U32,
+  .data = 1u,
+  .text = "1",
+  .text_length = 1u,
+};
+
+static const ParseTimeValue* find_host_definition(
+  const ParseTimeDefinitionContext *context,
+  const char *name
+) {
+  // Like repeated `-D` options, later host entries override earlier ones.
+  const ParseTimeValue *value = NULL;
   for (
-    const ParseTimeDefinition *flag = context->host;
-    flag != NULL;
-    flag = flag->next
+    const ParseTimeDefinition *definition = context->host;
+    definition != NULL;
+    definition = definition->next
   ) {
-    if (flag->name != NULL && strcmp(flag->name, name) == 0) return true;
+    if (definition->name != NULL && strcmp(definition->name, name) == 0)
+      value = definition->value.kind == 0 ? &default_parse_time_value : &definition->value;
   }
-  return false;
+  return value;
 }
 
-// Source overrides take precedence over the initial host definitions.
-static bool flag_is_defined(const Parser *parser, const char *name) {
+// A source override may replace the host value or explicitly mask its presence.
+// A numeric zero or an empty string still constitutes a defined value.
+static const ParseTimeValue* find_parse_time_definition(const Parser *parser, const char *name) {
   const ParseTimeDefinitionContext *context = parser->definitions;
   for (
-    const SourceDefinition *flag = context->source;
-    flag != NULL;
-    flag = flag->next
+    const SourceDefinition *definition = context->source;
+    definition != NULL;
+    definition = definition->next
   ) {
-    if (strcmp(flag->name, name) == 0) return flag->defined;
+    if (strcmp(definition->name, name) == 0)
+      return definition->defined ? &definition->value : NULL;
   }
-  return host_flag_is_defined(context, name);
+  return find_host_definition(context, name);
 }
 
-static void free_source_definition(SourceDefinition *flag) {
-  // +1 includes the terminating `\0` of the inline name.
-  wipe_memory(flag, sizeof(*flag) + strlen(flag->name) + 1u);
-  free(flag);
+static bool flag_is_defined(const Parser *parser, const char *name) {
+  return find_parse_time_definition(parser, name) != NULL;
 }
 
-// Both `(define "NAME")` and `(undefine "NAME")` are idempotent and
-// contribute no runtime expressions, allocation entries or metadata.
-static bool set_parse_time_flag(
+static void free_source_definition(SourceDefinition *definition) {
+  // The allocation contains both the name and the value’s literal spelling.
+  wipe_memory(definition, definition->size);
+  free(definition);
+}
+
+// Compare stored literals including their spelling: redefining `1_000` as
+// `1000` must change the result of a subsequent `macro-stringify`.
+static bool same_parse_time_value(const ParseTimeValue *a, const ParseTimeValue *b) {
+  if (a == NULL || b == NULL) return a == b;
+  return (
+    a->kind == b->kind &&
+    a->data == b->data &&
+    a->text_length == b->text_length &&
+    (
+      a->text == b->text ||
+      (
+        a->text != NULL &&
+        b->text != NULL &&
+        memcmp(a->text, b->text, a->text_length) == 0
+      )
+    )
+  );
+}
+
+// A NULL value means `undefine`. Store only differences from the initial host
+// definitions, and copy new text before releasing any previous value it borrows.
+static bool set_parse_time_definition(
   Parser *parser,
   const char *name,
   size_t length,
-  bool defined
+  const ParseTimeValue *value
 ) {
   if (length == 0 || strlen(name) != length)
     return parser_fail(parser, "Compile-time flag name must be nonempty and contain no null bytes");
   if (name[0] == '-')
     return parser_fail(parser, "Compile-time flag name cannot start with a dash");
   if (strchr(name, '=') != NULL)
-    return parser_fail(parser, "Compile-time flags do not accept values");
+    return parser_fail(parser, "Compile-time definition name cannot contain '='");
 
-  // Find the link to the current override, if any, so it can be unlinked
-  // without a separate traversal of the list.
+  // Find the link to the current override so replacing or unlinking it needs
+  // no second traversal. The name and value may borrow its inline storage.
   ParseTimeDefinitionContext *context = parser->definitions;
   SourceDefinition **link = &context->source;
   while (*link != NULL && strcmp((*link)->name, name) != 0)
     link = &(*link)->next;
+  SourceDefinition *previous = *link;
+  const ParseTimeValue *host = find_host_definition(context, name);
 
-  // Store only differences from the initial host set. For example,
-  // undefining a host flag records its absence; defining it again removes
-  // that override. Undefining a source-only flag releases its allocation.
-  bool host_defined = host_flag_is_defined(context, name);
-  if (defined == host_defined) {
-    if (*link != NULL) {
-      SourceDefinition *flag = *link;
-      *link = flag->next;
-      free_source_definition(flag);
+  // Restoring the original host value removes the override. Removing a name
+  // absent from the host likewise needs no mask or new allocation.
+  if (same_parse_time_value(value, host)) {
+    if (previous != NULL) {
+      *link = previous->next;
+      free_source_definition(previous);
     }
     return true;
   }
 
-  // The requested override is already present.
-  if (*link != NULL) return true;
+  if (
+    previous != NULL &&
+    same_parse_time_value(value, previous->defined ? &previous->value : NULL)
+  ) return true;
 
-  // -1 reserves space for the terminating `\0` of the inline name.
+  // Reserve the fixed node, the name plus its NUL (+1), and, if present,
+  // the literal spelling plus its NUL (+1). Guard each addition separately.
   if (length > (SIZE_MAX - sizeof(SourceDefinition) - 1u))
-    return parser_fail(parser, "Compile-time flag name exceeds allocation limit");
-  SourceDefinition *flag = malloc(sizeof(*flag) + length + 1u); // +1 for `\0`
-  if (flag == NULL) return parser_fail(parser, "Unable to allocate compile-time definition");
-  memcpy(flag->name, name, length + 1u); // +1 to include `\0`
-  flag->defined = defined;
-  flag->next = context->source;
-  context->source = flag;
+    return parser_fail(parser, "Compile-time definition name exceeds allocation limit");
+  size_t size = sizeof(SourceDefinition) + length + 1u;
+  if (value != NULL && value->text != NULL) {
+    if (size == SIZE_MAX || value->text_length > (SIZE_MAX - size - 1u))
+      return parser_fail(parser, "Compile-time definition value exceeds allocation limit");
+    size += value->text_length + 1u;
+  }
+
+  SourceDefinition *definition = malloc(size);
+  if (definition == NULL) return parser_fail(parser, "Unable to allocate compile-time definition");
+  *definition = (SourceDefinition) {
+    .next = previous != NULL ? previous->next : NULL,
+    .defined = value != NULL,
+    .size = size,
+  };
+  memcpy(definition->name, name, length + 1u); // +1 includes the terminating NUL.
+  if (value != NULL) {
+    definition->value = *value;
+    if (value->text != NULL) {
+      // The literal spelling follows the inline name and its terminating NUL.
+      char *text = definition->name + length + 1u;
+      memcpy(text, value->text, value->text_length + 1u); // +1 includes the NUL.
+      definition->value.text = text;
+    }
+  }
+
+  // Commit only after the new allocation and all copies succeeded. This also
+  // permits `(define "x" x)` without reading memory released by redefinition.
+  *link = definition;
+  if (previous != NULL) free_source_definition(previous);
   return true;
 }
 
 // Release parser-owned overrides on either success or failure. A second parse
-// starts with the original host flags and no source overrides.
+// starts with the original host definitions and no source overrides.
 static void free_source_definitions(ParseTimeDefinitionContext *context) {
   while (context->source != NULL) {
-    SourceDefinition *flag = context->source;
-    context->source = flag->next;
-    free_source_definition(flag);
+    SourceDefinition *definition = context->source;
+    context->source = definition->next;
+    free_source_definition(definition);
   }
 }
 
 // A hack to suppress warnings about unused `static`s.
 #ifndef PARSE_IMPLEMENTATION
-typeof(&set_parse_time_flag) set_parse_time_flag_ref = &set_parse_time_flag;
+typeof(&set_parse_time_definition) set_parse_time_definition_ref = &set_parse_time_definition;
 typeof(&free_source_definitions) free_source_definitions_ref = &free_source_definitions;
 typeof(&flag_is_defined) flag_is_defined_ref = &flag_is_defined;
 #endif

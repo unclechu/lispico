@@ -28,16 +28,17 @@ typedef struct {
   const IncludeFrame *active;
 } IncludeContext;
 
-// A source override of the initial host flag set, e.g. `(define "DEBUG")`
-// or `(undefine "DEBUG")`. The parser owns the node and its inline name;
-// host-supplied `-D` flags remain borrowed.
+// A source override of an initial host definition, e.g. `(define "LIMIT" 42)`
+// or `(undefine "LIMIT")`. The node owns both the inline name and value text.
 typedef struct SourceDefinition {
   struct SourceDefinition *next;
-  bool defined; // True for a source-only flag; false to mask a host flag.
+  bool defined; // False masks an initial host definition.
+  ParseTimeValue value;
+  size_t size; // Full allocation size, including both inline strings.
   char name[];
 } SourceDefinition;
 
-// One presence-only flag set shared by all files, conditions and expansions
+// One global definition context shared by all files, conditions and expansions
 // in a parse. Source overrides never modify the caller’s linked list.
 typedef struct {
   const ParseTimeDefinition *host;
@@ -140,7 +141,7 @@ typedef struct {
   ProgramMetadata *metadata; // Owned by the current parse operation.
   MacroContext *macros; // Shared across includes and selected conditions.
   const MacroExpansionFrame *active_macro; // Parent when parsing macro-generated includes.
-  ParseTimeDefinitionContext *definitions; // Shared host flags and source overrides.
+  ParseTimeDefinitionContext *definitions; // Shared host definitions and source overrides.
   uint32_t splice_depth; // Nesting of transparent parse-time lists, including conditions.
   IncludeOnceEntry **include_once_entries; // Shared across the entire parse operation.
   uint32_t file_base_depth; // Depth at which this file was included.

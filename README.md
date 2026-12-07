@@ -3780,8 +3780,8 @@ visibly distinct from ordinary runtime calls:
 | ---                                    | ---                                                            |
 | `(include "PATH")`                     | Splice source expressions from a file.                         |
 | `(instruction "NAME" [ARG…])`          | Collect literal instructions; `include-once` is parser-owned.  |
-| `(define "NAME")`                      | Define a presence-only compile-time flag.                      |
-| `(undefine "NAME")`                    | Remove a source or host compile-time flag.                     |
+| `(define "NAME" [VALUE])`              | Create or replace a compile-time literal.                      |
+| `(undefine "NAME")`                    | Remove a source or host compile-time definition.               |
 | `(when-defined "NAME" EXPR…)`          | Include expressions only when a compile-time flag exists.      |
 | `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.   |
 | `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                           |
@@ -3941,7 +3941,7 @@ at file top level before any runtime expressions or includes. Host-facing
 instructions must eventually be preserved alongside the final expressions when a
 program is compiled to binary, so hosts loading that binary can make the same
 configuration decisions. Parser-only state such as the macro registry,
-include-once tracking and compile-time flag definitions will not be required for
+include-once tracking and compile-time definitions will not be required for
 runtime evaluation.
 
 #### Desktop host instructions
@@ -4076,59 +4076,109 @@ to handle the instruction when inspecting program metadata.
 
 ### Compile-time flags and conditional expressions (implemented)
 
-The CLI supports `-DNAME`, `-D NAME`, `--define NAME`, and `--define=NAME`
-to seed presence-only flags for **parsing only**. Source code can also define
-flags using `(define "NAME")` and remove them using `(undefine "NAME")`.
-Defining an already defined flag is equivalent to one definition:
+Compile-time definitions provide one global namespace for **parsing only**.
+`(define "NAME" [VALUE])` creates or replaces a definition, and
+`(undefine "NAME")` removes it. Repeated definitions overwrite their values;
+removing an absent name is harmless. Neither form creates runtime symbols.
+
+Omitting `VALUE` stores `u32:1`, preserving the flag syntax. An explicit
+value may be a numeric or string literal, a reference to an existing
+compile-time definition or macro parameter, or a restricted parse-time
+expression producing a `u32`, `i32`, `f32`, `s` (string), or `name` value:
+
+```lisp
+(define "flag")
+(define "amount" 123)
+(define "amount" -123)
+(define "amount" 123.456)
+(define "amount" "some string")
+(define "amount" (macro-type name "some-name"))
+(define "amount" (macro-type name (macro-str "some-" "name")))
+```
+
+The CLI accepts `-DNAME`, `-D NAME`, `--define NAME`, and `--define=NAME`.
+Each form also accepts `NAME=TYPE:VALUE`, with the same five type identifiers.
+The `=` separator is required for a typed assignment; a separate argument
+following a flag is not its value. The last CLI definition of a name wins.
+Numeric values use the same typed parser as `--var`; strings and names use
+the bytes following `TYPE:`. Quote arguments containing spaces for the shell.
+For example:
 
 ```sh
-lispico -DDEBUG -DASSERTIONS program.lisp
+lispico -DDEBUG -Dlimit=u32:123 -Doffset=i32:-123 -Dratio=f32:1.25 \
+  '-Dmessage=s:Hello there' -Dtarget=name:foo program.lisp
 ```
 
-Flags are presence-only: a name is either defined or not defined. Each flag
-must have a nonempty name; `-D` does not accept a value or `NAME=VALUE`
-assignment. Unlike `--var`, it creates **no runtime symbol** or runtime value.
-Neither ordinary runtime variables nor arbitrary runtime expressions are
-consulted when selecting branches. CLI flags are processed only before the
-standalone `--` separator; flags after `--` remain script arguments.
+Source and CLI definitions share one ordered context. Changes take effect
+immediately, including inside selected conditions, included files and expanded
+macros. A new definition’s value is evaluated before replacing the old value,
+so `(define "limit" (macro-type i32 limit))` can read an existing `limit`.
+Values are snapshots, not deferred expressions or aliases to other entries.
+CLI definitions are processed only before the standalone `--` separator.
+
+In restricted parse-time value expressions, a bare name first refers to a
+bound macro parameter, then to a global compile-time definition. Macro
+parameters therefore shadow definitions of the same name. The original
+binding environment is preserved when a parameter is forwarded. Ordinary
+runtime name lookup is unchanged; use `(descend NAME)` to emit the value of a
+compile-time definition as an ordinary expression.
 
 ```lisp
-(define "NAME")
-(define "NAME") ; A duplicate has no effect.
-(when-not-defined "ASSERTIONS" (define "ASSERTIONS"))
-(when-defined "DEBUG" (define "LOGGING"))
+(define "smth" "hello")
+(define "smth2" "there")
+(macro "greet" (args "smth")
+  (println (macro-str (macro-type s smth) " " (macro-type s smth2))))
+(expand-macro "greet" "hi") ; Prints “hi there”.
 ```
 
-Source flag changes take effect in encounter order, including inside selected
-conditions, included files and expanded macros. They are visible to every
-subsequent condition in the same parse (even inside another expression), but
-never retroactively change an earlier selection. Defining an already defined
-flag or undefining an absent flag has no effect. A flag supplied by `-D` can
-be undefined and then defined again, just like a source-defined flag.
+A bare name used as a `define` initializer must resolve to an existing
+compile-time value, including through macro parameter forwarding. An
+unresolved name is a parse-time error, never an implicit name literal.
+Use `(macro-type name "foo")` to explicitly construct the name `foo`,
+regardless of whether a definition of that spelling exists. For example:
 
 ```lisp
-; Run with `-DDEBUG`.
+(define "foo" 123)
+(define "bar" foo) ; Copies the u32 value 123.
+(define "baz" (macro-type name "foo")) ; Stores the literal name foo.
+```
+
+A resolved `name` value is not looked up again. Descending it emits a runtime
+name expression. Syntax-inspection operations such as `macro-stringify` and
+`macro-show` still accept raw name syntax. Type identifiers, operation names
+and the first operand of `arg-type-is` remain syntax positions rather than
+general value expressions.
+
+Presence is separate from truth: `is-defined`, `is-not-defined`,
+`when-defined`, and `when-not-defined` test whether a definition exists, not
+its value. A definition containing `0` or `""` is still present. Numeric
+values may be tested for truth in restricted boolean expressions.
+
+```lisp
+; Run with `-DDEBUG=i32:42`.
 (when-defined "DEBUG" (println "Before"))
 (undefine "DEBUG")
 (when-not-defined "DEBUG" (println "After"))
-(define "DEBUG")
+(define "DEBUG") ; Restores presence with the default u32 value 1.
 (when-defined "DEBUG" (println "Defined again"))
 ```
 
-A macro template has no effect until expanded; generated `(define flag)` and
-`(undefine flag)` forms may use a parameter bound to a literal string. Both
-forms expect exactly one nonempty literal string without embedded NUL bytes,
-a leading dash, or an `=` assignment. Neither creates a runtime expression,
-runtime symbol, expression allocation or program instruction. Both are allowed
-before `include-once` under the same placement rules as other parse-time
-declarations.
+A macro template has no effect until expanded. Generated `(define flag value)`
+and `(undefine flag)` forms may use a parameter bound to a literal string as
+the definition name. Names must be nonempty strings without embedded NUL
+bytes, a leading dash, or an `=` character. A `name` value supplied through
+the CLI must satisfy the same symbol-key size and nonempty requirements as
+`macro-type name`. Definitions and removals create no runtime expression,
+expression allocation or program instruction. Both are allowed before
+`include-once` under the same placement rules as other parse-time declarations.
 
-The parser stores only overrides of the initial host flag set. Removing a
-source-only flag frees its temporary definition; removing a host flag masks
-it without modifying the host’s list. Restoring a host flag removes its mask.
-All parser-owned overrides are released on success or failure, so a new parse
-starts with the original host-supplied flags. Runtime variables with matching
-names are unaffected.
+The parser stores overrides separately from the borrowed host definitions.
+Removing a source-only definition frees its owned storage; removing a host
+value masks it without modifying the host’s list. Restoring the original
+value and spelling removes the override. Replacing a value releases the old
+owned storage, after copying any needed bytes. All parser-owned definitions
+are wiped and freed on success or failure, so a new parse starts with the
+original host values. Runtime variables with matching names are unaffected.
 
 ```lisp
 (when-defined "DEBUG"
@@ -4145,7 +4195,7 @@ names are unaffected.
 A selected conditional contributes its body’s **zero or more expressions as
 siblings** at the conditional’s position, just like `(include)`. A disabled
 conditional contributes no expressions and does not process nested includes,
-instructions, flag definitions or removals, macro declarations or expansions
+instructions, definitions or removals, macro declarations or expansions
 inside the excluded body. A disabled branch is scanned **lexically**,
 respecting balanced parentheses, quoted strings, escapes, and nested comments,
 but its contents are not parsed as Lispico expressions. Its ordinary and parse-
@@ -4165,16 +4215,24 @@ placement restriction. A disabled conditional does not mark its file as
 containing runtime expressions or includes.
 
 Host applications can use `ParseTimeDefinition` nodes from
-`src/parse-definitions.h` to provide presence-only flags without the desktop
-CLI. The new `parse_source_with_definitions()` and
+`src/parse-definitions.h` to provide typed compile-time definitions without
+the desktop CLI. The `parse_source_with_definitions()` and
 `parse_source_with_includes_diagnostic_metadata_definitions()` entry points
-accept a borrowed linked list of those definitions. The host owns the names
-and nodes; parsing does not modify or free them. Older parse entry points
-remain available and begin with no host-supplied flags;
-source definitions still work.
+accept a borrowed linked list of those definitions. The host owns the nodes,
+names and literal text; parsing does not modify or free them. A zero-initialized
+`value` retains the legacy flag meaning (`u32:1`). Typed values use
+`ParseTimeValue` with an `EXPR_*` kind and numeric data bits or explicit text
+and byte length. Numeric text may be omitted to use canonical formatting.
+When multiple host nodes have the same name, the last one wins. Older parse
+entry points begin with no initial host definitions; source definitions still
+work.
 
 ```c
-ParseTimeDefinition debug = { .name = "DEBUG" };
+ParseTimeDefinition limit = {
+  .name = "LIMIT",
+  .value = { .kind = EXPR_U32, .data = 42u },
+};
+ParseTimeDefinition debug = { .name = "DEBUG", .next = &limit };
 ProgramMetadata metadata = {0};
 char error[ERR_MSG_SIZE] = {'\0'};
 
@@ -4426,8 +4484,9 @@ and does not change the restricted operand grammar of `error`,
 emits its resulting literal into the runtime AST. No `descend` wrapper or
 restricted function call remains in the expression table. Numeric results
 retain their genuine type; boolean expressions produce `u32` values `0` or
-`1`. Resolved names (bound macro arguments or names produced by `macro-type`)
-become runtime name expressions. Unbound bare operands remain invalid; use
+`1`. Resolved names (macro arguments, definitions or names produced by
+`macro-type`) become runtime name expressions. Bare operands without a
+binding or a definition remain invalid; use
 `macro-type name "foo"` to explicitly produce a name or `macro-stringify`
 to obtain its text.
 
@@ -4512,7 +4571,7 @@ No rule requires a selected branch to yield exactly one expression.
 
 `(macro-if)` works **both inside and outside macros**, including files read
 through `(include)` from the beginning of its implementation. Definition
-predicates consult the existing presence-only definition set, initialized by
+predicates consult the existing typed definition context, initialized by
 `-D` and changed by `(define)` and `(undefine)` in encounter order, including
 selected branches, includes, and macro expansions. `(when-defined)` and
 `(when-not-defined)` remain supported as shorter alternatives. Only the chosen
@@ -4552,13 +4611,17 @@ argument is resolved to its resulting literal kind before testing.
 Its first operand must name a **bound macro argument**: an unknown parameter,
 or any argument-type predicate evaluated outside an active macro binding,
 causes a parse-time failure. A source name such as `true` is still a name
-syntactically even if a runtime variable has that spelling.
+syntactically if it has no definition or binding, even if a runtime variable
+has that spelling.
 
 The parser resolves references to bound macro arguments to the **syntax
 supplied to that macro**, not to runtime values. An argument passed from one
 macro to another retains its literal type and source spelling unless a
-parse-time transformation has changed it. Other unquoted names are not
-runtime variable lookups. The parser does not execute ordinary Lispico
+parse-time transformation has changed it. Bare operands may also refer to
+compile-time definitions, with macro bindings taking precedence. A supplied
+name that references a definition resolves to its stored literal kind before
+argument-type testing. These lookups never consult runtime variables. The
+parser does not execute ordinary Lispico
 functions, arithmetic, `(call)`, or any arbitrary runtime expression in a
 condition. An unknown function or otherwise unsupported operation is a
 parse-time error **if reached**.
@@ -4591,19 +4654,19 @@ type and return a parse-time boolean result (`u32` false/true). They never
 implicitly promote `u32`, `i32`, or `f32` or silently accept type mismatches.
 This applies to both equality and ordering:
 
-| Condition expression                | Result                                                                              |
-| ---                                 | ---                                                                                 |
-| `(== 123 123)`                      | True (`u32` with `u32`).                                                            |
-| `(== 123 123.0)`                    | **Parse-time failure** (different types).                                           |
-| `(== 123 (macro-type u32 123.0))`   | True after explicit conversion.                                                     |
-| `(< -1 (macro-type i32 1))`         | True after explicit conversion.                                                     |
-| `(== "foo" "foo")`                  | True.                                                                               |
-| `(< "abc" "abd")`                   | True.                                                                               |
-| `(== "123" 123)`                    | **Parse-time failure** (different types).                                           |
-| `(== arg1 arg2)`                    | Compare supplied literal arguments; valid when both are bound and types match.      |
-| `(== some-name some-name)`          | True **if `some-name` is a bound macro parameter**, including when supplied a name. |
-| `(== (macro-stringify arg1) "foo")` | True if `arg1` was supplied as the name `foo` (or the string `"foo"`).              |
-| `(== unknown unknown)`              | **Parse-time failure** if `unknown` is not a bound macro parameter.                 |
+| Condition expression                | Result                                                                 |
+| ---                                 | ---                                                                    |
+| `(== 123 123)`                      | True (`u32` with `u32`).                                               |
+| `(== 123 123.0)`                    | **Parse-time failure** (different types).                              |
+| `(== 123 (macro-type u32 123.0))`   | True after explicit conversion.                                        |
+| `(< -1 (macro-type i32 1))`         | True after explicit conversion.                                        |
+| `(== "foo" "foo")`                  | True.                                                                  |
+| `(< "abc" "abd")`                   | True.                                                                  |
+| `(== "123" 123)`                    | **Parse-time failure** (different types).                              |
+| `(== arg1 arg2)`                    | Compare resolved literals when their types match.                      |
+| `(== some-name some-name)`          | True if the name is bound or defined.                                  |
+| `(== (macro-stringify arg1) "foo")` | True if `arg1` was supplied as the name `foo` (or the string `"foo"`). |
+| `(== unknown unknown)`              | **Parse-time failure** if not bound or defined.                        |
 
 String comparisons must match runtime `(==)`, `(!=)`, `(<)`, `(<=)`, `(>)`,
 and `(>=)` **exactly**: compare the common byte prefix using `memcmp()`, then
@@ -4612,12 +4675,11 @@ embedded `\0` bytes are meaningful. For numeric comparisons, use the
 respective `u32`, `i32`, or `f32` comparison directly, matching runtime
 semantics for equal-typed operands.
 
-In restricted expressions, **unquoted parameter references** such as `arg1`
-and `arg2` refer to the arguments of the currently expanding macro. They are
-not free-standing, unquoted name literals. Resolve the bound argument first,
-then compare its supplied literal syntax. A missing or unbound parameter is a
-parse-time error; a bound parameter is not invalid merely because its
-supplied value has the `name` kind.
+In restricted comparisons, unquoted references such as `arg1` and `arg2`
+refer to macro parameters or global compile-time definitions. Resolve the
+binding or definition first, then compare its literal value. A bare operand
+without a binding or definition is a parse-time error. A resolved value is
+not invalid merely because it has the `name` kind.
 
 Two supplied `name` arguments may be compared with `==` or `!=` using their
 exact spelling. A `name` compared with another kind fails strict type
@@ -4785,7 +4847,7 @@ stops parsing when reached. String literals, substituted string arguments
 (including nested forwarding), and string-producing literal transformations
 are supported.
 With no arguments, `(error)` reports the default message `Parse-time error`.
-A non-string result, an unbound name or an unsupported expression is rejected
+A non-string result or an unsupported expression is rejected
 during parsing. Runtime `(str)` and `(type)` are never evaluated. `error` is
 not a native function and cannot be invoked through `(call)` as a parser
 operation.
@@ -4893,6 +4955,7 @@ Options:
   -p, --print-result             Print the final evaluation result
       --no-print-result          Suppress final-result printing
   -DNAME, -D NAME                Define a compile-time flag (repeatable)
+  -DNAME=TYPE:VALUE              Define a compile-time value (last wins)
       --define NAME              Long form of -D (also --define=NAME)
       --no-source-map            Use expression indices instead of line and column
       --source-context-before N  Show N preceding source lines (default: 3)

@@ -263,14 +263,21 @@ static bool resolve_macro_literal(
   MacroLiteral *result
 );
 
-// Classification mode permits raw ordinary calls only for argument-type tests.
+// Select the rules for unresolved names and ordinary call syntax. A definition
+// initializer requires a reference, whereas syntax inspection may use raw names.
+typedef enum {
+  MACRO_LITERAL_VALUE,
+  MACRO_LITERAL_CLASSIFY_SYNTAX,
+  MACRO_LITERAL_DEFINITION_VALUE,
+} MacroLiteralMode;
+
 static bool resolve_macro_literal_impl(
   Parser *parser,
   const MacroNode *node,
   const MacroBinding *bindings,
   uint32_t depth,
   const char *invalid_message,
-  bool classify_syntax,
+  MacroLiteralMode mode,
   MacroLiteral *result
 );
 
@@ -504,8 +511,8 @@ static void set_macro_boolean(
   };
 }
 
-// A bare name in a condition must be a parameter reference. Once resolved,
-// the supplied syntax may itself be a name (e.g. comparing `foo` with `foo`).
+// A bare name in a condition must reference a macro parameter or a definition.
+// Once resolved, its value may itself be a name (e.g. comparing `foo` with `foo`).
 static bool resolve_condition_operand(
   Parser *parser,
   const MacroNode *node,
@@ -516,8 +523,9 @@ static bool resolve_condition_operand(
   if (
     node != NULL &&
     node->kind == EXPR_NAME &&
-    find_macro_binding(bindings, node->text) == NULL
-  ) return parser_fail(parser, "Unbound macro parameter in parse-time expression");
+    find_macro_binding(bindings, node->text) == NULL &&
+    find_parse_time_definition(parser, node->text) == NULL
+  ) return parser_fail(parser, "Unbound macro parameter or undefined compile-time name");
 
   return resolve_macro_literal(
     parser,
@@ -721,7 +729,7 @@ static bool evaluate_macro_argument_predicate(
     binding->value_bindings,
     depth + 1u,
     "Unsupported macro argument syntax",
-    true,
+    MACRO_LITERAL_CLASSIFY_SYNTAX,
     &operand
   );
   if (success) {
@@ -832,8 +840,8 @@ static bool concatenate_macro_strings(
     return success;
 }
 
-// Explicitly lower a restricted expression to a runtime literal. In particular,
-// a supplied name must not turn into a runtime variable lookup by accident.
+// Explicitly lower a restricted expression to a runtime literal or name.
+// A name result is emitted without consulting the definition context again.
 static bool descend_macro_expression(
   Parser *parser,
   const MacroNode *node,
@@ -849,9 +857,65 @@ static bool descend_macro_expression(
   if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, result))
     return false;
   // A resolved name becomes a runtime name expression, not its current value.
-  // Unbound bare operands are still rejected by `resolve_condition_operand()`.
+  // Bare operands without a parameter or definition are still rejected.
   result->node.location = node->location;
   return true;
+}
+
+// Materialize a definition as a literal, not as another name reference. A
+// name-valued definition is therefore never followed through a second lookup.
+// Host-provided numeric values may omit their original spelling; in that case
+// use the same canonical representation as an explicit `macro-type` conversion.
+static bool resolve_definition_value(
+  Parser *parser,
+  const MacroNode *source,
+  const ParseTimeValue *value,
+  MacroLiteral *result
+) {
+  if (
+    value->kind != EXPR_U32 &&
+    value->kind != EXPR_I32 &&
+    value->kind != EXPR_F32 &&
+    value->kind != EXPR_STRING &&
+    value->kind != EXPR_NAME
+  ) return parser_fail(parser, "Unsupported compile-time definition type");
+
+  result->node = (MacroNode) {
+    .kind = value->kind,
+    .data = value->data,
+    // The MacroNode representation uses mutable pointers for owned syntax;
+    // this resolved node only borrows its text and never modifies it.
+    .text = (char *)value->text,
+    .text_length = value->text_length,
+    .location = source->location,
+  };
+  if (value->text != NULL) {
+    // Host values need not originate in either source parser. Protect the
+    // expression length field and the runtime’s NUL-terminated symbol keys.
+    if (value->text_length > UINT32_MAX || value->text_length >= SIZE_MAX)
+      return parser_fail(parser, "Compile-time definition text exceeds allocation limit");
+    if (
+      value->kind == EXPR_NAME &&
+      (
+        value->text_length <= 0 ||
+        value->text_length >= SYMBOL_NAME_SIZE ||
+        memchr(value->text, '\0', value->text_length) != NULL
+      )
+    ) return parser_fail(parser, "Invalid compile-time definition name value");
+    return true;
+  }
+  if (value->kind == EXPR_NAME || value->kind == EXPR_STRING)
+    return parser_fail(parser, "Missing compile-time definition text");
+
+  char text[NUMBER_TEXT_CAPACITY] = {0};
+  int length = format_scalar_number(text, sizeof(text), macro_scalar_value(&result->node));
+  bool success = false;
+  if (length < 0 || (size_t)length >= sizeof(text))
+    parser_fail(parser, "Unable to format compile-time definition value");
+  else
+    success = set_macro_literal_text(parser, result, text, (size_t)length);
+  wipe_memory(text, sizeof(text));
+  return success;
 }
 
 // Follow the binding’s original environment, including when its value is a
@@ -862,7 +926,7 @@ static bool resolve_macro_literal_impl(
   const MacroBinding *bindings,
   uint32_t depth,
   const char *invalid_message,
-  bool classify_syntax,
+  MacroLiteralMode mode,
   MacroLiteral *result
 ) {
   // Bound recursive descent through both expression operands and bindings.
@@ -881,9 +945,19 @@ static bool resolve_macro_literal_impl(
         binding->value_bindings,
         depth + 1u,
         invalid_message,
-        classify_syntax,
+        mode,
         result
       );
+
+    // Only consult the global context after checking the current macro’s
+    // bindings. A bare definition initializer must resolve to an existing
+    // value, including when forwarded through one or more macro parameters.
+    // Use `(macro-type name "foo")` to construct a literal name instead.
+    const ParseTimeValue *value = find_parse_time_definition(parser, node->text);
+    if (value != NULL) return resolve_definition_value(parser, node, value, result);
+    if (mode == MACRO_LITERAL_DEFINITION_VALUE)
+      return parser_fail(parser, "(define) references an undefined compile-time name");
+    // Other operations, such as `macro-stringify`, may inspect raw name syntax.
   }
   if (node->kind == EXPR_LIST) {
     const MacroNode *head = macro_literal_argument(node->first_child, bindings);
@@ -926,7 +1000,7 @@ static bool resolve_macro_literal_impl(
       if (operation != SCALAR_COMPARISON_NONE)
         return evaluate_macro_comparison(parser, node, operation, bindings, depth, result);
     }
-    if (classify_syntax) {
+    if (mode == MACRO_LITERAL_CLASSIFY_SYNTAX) {
       // An ordinary call has no supported literal kind, even if its runtime
       // result would be numeric or a string. Preserve its raw syntax.
       result->node = *node;
@@ -962,7 +1036,7 @@ static bool resolve_macro_literal(
     bindings,
     depth,
     invalid_message,
-    false,
+    MACRO_LITERAL_VALUE,
     result
   );
 }
@@ -1654,21 +1728,54 @@ static bool emit_macro_node(
       bool defined = strcmp(head->text, "define") == 0;
       const MacroNode *argument = head->next;
       const MacroNode *name = macro_literal_argument(argument, bindings);
+      const MacroNode *value = argument != NULL ? argument->next : NULL;
 
       if (
-        argument == NULL ||
-        argument->next != NULL ||
         name == NULL ||
         name->kind != EXPR_STRING ||
-        name->text == NULL
+        name->text == NULL ||
+        (value != NULL && (!defined || value->next != NULL))
       ) return parser_fail(
         parser,
         defined
-          ? "(define) expects exactly one literal string flag name"
+          ? "(define) expects a literal string name and an optional parse-time value"
           : "(undefine) expects exactly one literal string flag name"
       );
 
-      return set_parse_time_flag(parser, name->text, name->text_length, defined);
+      if (!defined)
+        return set_parse_time_definition(parser, name->text, name->text_length, NULL);
+      if (value == NULL)
+        return set_parse_time_definition(
+          parser,
+          name->text,
+          name->text_length,
+          &default_parse_time_value
+        );
+
+      // Resolve before changing the definition. A reference to the name being
+      // replaced still sees its old value, and no runtime expression is emitted.
+      // Require bare names to resolve rather than silently storing name syntax.
+      MacroLiteral literal = {0};
+      bool success = resolve_macro_literal_impl(
+        parser,
+        value,
+        bindings,
+        0,
+        "(define) expects a parse-time literal value",
+        MACRO_LITERAL_DEFINITION_VALUE,
+        &literal
+      );
+      if (success) {
+        ParseTimeValue stored = {
+          .kind = literal.node.kind,
+          .data = literal.node.data,
+          .text = literal.node.text,
+          .text_length = literal.node.text_length,
+        };
+        success = set_parse_time_definition(parser, name->text, name->text_length, &stored);
+      }
+      clean_macro_literal(&literal);
+      return success;
     }
     // Process a generated include such as `(include "other.lisp")` when
     // include-aware parsing is enabled. Its path must be a literal string.

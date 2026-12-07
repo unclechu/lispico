@@ -25,40 +25,6 @@ static bool valid_symbol_name(const char *name) {
   return length > 0 && length < SYMBOL_NAME_SIZE && strcmp(name, "empty") != 0;
 }
 
-// Add a presence-only compile-time flag, keeping names borrowed from argv.
-// Duplicates are harmless and have the same meaning as one definition.
-static CliParseStatus add_compile_time_definition(
-  CliOptions *options,
-  const char *name,
-  char *error,
-  size_t error_size
-) {
-  if (name == NULL || name[0] == '\0')
-    return cli_error(error, error_size, "compile-time flag name must be nonempty");
-  if (name[0] == '-')
-    return cli_error(error, error_size, "compile-time flag name cannot start with a dash");
-  if (strchr(name, '=') != NULL)
-    return cli_error(error, error_size, "compile-time flags do not accept values");
-
-  const ParseTimeDefinition *existing = options->compile_time_definitions;
-  while (existing != NULL) {
-    if (strcmp(existing->name, name) == 0) return CLI_PARSE_OK;
-    existing = existing->next;
-  }
-
-  ParseTimeDefinition *definition = malloc(sizeof(*definition));
-  if (definition == NULL)
-    return cli_error(error, error_size, "unable to allocate compile-time definition");
-  *definition = (ParseTimeDefinition) { .name = name };
-
-  if (options->compile_time_definitions_tail == NULL)
-    options->compile_time_definitions = definition;
-  else
-    options->compile_time_definitions_tail->next = definition;
-  options->compile_time_definitions_tail = definition;
-  return CLI_PARSE_OK;
-}
-
 // Find a definition made earlier on the command line.
 static CliDefinition* find_definition(CliOptions *options, const char *name) {
   for (size_t i = 0; i < options->definition_count; ++i)
@@ -169,6 +135,112 @@ static bool parse_cli_value(ValueType type, const char *text, Value *value) {
     }, type, value)
     == NUMBER_PARSE_OK
   );
+}
+
+// `-DNAME` defaults to `u32:1`. A typed value uses the same scalar parser as
+// `--var`, plus the parse-time-only name type. The name is copied because an
+// assignment splits it at `=`; value text continues to borrow `argv`.
+static CliParseStatus add_compile_time_definition(
+  CliOptions *options,
+  const char *argument,
+  char *error,
+  size_t error_size
+) {
+  const char *equals = strchr(argument, '=');
+  size_t length = equals != NULL ? (size_t)(equals - argument) : strlen(argument);
+  if (length == 0)
+    return cli_error(error, error_size, "compile-time flag name must be nonempty");
+  if (argument[0] == '-')
+    return cli_error(error, error_size, "compile-time flag name cannot start with a dash");
+
+  ParseTimeValue literal = {
+    .kind = EXPR_U32,
+    .data = 1u,
+    .text = "1",
+    .text_length = 1u,
+  };
+  if (equals != NULL) {
+    const char *type = equals + 1u; // Skip the `=` separating the name and type.
+    const char *colon = strchr(type, ':');
+    if (colon == NULL)
+      return cli_error(error, error_size, "compile-time value requires TYPE:VALUE");
+    size_t type_length = (size_t)(colon - type);
+    const char *text = colon + 1u; // Skip the `:` separating the type and value.
+    literal.text = text;
+    literal.text_length = strlen(text);
+    if (type_length == 4u && strncmp(type, "name", type_length) == 0) {
+      // Match the name validation of `(macro-type name …)`, including the
+      // symbol key’s maximum length (one byte is reserved for its NUL).
+      if (literal.text_length == 0 || literal.text_length >= SYMBOL_NAME_SIZE)
+        return cli_error(error, error_size, "invalid compile-time name value");
+      literal.kind = EXPR_NAME;
+    } else {
+      ValueType target;
+      if (!parse_value_type(type, type_length, &target))
+        return cli_error(error, error_size, "invalid compile-time value type");
+      Value value;
+      if (!parse_cli_value(target, text, &value))
+        return cli_error(error, error_size, "invalid compile-time value");
+      switch (target) {
+        case TYPE_U32:
+          literal.kind = EXPR_U32;
+          literal.data = value.as.u32;
+          break;
+        case TYPE_I32:
+          literal.kind = EXPR_I32;
+          memcpy(&literal.data, &value.as.i32, sizeof(literal.data));
+          break;
+        case TYPE_F32:
+          literal.kind = EXPR_F32;
+          memcpy(&literal.data, &value.as.f32, sizeof(literal.data));
+          break;
+        case TYPE_STRING:
+          literal.kind = EXPR_STRING;
+          break;
+        default:
+          return cli_error(error, error_size, "invalid compile-time value type");
+      }
+      // The scalar CLI parser also accepts true/false as numeric aliases.
+      // Store their numeric spelling, rather than a runtime symbol name.
+      if (target != TYPE_STRING && (strcmp(text, "true") == 0 || strcmp(text, "false") == 0)) {
+        literal.text = strcmp(text, "true") == 0 ? "1" : "0";
+        literal.text_length = 1u;
+      }
+    }
+  }
+
+  // The last CLI definition wins, including replacing a value with a flag.
+  for (
+    ParseTimeDefinition *existing = options->compile_time_definitions;
+    existing != NULL;
+    existing = existing->next
+  ) {
+    if (strlen(existing->name) == length && memcmp(existing->name, argument, length) == 0) {
+      existing->value = literal;
+      return CLI_PARSE_OK;
+    }
+  }
+
+  // Store the NUL-terminated name immediately after the node. +1 for `\0`.
+  if (length > (SIZE_MAX - sizeof(ParseTimeDefinition) - 1u))
+    return cli_error(error, error_size, "compile-time definition name is too long");
+  ParseTimeDefinition *definition = malloc(sizeof(*definition) + length + 1u);
+  if (definition == NULL)
+    return cli_error(error, error_size, "unable to allocate compile-time definition");
+  char *name = (char *)(definition + 1); // The inline name starts after the node.
+  memcpy(name, argument, length);
+  name[length] = '\0';
+  *definition = (ParseTimeDefinition) {
+    .name = name,
+    .value = literal,
+  };
+
+  if (options->compile_time_definitions_tail == NULL)
+    options->compile_time_definitions = definition;
+  else
+    options->compile_time_definitions_tail->next = definition;
+  options->compile_time_definitions_tail = definition;
+  return CLI_PARSE_OK;
 }
 
 // Parse unsigned decimal array lengths and indices without accepting signs,
@@ -441,7 +513,7 @@ CliParseStatus parse_cli_args(
     // Help is requested, no more parsing needed
     if (strcmp(arg, "--help") == 0) return CLI_PARSE_HELP;
 
-    // Compile-time flags do not create any runtime variables or arrays.
+    // Compile-time definitions do not create any runtime variables or arrays.
     if (strcmp(arg, "-D") == 0 || strcmp(arg, "--define") == 0) {
       if ((i + 1) >= argc || strcmp(argv[i + 1], "--") == 0)
         return cli_error(error, error_size, "option “%s” requires a flag name", arg);
@@ -706,7 +778,8 @@ void clean_cli_args(CliOptions *options) {
   ParseTimeDefinition *definition_node = options->compile_time_definitions;
   while (definition_node != NULL) {
     ParseTimeDefinition *next = definition_node->next;
-    wipe_memory(definition_node, sizeof(*definition_node));
+    // The allocation includes the inline name and its terminating NUL (+1).
+    wipe_memory(definition_node, sizeof(*definition_node) + strlen(definition_node->name) + 1u);
     free(definition_node);
     definition_node = next;
   }
@@ -742,6 +815,7 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "  -p, --print-result             Print the final evaluation result\n"
     "      --no-print-result          Suppress final-result printing\n"
     "  -DNAME, -D NAME                Define a compile-time flag (repeatable)\n"
+    "  -DNAME=TYPE:VALUE              Define a compile-time value (last wins)\n"
     "      --define NAME              Long form of -D (also --define=NAME)\n"
     "      --no-source-map            Use expression indices instead of line and column\n"
     "      --source-context-before N  Show N preceding source lines (default: 3)\n"

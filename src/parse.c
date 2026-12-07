@@ -468,36 +468,6 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
 
 #include "parse-fragment-compile-time.h"
 
-// Parse `(define "DEBUG")` or `(undefine "DEBUG")` without allocating
-// runtime expressions. Change the flag only after validating the entire form.
-static bool parse_flag_definition(
-  Parser *parser,
-  ParsedExpressions *result,
-  bool defined
-) {
-  const char *keyword = defined ? "define" : "undefine";
-  const char *invalid =
-    defined
-      ? "(define) expects exactly one literal string flag name"
-      : "(undefine) expects exactly one literal string flag name";
-  *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
-  advance(parser); // `(`
-  if (!skip_layout(parser)) return false;
-  // Skip the keyword, excluding its terminating `\0`.
-  for (size_t i = 0; keyword[i] != '\0'; ++i) advance(parser);
-  if (!skip_layout(parser)) return false;
-  if (current_char(parser) != '"')
-    return parser_fail(parser, invalid);
-  char name[EXPR_TEXT_SIZE] = {0};
-  size_t length = 0;
-  if (!parse_string_text(parser, &name, &length)) return false;
-  if (!skip_layout(parser)) return false;
-  if (current_char(parser) != ')')
-    return parser_fail(parser, invalid);
-  advance(parser);
-  return set_parse_time_flag(parser, name, length, defined);
-}
-
 // Parse a literal argument directly into metadata, without touching the
 // expression table or its allocation tracking. Strings own separate storage.
 static bool parse_instruction_arg(Parser *parser, ProgramMetadataArg *arg) {
@@ -1180,9 +1150,8 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
     case PARSE_TIME_INSTRUCTION:
       return parse_instruction(parser, result);
     case PARSE_TIME_DEFINE:
-      return parse_flag_definition(parser, result, true);
     case PARSE_TIME_UNDEFINE:
-      return parse_flag_definition(parser, result, false);
+      return parse_literal_form(parser, result);
     case PARSE_TIME_WHEN_DEFINED:
       return parse_condition(parser, result, true);
     case PARSE_TIME_WHEN_NOT_DEFINED:
