@@ -3781,6 +3781,7 @@ visibly distinct from ordinary runtime calls:
 | `(include "PATH")`                     | Splice source expressions from a file.                         |
 | `(instruction "NAME" [ARG…])`          | Collect literal instructions; `include-once` is parser-owned.  |
 | `(define "NAME")`                      | Define a presence-only compile-time flag.                      |
+| `(undefine "NAME")`                    | Remove a source or host compile-time flag.                     |
 | `(when-defined "NAME" EXPR…)`          | Include expressions only when a compile-time flag exists.      |
 | `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.   |
 | `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                           |
@@ -4077,8 +4078,8 @@ to handle the instruction when inspecting program metadata.
 
 The CLI supports `-DNAME`, `-D NAME`, `--define NAME`, and `--define=NAME`
 to seed presence-only flags for **parsing only**. Source code can also define
-flags using `(define "NAME")`. Both forms are repeatable; duplicates are
-equivalent to one definition:
+flags using `(define "NAME")` and remove them using `(undefine "NAME")`.
+Defining an already defined flag is equivalent to one definition:
 
 ```sh
 lispico -DDEBUG -DASSERTIONS program.lisp
@@ -4098,18 +4099,36 @@ standalone `--` separator; flags after `--` remain script arguments.
 (when-defined "DEBUG" (define "LOGGING"))
 ```
 
-Source definitions take effect in encounter order, including inside selected
+Source flag changes take effect in encounter order, including inside selected
 conditions, included files and expanded macros. They are visible to every
 subsequent condition in the same parse (even inside another expression), but
-never retroactively change an earlier selection. Defining a flag already
-provided by `-D` is a no-op. A macro template has no effect until expanded;
-a generated `(define flag)` may use a parameter bound to a literal string.
-`(define)` expects exactly one nonempty literal string without embedded NUL
-bytes, a leading dash, or an `=` assignment. It creates no runtime expression,
-runtime symbol, expression allocation or program instruction. The parser
-releases its source-defined flags on success or failure; the next parse starts
-with only its host-supplied flags. A `define` before `include-once` is allowed
-under the same placement rules as other parse-time declarations.
+never retroactively change an earlier selection. Defining an already defined
+flag or undefining an absent flag has no effect. A flag supplied by `-D` can
+be undefined and then defined again, just like a source-defined flag.
+
+```lisp
+; Run with `-DDEBUG`.
+(when-defined "DEBUG" (println "Before"))
+(undefine "DEBUG")
+(when-not-defined "DEBUG" (println "After"))
+(define "DEBUG")
+(when-defined "DEBUG" (println "Defined again"))
+```
+
+A macro template has no effect until expanded; generated `(define flag)` and
+`(undefine flag)` forms may use a parameter bound to a literal string. Both
+forms expect exactly one nonempty literal string without embedded NUL bytes,
+a leading dash, or an `=` assignment. Neither creates a runtime expression,
+runtime symbol, expression allocation or program instruction. Both are allowed
+before `include-once` under the same placement rules as other parse-time
+declarations.
+
+The parser stores only overrides of the initial host flag set. Removing a
+source-only flag frees its temporary definition; removing a host flag masks
+it without modifying the host’s list. Restoring a host flag removes its mask.
+All parser-owned overrides are released on success or failure, so a new parse
+starts with the original host-supplied flags. Runtime variables with matching
+names are unaffected.
 
 ```lisp
 (when-defined "DEBUG"
@@ -4126,16 +4145,17 @@ under the same placement rules as other parse-time declarations.
 A selected conditional contributes its body’s **zero or more expressions as
 siblings** at the conditional’s position, just like `(include)`. A disabled
 conditional contributes no expressions and does not process nested includes,
-instructions, flag definitions, macro declarations or expansions inside the
-excluded body. A disabled branch is scanned **lexically**, respecting balanced
-parentheses, quoted strings, escapes, and nested comments, but its contents are
-not parsed as Lispico expressions. Its ordinary and parse-time operations have
-no side effects. Unterminated strings, comments, and unbalanced delimiters still
-fail parsing. Nesting conditions is allowed, and their flag-name arguments must
-be nonempty literal strings without embedded NUL bytes. No implicit `(do)` scope
-is introduced. Conditional forms can appear anywhere `(include)` is accepted,
-including within another expression’s argument list. A condition can produce
-zero expressions when its branch is disabled or its body is empty.
+instructions, flag definitions or removals, macro declarations or expansions
+inside the excluded body. A disabled branch is scanned **lexically**,
+respecting balanced parentheses, quoted strings, escapes, and nested comments,
+but its contents are not parsed as Lispico expressions. Its ordinary and parse-
+time operations have no side effects. Unterminated strings, comments, and
+unbalanced delimiters still fail parsing. Nesting conditions is allowed, and
+their flag-name arguments must be nonempty literal strings without embedded NUL
+bytes. No implicit `(do)` scope is introduced. Conditional forms can appear
+anywhere `(include)` is accepted, including within another expression’s
+argument list. A condition can produce zero expressions when its branch is
+disabled or its body is empty.
 
 When a conditional branch is selected, parser-owned instructions such as
 `(instruction "include-once")` and `(include)` are processed normally, and
@@ -4334,8 +4354,8 @@ forms extend the existing one-pass macro, include, and compile-time definition
 system. They are **parser operations**, not runtime functions. They cannot be
 invoked through `(call)` and do not remain in the final runtime expression
 table. The existing
-`(include)`, `(define)`, `(when-defined)`, `(when-not-defined)`, `(macro)`, and
-`(expand-macro)` remain supported with their current semantics.
+`(include)`, `(define)`, `(undefine)`, `(when-defined)`, `(when-not-defined)`,
+`(macro)`, and `(expand-macro)` remain supported with their current semantics.
 
 The literal operations (`macro-stringify`, `macro-show`, `macro-type`, and
 `macro-str`) and `descend` may appear **anywhere a normal expression appears**,
@@ -4492,13 +4512,13 @@ No rule requires a selected branch to yield exactly one expression.
 
 `(macro-if)` works **both inside and outside macros**, including files read
 through `(include)` from the beginning of its implementation. Definition
-predicates consult the existing presence-only definition set populated by
-`-D`, `(define)`, selected branches, includes, and macro expansions, in
-encounter order. `(when-defined)` and `(when-not-defined)` remain supported
-as shorter alternatives. Only the chosen branch is processed for includes,
-declarations, instructions, errors, and further expansions. An unchosen branch
-has no parse-time or runtime effects; ordinary lexical/structural checks
-still apply.
+predicates consult the existing presence-only definition set, initialized by
+`-D` and changed by `(define)` and `(undefine)` in encounter order, including
+selected branches, includes, and macro expansions. `(when-defined)` and
+`(when-not-defined)` remain supported as shorter alternatives. Only the chosen
+branch is processed for includes, declarations, instructions, errors, and
+further expansions. An unchosen branch has no parse-time or runtime effects;
+ordinary lexical/structural checks still apply.
 
 The implemented restricted expression language (also intended for
 `macro-if` conditions) is deliberately limited to literals and these

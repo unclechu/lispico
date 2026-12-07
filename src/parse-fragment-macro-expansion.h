@@ -1643,10 +1643,15 @@ static bool emit_macro_node(
     if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "macro") == 0) {
       return emit_macro_definition(parser, node, bindings);
     }
-    // A generated `(define "DEBUG")` has the same parse-local effect as
-    // a source declaration. A parameter bound to a literal string is also
-    // accepted, e.g. `(macro "enable" (args "flag") (define flag))`.
-    if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "define") == 0) {
+    // Generated flag changes have the same parse-local effect as direct
+    // declarations. A parameter bound to a literal string is also accepted,
+    // e.g. `(macro "disable" (args "flag") (undefine flag))`.
+    if (
+      head != NULL &&
+      head->kind == EXPR_NAME &&
+      (strcmp(head->text, "define") == 0 || strcmp(head->text, "undefine") == 0)
+    ) {
+      bool defined = strcmp(head->text, "define") == 0;
       const MacroNode *argument = head->next;
       const MacroNode *name = macro_literal_argument(argument, bindings);
 
@@ -1656,9 +1661,14 @@ static bool emit_macro_node(
         name == NULL ||
         name->kind != EXPR_STRING ||
         name->text == NULL
-      ) return parser_fail(parser, "(define) expects exactly one literal string flag name");
+      ) return parser_fail(
+        parser,
+        defined
+          ? "(define) expects exactly one literal string flag name"
+          : "(undefine) expects exactly one literal string flag name"
+      );
 
-      return define_parse_time_flag(parser, name->text, name->text_length);
+      return set_parse_time_flag(parser, name->text, name->text_length, defined);
     }
     // Process a generated include such as `(include "other.lisp")` when
     // include-aware parsing is enabled. Its path must be a literal string.

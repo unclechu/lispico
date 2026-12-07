@@ -408,6 +408,7 @@ typedef enum {
   PARSE_TIME_INCLUDE,
   PARSE_TIME_INSTRUCTION,
   PARSE_TIME_DEFINE,
+  PARSE_TIME_UNDEFINE,
   PARSE_TIME_WHEN_DEFINED,
   PARSE_TIME_WHEN_NOT_DEFINED,
   PARSE_TIME_MACRO,
@@ -449,6 +450,8 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     return PARSE_TIME_INSTRUCTION;
   if (length == (sizeof("define") - 1u) && memcmp(name, "define", length) == 0)
     return PARSE_TIME_DEFINE;
+  if (length == (sizeof("undefine") - 1u) && memcmp(name, "undefine", length) == 0)
+    return PARSE_TIME_UNDEFINE;
   if (length == (sizeof("when-defined") - 1u) && memcmp(name, "when-defined", length) == 0)
     return PARSE_TIME_WHEN_DEFINED;
   if (length == (sizeof("when-not-defined") - 1u) && memcmp(name, "when-not-defined", length) == 0)
@@ -465,25 +468,34 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
 
 #include "parse-fragment-compile-time.h"
 
-// Parse `(define "DEBUG")` directly, without allocating runtime expressions.
-// Register only after the entire form has been validated.
-static bool parse_define(Parser *parser, ParsedExpressions *result) {
+// Parse `(define "DEBUG")` or `(undefine "DEBUG")` without allocating
+// runtime expressions. Change the flag only after validating the entire form.
+static bool parse_flag_definition(
+  Parser *parser,
+  ParsedExpressions *result,
+  bool defined
+) {
+  const char *keyword = defined ? "define" : "undefine";
+  const char *invalid =
+    defined
+      ? "(define) expects exactly one literal string flag name"
+      : "(undefine) expects exactly one literal string flag name";
   *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
   advance(parser); // `(`
   if (!skip_layout(parser)) return false;
-  // -1 to exclude `\0` coming from C string literal
-  for (size_t i = 0; i < sizeof("define") - 1u; ++i) advance(parser);
+  // Skip the keyword, excluding its terminating `\0`.
+  for (size_t i = 0; keyword[i] != '\0'; ++i) advance(parser);
   if (!skip_layout(parser)) return false;
   if (current_char(parser) != '"')
-    return parser_fail(parser, "(define) expects exactly one literal string flag name");
+    return parser_fail(parser, invalid);
   char name[EXPR_TEXT_SIZE] = {0};
   size_t length = 0;
   if (!parse_string_text(parser, &name, &length)) return false;
   if (!skip_layout(parser)) return false;
   if (current_char(parser) != ')')
-    return parser_fail(parser, "(define) expects exactly one literal string flag name");
+    return parser_fail(parser, invalid);
   advance(parser);
-  return define_parse_time_flag(parser, name, length);
+  return set_parse_time_flag(parser, name, length, defined);
 }
 
 // Parse a literal argument directly into metadata, without touching the
@@ -1168,7 +1180,9 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
     case PARSE_TIME_INSTRUCTION:
       return parse_instruction(parser, result);
     case PARSE_TIME_DEFINE:
-      return parse_define(parser, result);
+      return parse_flag_definition(parser, result, true);
+    case PARSE_TIME_UNDEFINE:
+      return parse_flag_definition(parser, result, false);
     case PARSE_TIME_WHEN_DEFINED:
       return parse_condition(parser, result, true);
     case PARSE_TIME_WHEN_NOT_DEFINED:
