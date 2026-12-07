@@ -4147,8 +4147,8 @@ emit a compile-time value as an ordinary expression.
 ```
 
 The initializer reads the parameter before the definition is replaced.
-`arg-type-is` and `arg-type-is-not` still inspect the supplied argument,
-not the new definition that shadows it in value expressions.
+`macro-type-is` and `macro-type-is-not` follow the same encounter-order
+resolution rules, including a newer definition that shadows a parameter.
 
 A bare name used as a `define` initializer must resolve to an existing
 compile-time value, including through macro parameter forwarding. An
@@ -4190,9 +4190,9 @@ an ordinary expression and within restricted expressions.
 ```
 
 Syntax-inspection operations such as `macro-stringify` and
-`macro-show` still accept raw name syntax. Type identifiers, operation names
-and the first operand of `arg-type-is` remain syntax positions rather than
-general value expressions.
+`macro-show` still accept raw name syntax. The conversion target of
+`macro-type` and operation names remain syntax positions. Both operands of
+the type predicates are value expressions.
 
 Presence is separate from truth: `is-defined`, `is-not-defined`,
 `when-defined`, and `when-not-defined` test whether a definition exists, not
@@ -4557,7 +4557,7 @@ to obtain its text.
 ; Produces 1 (u32).
 (descend (macro-type s (> 10 2)))
 ; Produces "1".
-(descend (or 1 (arg-type-is unknown u32)))
+(descend (or 1 (macro-type-is unknown u32)))
 ; Produces 1 without resolving the second operand.
 ```
 
@@ -4567,8 +4567,9 @@ remain runtime operations when used directly in ordinary expressions.
 The existing literal functions remain directly usable for compatibility;
 their operands also use the restricted evaluator. Thus
 `(macro-type s (> 10 2))` works with or without an outer `descend`.
-Definition and argument-type predicates are only evaluated in this
-restricted context and are not registered runtime functions.
+Definition predicates are evaluated only in this restricted context.
+`macro-type-is` and `macro-type-is-not` can also be used directly, emitting
+a `u32` literal. None of these predicates is a runtime function.
 
 `(macro-str STRING-EXPR…)` concatenates zero or more parse-time string
 expressions, like runtime `(str)` but without evaluating runtime calls.
@@ -4619,7 +4620,7 @@ No rule requires a selected branch to yield exactly one expression.
     (println "Release mode")))
 
 (macro "choose-arguments" (args "value")
-  (macro-if (arg-type-is value u32)
+  (macro-if (macro-type-is value u32)
     (seq 2 3)
     4))
 
@@ -4644,37 +4645,58 @@ The implemented restricted expression language (also intended for
 `macro-if` conditions) is deliberately limited to literals and these
 **recognized parse-time operations**:
 
-| Parse-time operation           | Meaning                                             |
-| ---                            | ---                                                 |
-| `(is-defined "FLAG")`          | True when a compile-time flag is present.           |
-| `(is-not-defined "FLAG")`      | True when a compile-time flag is absent.            |
-| `(arg-type-is PARAM TYPE)`     | Test the supplied syntax of a bound macro argument. |
-| `(arg-type-is-not PARAM TYPE)` | Logical complement of `arg-type-is`.                |
-| `(== A B)` / `(!= A B)`        | Strict literal equality/inequality.                 |
-| `(< A B)` / `(<= A B)`         | Strict literal ordering.                            |
-| `(> A B)` / `(>= A B)`         | Strict literal ordering.                            |
-| `(and COND…)`                  | Lazy, left-to-right short-circuit conjunction.      |
-| `(or COND…)`                   | Lazy, left-to-right short-circuit disjunction.      |
-| `(macro-type TYPE VALUE)`      | Explicitly convert a literal during parsing.        |
-| `(macro-stringify ARG)`        | Convert literal syntax to a string literal.         |
-| `(macro-show ARG)`             | Convert literal syntax to a type-aware string.      |
-| `(macro-str STRING-EXPR…)`     | Concatenate string expressions.                     |
-| `(descend PARSE-TIME-EXPR)`    | Emit the resulting literal.                         |
-| `(macro-get KEY-EXPR)`         | Explicitly look up a name or string key.            |
+| Parse-time operation             | Meaning                                        |
+| ---                              | ---                                            |
+| `(is-defined "FLAG")`            | True when a compile-time flag is present.      |
+| `(is-not-defined "FLAG")`        | True when a compile-time flag is absent.       |
+| `(macro-type-is VALUE TYPE)`     | Test the resolved literal type.                |
+| `(macro-type-is-not VALUE TYPE)` | Logical complement of `macro-type-is`.         |
+| `(== A B)` / `(!= A B)`          | Strict literal equality/inequality.            |
+| `(< A B)` / `(<= A B)`           | Strict literal ordering.                       |
+| `(> A B)` / `(>= A B)`           | Strict literal ordering.                       |
+| `(and COND…)`                    | Lazy, left-to-right short-circuit conjunction. |
+| `(or COND…)`                     | Lazy, left-to-right short-circuit disjunction. |
+| `(macro-type TYPE VALUE)`        | Explicitly convert a literal during parsing.   |
+| `(macro-stringify ARG)`          | Convert literal syntax to a string literal.    |
+| `(macro-show ARG)`               | Convert literal syntax to a type-aware string. |
+| `(macro-str STRING-EXPR…)`       | Concatenate string expressions.                |
+| `(descend PARSE-TIME-EXPR)`      | Emit the resulting literal.                    |
+| `(macro-get KEY-EXPR)`           | Explicitly look up a name or string key.       |
 
-Supported argument-type identifiers are `name`, `s`, `u32`, `i32`, `f32`, and
-`number`. `name` means an unquoted `EXPR_NAME`, **not** the runtime type of a
-variable. `s` means a string literal. Numeric types describe the parsed
-literal, and `number` matches any of the three numeric literal types.
-The negative predicate returns the exact opposite of the positive predicate.
-Ordinary call syntax supplied as an argument matches none of these types;
-it is not executed. A recognized restricted expression supplied as an
-argument is resolved to its resulting literal kind before testing.
-Its first operand must name a **bound macro argument**: an unknown parameter,
-or any argument-type predicate evaluated outside an active macro binding,
-causes a parse-time failure. A source name such as `true` is still a name
-syntactically if it has no definition or binding, even if a runtime variable
-has that spelling.
+Both operands of `(macro-type-is VALUE TYPE)` and
+`(macro-type-is-not VALUE TYPE)` are resolved during parsing. They follow
+ordinary encounter-order lookup, including definitions that shadow macro
+parameters. Both predicates also work outside macros and emit a `u32`
+boolean (`0` or `1`) directly, without `descend`.
+
+The parser initially provides five ordinary compile-time definitions:
+
+| Name   | `u32` value           |
+| ---    | ---:                  |
+| `u32`  | 1 (`TYPE_U32`)        |
+| `i32`  | 2 (`TYPE_I32`)        |
+| `f32`  | 3 (`TYPE_F32`)        |
+| `s`    | 4 (`TYPE_STRING`)     |
+| `name` | 100 (parse-time only) |
+
+CLI and host definitions override these initial values. Source `define`
+and `undefine` can replace or remove them; they are not reserved names.
+The type operand must resolve to a `u32` holding one of these five type
+numbers. The numeric identities themselves do not change when a definition
+is overridden. `name` describes literal name syntax, not a runtime value.
+An unresolved bare value operand is raw name syntax; an ordinary runtime
+call matches none of the five types and is never executed. There is no
+aggregate `number` type: combine the three numeric predicates with `or`.
+The conversion target of `(macro-type)` retains its existing syntax rules.
+
+```lisp
+(define "TYPE" u32)
+(macro-type-is (< 123 321) TYPE) ; 1
+(macro-type-is-not (< 123 321) 3) ; 1
+(arr-new "foo" (descend u32) 16)
+(define "ARR-TYPE" u32)
+(arr-new "bar" (descend ARR-TYPE) 16)
+```
 
 The parser resolves references to bound macro arguments to the **syntax supplied
 to that macro**, not to runtime values. An argument passed from one macro to
@@ -4682,15 +4704,16 @@ another retains its literal type and source spelling unless a parse-time
 transformation has changed it. Bare operands may also refer to compile-time
 definitions, subject to the encounter-order shadowing rules described above. A
 supplied name that references a definition resolves to its stored literal kind
-before argument-type testing. These lookups never consult runtime variables. The
+before type testing. These lookups never consult runtime variables. The
 parser does not execute ordinary Lispico functions, arithmetic, `(call)`, or any
-arbitrary runtime expression in a condition. An unknown function or otherwise
-unsupported operation is a parse-time error **if reached**.
+arbitrary runtime expression in a condition. Outside literal-type
+classification, an unknown function or otherwise unsupported operation is a
+parse-time error **if reached**.
 
 Both `(and)` and `(or)` evaluate left to right and **short-circuit**.
 As at runtime, numeric zero is false and nonzero is true; `(and)` with no
 arguments is true and `(or)` with no arguments is false. An
-unbound macro-argument predicate in the skipped operand of
+invalid type predicate in the skipped operand of
 `(and (is-defined "FEATURE") …)` is not evaluated when `FEATURE` is absent.
 The same laziness applies to nested comparisons and transformations: only
 operands needed to determine the selected branch are evaluated.
@@ -4700,9 +4723,9 @@ operands needed to determine the selected branch are evaluated.
   (macro-if
     (and
       (or
-        (arg-type-is arg1 u32)
-        (arg-type-is arg1 i32))
-      (arg-type-is arg2 s))
+        (macro-type-is arg1 u32)
+        (macro-type-is arg1 i32))
+      (macro-type-is arg2 s))
     (seq (foo) (bar))
     (seq (baz) (bzz))))
 ```
@@ -4752,8 +4775,8 @@ ordering and name-versus-string comparisons. For example:
 (macro "check-name" (args "arg1" "arg2")
   (macro-if
     (and
-      (arg-type-is arg1 name)
-      (arg-type-is arg2 name)
+      (macro-type-is arg1 name)
+      (macro-type-is arg2 name)
       (== arg1 arg2))
     (println "Names are equal")))
 
@@ -4811,7 +4834,7 @@ contain no embedded NUL. The string is a symbol key, not source to reparse;
 keys such as `"a b"` and `"123"` work if defined through string-based symbol
 operations. The ordinary runtime name resolution rules apply, including
 undefined variables and reserved names such as `empty`. Generated names
-can also be passed through macro arguments, inspected by `arg-type-is`,
+can also be passed through macro arguments, inspected by `macro-type-is`,
 compared with other names, or emitted via `descend`. They are not a new
 runtime value type. Generating a name does not reparse it as a new
 parse-time operation.
@@ -4822,7 +4845,7 @@ formatting. By contrast, `(macro-stringify 1_000_000)` produces
 numeric conversions: `(macro-type i32 123)` must not collapse to an ordinary
 untyped source `123` (which would parse as `u32`) or survive as a runtime
 `(type i32 123)` call. Converted numeric literals retain their type through
-macro forwarding. The `arg-type-is` predicate can inspect that type without
+macro forwarding. The `macro-type-is` predicate can inspect that type without
 reparsing numeric text; the future binary compiler will need to preserve it.
 
 #### `(macro-stringify)` and source-spelling preservation
@@ -4956,7 +4979,7 @@ normal parser failure cleanup releases partial expressions and metadata.
 
 ```lisp
 (macro "require-u32" (args "value")
-  (macro-if (arg-type-is-not value u32)
+  (macro-if (macro-type-is-not value u32)
     (error "Expected u32, received " (macro-show value) ".")))
 
 ; Expanding require-u32 with -1_000 will fail while parsing:

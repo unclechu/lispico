@@ -25,12 +25,37 @@ static const ParseTimeValue default_parse_time_value = {
   .text_length = 1u,
 };
 
-static const ParseTimeValue* find_host_definition(
+// A name is a parse-time syntax value, not a runtime `ValueType`. Reserve a
+// separate identifier outside the current runtime type enumeration.
+#define PARSE_TIME_TYPE_NAME 100u
+
+// These initial definitions precede every explicit host or source definition.
+// They have generation zero, like host entries, but explicit host entries
+// win when both supply the same name. Immutable storage avoids modifying or
+// allocating a caller’s definition list.
+static const ParseTimeValue* find_initial_type_definition(const char *name) {
+  static const struct {
+    const char *name;
+    ParseTimeValue value;
+  } types[] = {
+    { .name = "u32", .value = { .kind = EXPR_U32, .data = TYPE_U32 } },
+    { .name = "i32", .value = { .kind = EXPR_U32, .data = TYPE_I32 } },
+    { .name = "f32", .value = { .kind = EXPR_U32, .data = TYPE_F32 } },
+    { .name = "s", .value = { .kind = EXPR_U32, .data = TYPE_STRING } },
+    { .name = "name", .value = { .kind = EXPR_U32, .data = PARSE_TIME_TYPE_NAME } },
+  };
+  for (size_t i = 0; i < (sizeof(types) / sizeof(types[0])); i++) {
+    if (strcmp(types[i].name, name) == 0) return &types[i].value;
+  }
+  return NULL;
+}
+
+static const ParseTimeValue* find_initial_definition(
   const ParseTimeDefinitionContext *context,
   const char *name
 ) {
   // Like repeated `-D` options, later host entries override earlier ones.
-  const ParseTimeValue *value = NULL;
+  const ParseTimeValue *value = find_initial_type_definition(name);
   for (
     const ParseTimeDefinition *definition = context->host;
     definition != NULL;
@@ -42,7 +67,7 @@ static const ParseTimeValue* find_host_definition(
   return value;
 }
 
-// Find the source entry, including an explicit mask of a host definition.
+// Find the source entry, including an explicit mask of an initial definition.
 static const SourceDefinition* find_source_definition(const Parser *parser, const char *name) {
   for (
     const SourceDefinition *definition = parser->definitions->source;
@@ -54,12 +79,12 @@ static const SourceDefinition* find_source_definition(const Parser *parser, cons
   return NULL;
 }
 
-// A source override may replace the host value or explicitly mask its presence.
+// A source override may replace an initial value or explicitly mask its presence.
 // A numeric zero or an empty string still constitutes a defined value.
 static const ParseTimeValue* find_parse_time_definition(const Parser *parser, const char *name) {
   const SourceDefinition *definition = find_source_definition(parser, name);
   if (definition != NULL) return definition->defined ? &definition->value : NULL;
-  return find_host_definition(parser->definitions, name);
+  return find_initial_definition(parser->definitions, name);
 }
 
 static bool flag_is_defined(const Parser *parser, const char *name) {
@@ -113,17 +138,17 @@ static bool set_parse_time_definition(
   while (*link != NULL && strcmp((*link)->name, name) != 0)
     link = &(*link)->next;
   SourceDefinition *previous = *link;
-  const ParseTimeValue *host = find_host_definition(context, name);
+  const ParseTimeValue *initial = find_initial_definition(context, name);
 
   // Every successful `define` establishes a new binding order, even when
-  // the value is identical to the previous or initial host value. Otherwise
+  // the value is identical to the previous or initial value. Otherwise
   // redefining a name with the same value could fail to shadow a parameter.
   if (value != NULL && context->generation >= UINT64_MAX)
     return parser_fail(parser, "Compile-time definition order exhausted");
 
-  // An absent host name needs no tombstone. Removing a source definition
+  // An absent initial name needs no tombstone. Removing a source definition
   // also reveals any macro parameter it previously shadowed.
-  if (value == NULL && host == NULL) {
+  if (value == NULL && initial == NULL) {
     if (previous != NULL) {
       *link = previous->next;
       free_source_definition(previous);
@@ -185,7 +210,7 @@ static bool set_parse_time_definition(
 }
 
 // Release parser-owned overrides on either success or failure. A second parse
-// starts with the original host definitions and no source overrides.
+// starts with the initial and host definitions and no source overrides.
 static void free_source_definitions(ParseTimeDefinitionContext *context) {
   while (context->source != NULL) {
     SourceDefinition *definition = context->source;

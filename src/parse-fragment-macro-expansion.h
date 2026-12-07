@@ -182,6 +182,8 @@ static bool is_macro_literal_form(const char *name) {
     strcmp(name, "macro-type") == 0 ||
     strcmp(name, "macro-str") == 0 ||
     strcmp(name, "macro-get") == 0 ||
+    strcmp(name, "macro-type-is") == 0 ||
+    strcmp(name, "macro-type-is-not") == 0 ||
     strcmp(name, "descend") == 0
   );
 }
@@ -709,10 +711,10 @@ static bool evaluate_macro_definition_predicate(
     return success;
 }
 
-// Type predicates inspect the syntax supplied to a formal parameter. An
-// ordinary call is not a literal of any supported kind; never evaluate it.
-// Recognized parse-time operations, however, yield their transformed kind.
-static bool evaluate_macro_argument_predicate(
+// Resolve both operands in the ordinary encounter-ordered value environment.
+// A call that is not a restricted expression has no literal type; inspecting
+// such syntax must never execute the runtime call.
+static bool evaluate_macro_type_predicate(
   Parser *parser,
   const MacroNode *node,
   const MacroBinding *bindings,
@@ -720,52 +722,60 @@ static bool evaluate_macro_argument_predicate(
   bool negate,
   MacroLiteral *result
 ) {
-  const MacroNode *parameter = node->first_child->next;
-  if (parameter == NULL || parameter->next == NULL || parameter->next->next != NULL)
-    return parser_fail(parser, "Argument-type predicate expects exactly two arguments");
-
-  const MacroBinding *binding =
-    parameter->kind == EXPR_NAME
-      ? find_macro_binding(bindings, parameter->text)
-      : NULL;
-  if (binding == NULL)
-    return parser_fail(parser, "Argument-type predicate requires a bound macro parameter");
-
-  const MacroNode *type = macro_literal_argument(parameter->next, bindings);
-  if (type == NULL || type->kind != EXPR_NAME)
-    return parser_fail(parser, "Argument-type predicate expects a type name");
-
-  bool number = strcmp(type->text, "number") == 0;
-  uint32_t kind = EXPR_NONE;
-  if (strcmp(type->text, "name") == 0) kind = EXPR_NAME;
-  else if (strcmp(type->text, "s") == 0) kind = EXPR_STRING;
-  else if (strcmp(type->text, "u32") == 0) kind = EXPR_U32;
-  else if (strcmp(type->text, "i32") == 0) kind = EXPR_I32;
-  else if (strcmp(type->text, "f32") == 0) kind = EXPR_F32;
-  else if (!number) return parser_fail(parser, "Unknown argument-type predicate type name");
+  const MacroNode *argument = node->first_child->next;
+  if (argument == NULL || argument->next == NULL || argument->next->next != NULL)
+    return parser_fail(parser, "Macro type predicate expects exactly two arguments");
 
   MacroLiteral operand = {0};
-  // Follow the actual argument in its caller’s binding environment. Count
-  // this recursive step and permit ordinary list syntax for classification.
-  bool success = resolve_macro_literal_impl(
+  MacroLiteral type = {0};
+  bool success = false;
+  // Each operand is one level below the predicate. The value operand permits
+  // raw call syntax for classification, but the type must resolve to a literal.
+  if (!resolve_macro_literal_impl(
     parser,
-    binding->value,
-    binding->value_bindings,
+    argument,
+    bindings,
     depth + 1u,
-    "Unsupported macro argument syntax",
+    "Unsupported macro type predicate operand",
     MACRO_LITERAL_CLASSIFY_SYNTAX,
     &operand
-  );
-  if (success) {
-    uint32_t actual = operand.node.kind;
-    bool matches =
-      number
-        ? (actual == EXPR_U32 || actual == EXPR_I32 || actual == EXPR_F32)
-        : actual == kind;
-    set_macro_boolean(result, node, negate ? !matches : matches);
+  )) goto cleanup;
+  if (!resolve_macro_literal(
+    parser,
+    argument->next,
+    bindings,
+    depth + 1u,
+    "Macro type predicate expects a u32 type identifier",
+    &type
+  )) goto cleanup;
+
+  // Type identifiers are ordinary u32 values, not reserved source names.
+  // Map runtime type numbers to their corresponding literal expression kinds.
+  if (type.node.kind != EXPR_U32) {
+    parser_fail(parser, "Macro type predicate expects a u32 type identifier");
+    goto cleanup;
   }
-  clean_macro_literal(&operand);
-  return success;
+  uint32_t kind;
+  switch (type.node.data) {
+    case TYPE_U32: kind = EXPR_U32; break;
+    case TYPE_I32: kind = EXPR_I32; break;
+    case TYPE_F32: kind = EXPR_F32; break;
+    case TYPE_STRING: kind = EXPR_STRING; break;
+    case PARSE_TIME_TYPE_NAME: kind = EXPR_NAME; break;
+    default:
+      parser_fail(parser, "Unknown macro type predicate type identifier");
+      goto cleanup;
+  }
+
+  bool matches = operand.node.kind == kind;
+  set_macro_boolean(result, node, negate ? !matches : matches);
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&operand);
+    clean_macro_literal(&type);
+    return success;
 }
 
 // Store resolved fragments until the exact output length is known. Resolving
@@ -1026,10 +1036,8 @@ static bool resolve_macro_literal_impl(
     // A definition encountered after the parameter was bound shadows it
     // in restricted value expressions. A newly bound parameter in a nested
     // invocation again takes precedence over all earlier definitions.
-    // Syntax classification still inspects the supplied argument itself.
     const SourceDefinition *definition = find_source_definition(parser, node->text);
     if (
-      mode != MACRO_LITERAL_CLASSIFY_SYNTAX &&
       binding != NULL &&
       definition != NULL &&
       definition->defined &&
@@ -1070,6 +1078,15 @@ static bool resolve_macro_literal_impl(
         return concatenate_macro_strings(parser, node, bindings, depth, result);
       if (strcmp(name, "macro-get") == 0)
         return get_macro_value(parser, node, bindings, depth, result);
+      if (strcmp(name, "macro-type-is") == 0 || strcmp(name, "macro-type-is-not") == 0)
+        return evaluate_macro_type_predicate(
+          parser,
+          node,
+          bindings,
+          depth,
+          strcmp(name, "macro-type-is-not") == 0,
+          result
+        );
       if (is_macro_literal_form(name))
         return transform_macro_literal(parser, node, name, bindings, depth, result);
       if (strcmp(name, "and") == 0 || strcmp(name, "or") == 0)
@@ -1088,15 +1105,6 @@ static bool resolve_macro_literal_impl(
           bindings,
           depth,
           strcmp(name, "is-not-defined") == 0,
-          result
-        );
-      if (strcmp(name, "arg-type-is") == 0 || strcmp(name, "arg-type-is-not") == 0)
-        return evaluate_macro_argument_predicate(
-          parser,
-          node,
-          bindings,
-          depth,
-          strcmp(name, "arg-type-is-not") == 0,
           result
         );
       ScalarComparison operation = macro_comparison_operation(name);
