@@ -182,6 +182,8 @@ static bool is_macro_literal_form(const char *name) {
     strcmp(name, "macro-type") == 0 ||
     strcmp(name, "macro-str") == 0 ||
     strcmp(name, "macro-get") == 0 ||
+    strcmp(name, "macro-env-var-has") == 0 ||
+    strcmp(name, "macro-env-var-read") == 0 ||
     strcmp(name, "macro-is-defined") == 0 ||
     strcmp(name, "macro-not-defined") == 0 ||
     strcmp(name, "macro-type-is") == 0 ||
@@ -721,6 +723,107 @@ static bool evaluate_macro_definition_predicate(
     return success;
 }
 
+// Read the process environment during parsing, without invoking the runtime
+// evaluator. Both forms share the runtime environment helpers’ string rules.
+static bool evaluate_macro_environment_variable(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  bool read,
+  MacroLiteral *result
+) {
+  const MacroNode *argument = node->first_child->next;
+  if (argument == NULL || (argument->next != NULL && !read))
+    return parser_fail(
+      parser,
+      read
+        ? "(macro-env-var-read) expects 1 or 2 arguments"
+        : "(macro-env-var-has) expects exactly one argument"
+    );
+  const MacroNode *fallback = argument->next;
+  if (fallback != NULL && fallback->next != NULL)
+    return parser_fail(parser, "(macro-env-var-read) expects 1 or 2 arguments");
+
+  MacroLiteral key = {0};
+  MacroLiteral default_value = {0};
+  bool success = false;
+
+  // Resolve each supplied operand one recursive level below this form.
+  // The key must be a string, just like the runtime environment variable name.
+  if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &key))
+    goto cleanup;
+  if (key.node.kind != EXPR_STRING) {
+    parser_fail(parser, "Environment variable name must be a parse-time string");
+    goto cleanup;
+  }
+  if (
+    key.node.text_length == 0 ||
+    memchr(key.node.text, '\0', key.node.text_length) != NULL ||
+    memchr(key.node.text, '=', key.node.text_length) != NULL
+  ) {
+    parser_fail(parser, "Invalid environment variable name");
+    goto cleanup;
+  }
+
+  // Validate the default even when the variable has a nonempty value, matching
+  // runtime `(env-var-read)`. No later lookup can invalidate these literals.
+  if (fallback != NULL) {
+    if (!resolve_condition_operand(parser, fallback, bindings, depth + 1u, &default_value))
+      goto cleanup;
+    if (default_value.node.kind != EXPR_STRING) {
+      parser_fail(parser, "(macro-env-var-read) default must be a parse-time string");
+      goto cleanup;
+    }
+  }
+
+  // Resolved literal text is NUL-terminated. `getenv()` returns NULL for an
+  // absent variable, whereas an existing empty variable is still present.
+  const char *environment_value = getenv(key.node.text);
+  if (!read) {
+    set_macro_boolean(result, node, environment_value != NULL);
+    success = true;
+    goto cleanup;
+  }
+  if (environment_value == NULL && fallback == NULL) {
+    char message[ERR_MSG_SIZE] = {0};
+    snprintf(
+      message,
+      sizeof(message),
+      "(macro-env-var-read) environment variable “%s” is not set",
+      key.node.text
+    );
+    parser_fail(parser, message);
+    wipe_memory(message, sizeof(message));
+    goto cleanup;
+  }
+
+  // Like Bash `${NAME:-default}`, use the fallback for both unset and empty
+  // variables. Preserve its explicit byte length, including embedded NULs.
+  const char *text = environment_value;
+  size_t length = 0;
+  if (fallback != NULL && (environment_value == NULL || environment_value[0] == '\0')) {
+    text = default_value.node.text;
+    length = default_value.node.text_length;
+  } else {
+    length = strlen(environment_value);
+  }
+
+  // Copy the chosen value before releasing operands. Process environment
+  // storage is borrowed and must never be retained in the final AST or wiped.
+  result->node = (MacroNode) {
+    .kind = EXPR_STRING,
+    .location = node->location,
+  };
+  success = set_macro_literal_text(parser, result, text, length);
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&default_value);
+    clean_macro_literal(&key);
+    return success;
+}
+
 // Resolve both operands in the ordinary encounter-ordered value environment.
 // A call that is not a restricted expression has no literal type; inspecting
 // such syntax must never execute the runtime call.
@@ -1088,6 +1191,15 @@ static bool resolve_macro_literal_impl(
         return concatenate_macro_strings(parser, node, bindings, depth, result);
       if (strcmp(name, "macro-get") == 0)
         return get_macro_value(parser, node, bindings, depth, result);
+      if (strcmp(name, "macro-env-var-has") == 0 || strcmp(name, "macro-env-var-read") == 0)
+        return evaluate_macro_environment_variable(
+          parser,
+          node,
+          bindings,
+          depth,
+          strcmp(name, "macro-env-var-read") == 0,
+          result
+        );
       if (strcmp(name, "macro-type-is") == 0 || strcmp(name, "macro-type-is-not") == 0)
         return evaluate_macro_type_predicate(
           parser,

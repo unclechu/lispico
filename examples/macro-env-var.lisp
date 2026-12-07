@@ -1,0 +1,16 @@
+; Read a computed environment key during parsing.
+(define "KEY" (macro-str "LISPICO_TEST_ENV_" "PRESENT"))
+(define "VALUE" (macro-env-var-read KEY))
+(macro-assert (macro-env-var-has KEY))
+(macro-assert (macro-env-var-has "LISPICO_TEST_ENV_EMPTY"))
+(macro-assert (== (macro-env-var-has "LISPICO_TEST_ENV_UNSET") false))
+(macro-assert (== VALUE "Hello from environment"))
+(macro-assert (== (macro-env-var-read "LISPICO_TEST_ENV_EMPTY") ""))
+(macro-assert (== (macro-env-var-read "LISPICO_TEST_ENV_EMPTY" "fallback") "fallback"))
+(macro-assert (== (macro-env-var-read "LISPICO_TEST_ENV_UNSET"
+  (macro-str "fall" "back")) "fallback"))
+
+; These directly emit a numeric boolean and a string, without `descend`.
+(assert (== (+ 2 (macro-env-var-has KEY)) 3))
+(assert (== (macro-env-var-read KEY) (descend VALUE)))
+(println (macro-env-var-read KEY))
