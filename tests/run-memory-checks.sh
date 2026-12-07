@@ -51,10 +51,10 @@ case "$1" in
     # Keep the instrumented CLI separate from the ordinary executable.
     export LISPICO_EXECUTABLE="$TMP_DIR/lispico"
     export LISPICO_TEST_TIMEOUT=180s
-    OUTPUT_EXECUTABLE_NAME="$LISPICO_EXECUTABLE" ./build.sh
 
     (
       set -o xtrace
+      OUTPUT_EXECUTABLE_NAME="$LISPICO_EXECUTABLE" ./build.sh
       tests/run-c.sh
       tests/run-examples.sh
       tests/run-file-io.sh

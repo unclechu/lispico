@@ -45,7 +45,9 @@ TIME_FORMAT='Real: %e s | User: %U s | System: %S s | CPU: %P | RAM: %M KiB'
 : "${C_TEST_TIMEOUT:=30s}"
 : "${C_TEST_OUTPUT_DIR:=.}"
 if [[ ! -d $C_TEST_OUTPUT_DIR ]]; then
-  >&2 printf 'C test output directory does not exist: “%s”\n' "$C_TEST_OUTPUT_DIR"
+  >&2 printf \
+    '%s[CRITICAL FAIL]%s C test output directory does not exist: “%s”\n' \
+    "$E_FAIL_COLOR" "$E_RESET_COLOR" "$C_TEST_OUTPUT_DIR"
   exit 1
 fi
 TEST_RUNNER=()
@@ -64,7 +66,9 @@ case "$C_TEST_VALGRIND" in
     )
     ;;
   *)
-    >&2 echo 'C_TEST_VALGRIND must be either 0 or 1!'
+    >&2 printf \
+      '%s[CRITICAL FAIL]%s C_TEST_VALGRIND must be either 0 or 1!\n' \
+      "$E_FAIL_COLOR" "$E_RESET_COLOR"
     exit 1
     ;;
 esac
@@ -223,7 +227,9 @@ build-c-sources() {
     if ! wait -- "$pid"; then build_failed=1; fi
   done
   if (( build_failed != 0 )); then
-    >&2 echo 'Failed to build C objects!'
+    >&2 pritnf \
+      '%s[CRITICAL FAIL]%s build-c-sources: Failed to build C objects!' \
+      "$E_FAIL_COLOR" "$E_RESET_COLOR"
     return 1
   fi
 
@@ -320,9 +326,11 @@ run-c-test() {
     "$O_PASS_COLOR" "$O_RESET_COLOR"  "$O_SECONDARY_COLOR" "$MAIN_SOURCE_FILE" "$O_RESET_COLOR"
 }
 
+# Make sure wildcards are expanded instead of converted into plain text
+shopt -s nullglob
+
 # With no arguments, run all suites. Otherwise build and run the selected
 # test sources using one set of interpreter objects.
-shopt -s nullglob
 if (( $# == 0 )); then
   tests=(tests/c/*.c)
 else
@@ -330,10 +338,13 @@ else
 fi
 for c_test_src in "${tests[@]}"; do
   if [[ ! -s $c_test_src || $c_test_src != *.c ]]; then
-    >&2 printf 'Invalid C test source: %s\n' "$c_test_src"
+    >&2 printf \
+      '%s[CRITICAL FAIL]%s Invalid C test source: %s\n' \
+      "$E_FAIL_COLOR" "$E_RESET_COLOR" "$c_test_src"
     exit 1
   fi
 done
+
 pids=()
 built_tests=()
 build-c-sources

@@ -90,8 +90,8 @@ run_test() {
       || actual_exit_code=$?
   else
     timeout -- "$LISPICO_TEST_TIMEOUT" \
-      "$LISPICO_EXECUTABLE" --source-highlight=none -ps "$SOURCE" \
-      >"$TMP_DIR/stdout" 2>"$TMP_DIR/stderr" \
+      "$LISPICO_EXECUTABLE" --source-highlight=none -ps \
+      "$SOURCE" >"$TMP_DIR/stdout" 2>"$TMP_DIR/stderr" \
       || actual_exit_code=$?
   fi
 
