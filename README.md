@@ -4646,17 +4646,17 @@ parse-time functions.
 literal when encountered in ordinary source. No explicit `descend` is
 necessary. They may also be composed inside other restricted expressions.
 
-| Macro function                   | Meaning                               |
-| ---                              | ---                                   |
-| `(macro-get KEY)`                | Look up a name or string key.         |
-| `(macro-is-defined KEY)`         | Test whether a string key is defined. |
-| `(macro-not-defined KEY)`        | Test whether a string key is absent.  |
-| `(macro-type TYPE VALUE)`        | Convert a literal to a resolved type. |
-| `(macro-type-is VALUE TYPE)`     | Test the resolved literal type.       |
-| `(macro-type-is-not VALUE TYPE)` | Complement the type test.             |
-| `(macro-stringify ARG)`          | Convert literal syntax to a string.   |
-| `(macro-show ARG)`               | Render a literal with its type.       |
-| `(macro-str STRING-EXPR…)`       | Concatenate string expressions.       |
+| Macro function                   | Meaning                                |
+| ---                              | ---                                    |
+| `(macro-get KEY)`                | Look up a name or string key.          |
+| `(macro-is-defined KEY)`         | Test presence of a name or string key. |
+| `(macro-not-defined KEY)`        | Test absence of a name or string key.  |
+| `(macro-type TYPE VALUE)`        | Convert a literal to a resolved type.  |
+| `(macro-type-is VALUE TYPE)`     | Test the resolved literal type.        |
+| `(macro-type-is-not VALUE TYPE)` | Complement the type test.              |
+| `(macro-stringify ARG)`          | Convert literal syntax to a string.    |
+| `(macro-show ARG)`               | Render a literal with its type.        |
+| `(macro-str STRING-EXPR…)`       | Concatenate string expressions.        |
 
 `macro-assert` is a parse-time assertion rather than a value-producing
 macro function; it emits no expression on success.
@@ -4678,9 +4678,10 @@ expression, such as a macro function operand or `descend`.
 including a definition reference. For example, `(descend (< 1 2))` emits
 `1`, whereas `(< 1 2)` alone remains a runtime call.
 
-Both definition predicates accept one dynamically resolved, nonempty string
-key without NUL bytes. They test presence in the global definition context,
-not the truth of the stored value or the presence of a macro parameter.
+Both definition predicates accept one dynamically resolved name or string key,
+like `macro-get`. Keys must be nonempty and contain no NUL bytes. They test
+presence in the global definition context, not the truth of the stored value
+or the presence of a macro parameter.
 Both type predicates and `macro-type` resolve their type operands normally,
 including encounter-order shadowing. All predicates produce `u32` booleans.
 
@@ -4688,6 +4689,9 @@ including encounter-order shadowing. All predicates produce `u32` booleans.
 (define "FLAG" false)
 (+ 2 (macro-is-defined (macro-str "FL" "AG"))) ; 3
 (macro-not-defined "FLAG") ; 0
+(define "KEY" (macro-type name "FLAG"))
+(macro-is-defined KEY) ; 1
+(macro-not-defined (macro-type name "MISSING")) ; 1
 (define "TYPE" i32)
 (macro-type TYPE 42)
 (macro-type (macro-get "s") 42) ; "42"

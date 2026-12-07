@@ -688,28 +688,36 @@ static bool evaluate_macro_definition_predicate(
 ) {
   const MacroNode *argument = node->first_child->next;
   if (argument == NULL || argument->next != NULL)
-    return parser_fail(parser, "Definition predicate expects exactly one string argument");
+    return parser_fail(parser, "Definition predicate expects exactly one parse-time expression");
 
-  MacroLiteral flag = {0};
+  MacroLiteral key = {0};
   bool success = false;
-  // Resolve the flag expression one recursive level below the predicate.
-  if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &flag)) goto cleanup;
-  if (
-    flag.node.kind != EXPR_STRING ||
-    flag.node.text_length == 0 ||
-    memchr(flag.node.text, '\0', flag.node.text_length) != NULL
-  ) {
-    parser_fail(parser, "Compile-time flag name must be a nonempty string without NUL bytes");
+
+  // Resolve the key expression one recursive level below the predicate.
+  // Like `(macro-get)`, accept both name and string literals as lookup keys.
+  if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &key))
+    goto cleanup;
+  if (key.node.kind != EXPR_NAME && key.node.kind != EXPR_STRING) {
+    parser_fail(parser, "Definition predicate expects a name or string value");
     goto cleanup;
   }
 
-  bool present = flag_is_defined(parser, flag.node.text);
+  // The definition lookup uses NUL-terminated keys, so reject empty keys
+  // and embedded NUL bytes rather than looking up a truncated key.
+  if (key.node.text_length == 0 || memchr(key.node.text, '\0', key.node.text_length) != NULL) {
+    parser_fail(parser, "Definition predicate key must be nonempty and contain no NUL bytes");
+    goto cleanup;
+  }
+
+  // Test global definition presence, not the presence of a macro binding
+  // or the truth value of the definition itself.
+  bool present = flag_is_defined(parser, key.node.text);
   set_macro_boolean(result, node, negate ? !present : present);
   success = true;
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&flag);
+    clean_macro_literal(&key);
     return success;
 }
 
