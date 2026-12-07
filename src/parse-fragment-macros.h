@@ -120,7 +120,8 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
     } else {
       return parser_fail(parser, "Unsupported macro numeric literal");
     }
-    return true;
+    node->text_length = length;
+    return copy_macro_text(parser, text, length, &node->text);
   }
   // Non-numeric atoms become EXPR_NAME nodes, e.g. `x` or `+`.
   // Whether `x` is a parameter reference is decided later, during expansion.
@@ -324,9 +325,9 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     return false;
 }
 
-// Parse the message as raw syntax so an argument such as `(str …)` or
+// Parse literal transformations and error as raw syntax so `(str …)` or
 // `(instruction …)` is rejected without evaluating it or applying its effects.
-static bool parse_error_form(Parser *parser, ParsedExpressions *result) {
+static bool parse_literal_form(Parser *parser, ParsedExpressions *result) {
   Parser site = *parser;
   MacroNode *node = NULL;
   bool success = parse_macro_node(parser, &node);
@@ -339,5 +340,5 @@ static bool parse_error_form(Parser *parser, ParsedExpressions *result) {
 #ifndef PARSE_IMPLEMENTATION
 typeof(&parse_macro_definition) parse_macro_definition_ref = &parse_macro_definition;
 typeof(&parse_macro_expansion) parse_macro_expansion_ref = &parse_macro_expansion;
-typeof(&parse_error_form) parse_error_form_ref = &parse_error_form;
+typeof(&parse_literal_form) parse_literal_form_ref = &parse_literal_form;
 #endif

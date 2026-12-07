@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "stdlib-types.h"
+#include "value-conversion.h"
 #include "stdlib-variables.h"
 #include "stdlib-validation-utils.h"
 #include "symbol-error.h"
@@ -11,46 +12,26 @@
 #include "wipe-memory.h"
 #include "evaluate.h"
 
-// (type) — Explicit scalar type conversion
-Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
-  Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
-  const char fn_name[] = "type";
-
-  if (!validate_argc(interpreter, fn_name, &fail_msg, 2, argc)) return return_value;
-  if (
-    args[0].kind != SYM_VARIABLE ||
-    args[0].as.value.type != TYPE_U32 ||
-    args[1].kind != SYM_VARIABLE
-  ) {
-    snprintf(
-      fail_msg, sizeof(fail_msg),
-      "(%s) expects a u32 type identifier and a scalar value",
-      fn_name
-    );
-    goto fail;
+// Format a numeric scalar using the canonical spelling of runtime (type s …).
+int format_scalar_number(char *text, size_t capacity, Value source) {
+  switch (source.type) {
+    case TYPE_U32: return snprintf(text, capacity, "%" PRIu32, source.as.u32);
+    case TYPE_I32: return snprintf(text, capacity, "%" PRId32, source.as.i32);
+    case TYPE_F32: return snprintf(text, capacity, "%.*g", FLT_DECIMAL_DIG, source.as.f32);
+    default: return -1;
   }
+}
 
-  uint32_t type_id = args[0].as.value.as.u32;
-  Value source = args[1].as.value;
-  ValueType target_type;
-
-  switch (type_id) {
-    case TYPE_U32: target_type = TYPE_U32; break;
-    case TYPE_I32: target_type = TYPE_I32; break;
-    case TYPE_F32: target_type = TYPE_F32; break;
-    case TYPE_STRING: target_type = TYPE_STRING; break;
-    default:
-      snprintf(
-        fail_msg,
-        sizeof(fail_msg),
-        "(%s) unknown target type identifier: %" PRIu32,
-        fn_name,
-        type_id
-      );
-      goto fail;
-  }
-
+// Pure scalar conversion shared by runtime (type) and parse-time (macro-type).
+// A converted string borrows either the source string or the caller’s buffer.
+bool convert_scalar_value(
+  Value source,
+  ValueType target_type,
+  char (*text)[NUMBER_TEXT_CAPACITY],
+  Value *result,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
   Value converted = { .type = target_type };
 
   // String to number conversion
@@ -62,8 +43,8 @@ Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
 
       case NUMBER_PARSE_INVALID:
         snprintf(
-          fail_msg,
-          sizeof(fail_msg),
+          *fail_msg,
+          sizeof(*fail_msg),
           "(%s) invalid numeric string for %s",
           fn_name,
           show_ValueType(target_type)
@@ -71,18 +52,18 @@ Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
         goto fail;
 
       case NUMBER_PARSE_INVALID_EXPONENT:
-        snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid numeric exponent", fn_name);
+        snprintf(*fail_msg, sizeof(*fail_msg), "(%s) invalid numeric exponent", fn_name);
         goto fail;
 
       case NUMBER_PARSE_OUT_OF_RANGE:
         goto out_of_range;
 
       case NUMBER_PARSE_TOO_LONG:
-        snprintf(fail_msg, sizeof(fail_msg), "(%s) numeric string is too long", fn_name);
+        snprintf(*fail_msg, sizeof(*fail_msg), "(%s) numeric string is too long", fn_name);
         goto fail;
 
       default:
-        snprintf(fail_msg, sizeof(fail_msg), "(%s) unknown numeric parsing error", fn_name);
+        snprintf(*fail_msg, sizeof(*fail_msg), "(%s) unknown numeric parsing error", fn_name);
         goto fail;
     }
   }
@@ -95,44 +76,20 @@ Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
       goto success;
     }
 
-    char text[NUMBER_TEXT_CAPACITY];
-    int length;
+    if (source.type != TYPE_U32 && source.type != TYPE_I32 && source.type != TYPE_F32)
+      goto unsupported;
+    int length = format_scalar_number(*text, sizeof(*text), source);
 
-    switch (source.type) {
-      case TYPE_U32: length = snprintf(text, sizeof(text), "%" PRIu32, source.as.u32); break;
-      case TYPE_I32: length = snprintf(text, sizeof(text), "%" PRId32, source.as.i32); break;
-      case TYPE_F32:
-        length = snprintf(text, sizeof(text), "%.*g", FLT_DECIMAL_DIG, source.as.f32);
-        break;
-      default: goto unsupported;
-    }
-
-    if (length < 0 || (size_t)length >= sizeof(text)) {
-      snprintf(fail_msg, sizeof(fail_msg), "(%s) unable to format number", fn_name);
+    if (length < 0 || (size_t)length >= sizeof(*text)) {
+      snprintf(*fail_msg, sizeof(*fail_msg), "(%s) unable to format number", fn_name);
       goto fail;
     }
 
-    // +1 for the `\0` terminator
-    char *data = allocate_runtime_data(interpreter, (size_t)length + 1);
-    if (data == NULL) {
-      snprintf(
-        fail_msg,
-        sizeof(fail_msg),
-        "(%s) runtime allocation failed (OOM or allocation capacity reached)",
-        fn_name
-      );
-      goto fail;
-    }
-
-    // +1 for the `\0` terminator
-    memcpy(data, text, (size_t)length + 1);
-
-    // Converted a number to string successfully
+    // Borrow the caller’s formatting buffer; the caller owns any final copy.
     converted.as.string = (String) {
-      .data = data,
+      .data = *text,
       .length = (size_t)length,
-      .base = data,
-      .immutable_ref = false,
+      .base = *text,
       .nul_terminated = true,
     };
     goto success;
@@ -184,17 +141,16 @@ Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
     default: goto unsupported;
   }
 
+  goto success;
+
   success:
-    return_value = (Datum) {
-      .kind = SYM_VARIABLE,
-      .as.value = converted,
-    };
-    return return_value;
+    *result = converted;
+    return true;
 
   out_of_range:
     snprintf(
-      fail_msg,
-      sizeof(fail_msg),
+      *fail_msg,
+      sizeof(*fail_msg),
       "(%s) value is out of range for %s",
       fn_name,
       show_ValueType(target_type)
@@ -203,8 +159,8 @@ Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   unsupported:
     snprintf(
-      fail_msg,
-      sizeof(fail_msg),
+      *fail_msg,
+      sizeof(*fail_msg),
       "(%s) unsupported source type: %s",
       fn_name,
       show_ValueType(source.type)
@@ -212,8 +168,78 @@ Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
 
   fail:
+    return false;
+}
+
+// (type) — Explicit scalar type conversion
+Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
+  Datum return_value = { .kind = SYM_EMPTY };
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  const char fn_name[] = "type";
+  char text[NUMBER_TEXT_CAPACITY] = {'\0'};
+
+  if (!validate_argc(interpreter, fn_name, &fail_msg, 2, argc)) return return_value;
+  if (
+    args[0].kind != SYM_VARIABLE ||
+    args[0].as.value.type != TYPE_U32 ||
+    args[1].kind != SYM_VARIABLE
+  ) {
+    snprintf(
+      fail_msg, sizeof(fail_msg),
+      "(%s) expects a u32 type identifier and a scalar value",
+      fn_name
+    );
+    goto fail;
+  }
+
+  uint32_t type_id = args[0].as.value.as.u32;
+  Value source = args[1].as.value;
+  ValueType target_type;
+
+  switch (type_id) {
+    case TYPE_U32: target_type = TYPE_U32; break;
+    case TYPE_I32: target_type = TYPE_I32; break;
+    case TYPE_F32: target_type = TYPE_F32; break;
+    case TYPE_STRING: target_type = TYPE_STRING; break;
+    default:
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(%s) unknown target type identifier: %" PRIu32,
+        fn_name,
+        type_id
+      );
+      goto fail;
+  }
+
+  Value converted = {0};
+  if (!convert_scalar_value(source, target_type, &text, &converted, fn_name, &fail_msg))
+    goto fail;
+
+  if (target_type == TYPE_STRING && source.type != TYPE_STRING) {
+    size_t size = converted.as.string.length + 1u; // +1 for `\0`
+    char *data = allocate_runtime_data(interpreter, size);
+    if (data == NULL) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(%s) runtime allocation failed (OOM or allocation capacity reached)",
+        fn_name
+      );
+      goto fail;
+    }
+    memcpy(data, text, size);
+    converted.as.string.data = data;
+    converted.as.string.base = data;
+  }
+
+  wipe_memory(text, sizeof(text));
+  return (Datum) { .kind = SYM_VARIABLE, .as.value = converted };
+
+  fail:
     report_evaluation_failure(interpreter, fail_msg);
     wipe_memory(fail_msg, sizeof(fail_msg));
+    wipe_memory(text, sizeof(text));
     return return_value;
 }
 

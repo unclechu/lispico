@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "symbol-print.h"
+#include "value-conversion.h"
+
 // A hack to deal with the warnings for `static` signatures without definition.
 #ifdef PARSE_IMPLEMENTATION
 #  define PARSE_PRIVATE static
@@ -168,9 +171,308 @@ static const MacroNode* macro_literal_argument(
   return node;
 }
 
+// Literal transformations are restricted to syntax, not the runtime evaluator.
+static bool is_macro_literal_form(const char *name) {
+  return (
+    strcmp(name, "macro-stringify") == 0 ||
+    strcmp(name, "macro-show") == 0 ||
+    strcmp(name, "macro-type") == 0
+  );
+}
+
+// A borrowed syntax node or a generated literal with independently owned text.
+typedef struct {
+  MacroNode node;
+  char *owned_text;
+} MacroLiteral;
+
+static void clean_macro_literal(MacroLiteral *literal) {
+  if (literal->owned_text != NULL) {
+    wipe_memory(literal->owned_text, literal->node.text_length + 1u); // +1 for `\0`
+    free(literal->owned_text);
+  }
+  wipe_memory(literal, sizeof(*literal));
+}
+
+static bool set_macro_literal_text(
+  Parser *parser,
+  MacroLiteral *literal,
+  const char *text,
+  size_t length
+) {
+  if (length > UINT32_MAX || length == SIZE_MAX)
+    return parser_fail(parser, "Generated literal text is too long");
+  if (!copy_macro_text(parser, text, length, &literal->owned_text)) return false;
+  literal->node.text = literal->owned_text;
+  literal->node.text_length = length;
+  return true;
+}
+
+static Value macro_scalar_value(const MacroNode *node) {
+  Value value = {0};
+  switch (node->kind) {
+    case EXPR_U32:
+      value.type = TYPE_U32;
+      value.as.u32 = node->data;
+      break;
+    case EXPR_I32:
+      value.type = TYPE_I32;
+      memcpy(&value.as.i32, &node->data, sizeof(node->data));
+      break;
+    case EXPR_F32:
+      value.type = TYPE_F32;
+      memcpy(&value.as.f32, &node->data, sizeof(node->data));
+      break;
+    case EXPR_STRING:
+      value.type = TYPE_STRING;
+      value.as.string = (String) {
+        .data = node->text,
+        .base = node->text,
+        .length = node->text_length,
+        .nul_terminated = true,
+        .immutable_ref = true,
+      };
+      break;
+    default: break;
+  }
+  return value;
+}
+
+// TYPE is a syntax-level name, optionally substituted from a macro parameter.
+// Never look up a runtime symbol (including runtime type identifiers).
+static ValueType macro_target_type(const MacroNode *node, const MacroBinding *bindings) {
+  node = macro_literal_argument(node, bindings);
+  if (node == NULL || node->kind != EXPR_NAME) return TYPE_VOID;
+  if (strcmp(node->text, "u32") == 0) return TYPE_U32;
+  if (strcmp(node->text, "i32") == 0) return TYPE_I32;
+  if (strcmp(node->text, "f32") == 0) return TYPE_F32;
+  if (strcmp(node->text, "s") == 0) return TYPE_STRING;
+  return TYPE_VOID;
+}
+
+static bool resolve_macro_literal(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const char *invalid_message,
+  MacroLiteral *result
+);
+
+static bool transform_macro_literal(
+  Parser *parser,
+  const MacroNode *node,
+  const char *name,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  const MacroNode *argument = node->first_child->next;
+  bool conversion = strcmp(name, "macro-type") == 0;
+  bool show = strcmp(name, "macro-show") == 0;
+  ValueType target = TYPE_VOID;
+  if (conversion) {
+    if (argument == NULL || argument->next == NULL || argument->next->next != NULL)
+      return parser_fail(parser, "(macro-type) expects exactly two arguments");
+    target = macro_target_type(argument, bindings);
+    if (target == TYPE_VOID)
+      return parser_fail(parser, "(macro-type) expects target type u32, i32, f32 or s");
+    argument = argument->next;
+  } else if (argument == NULL || argument->next != NULL) {
+    return parser_fail(
+      parser,
+      show
+        ? "(macro-show) expects exactly one argument"
+        : "(macro-stringify) expects exactly one argument"
+    );
+  }
+
+  MacroLiteral operand = {0};
+  bool success = false;
+  char text[NUMBER_TEXT_CAPACITY] = {'\0'};
+  char message[ERR_MSG_SIZE] = {'\0'};
+
+  const char *invalid =
+    conversion
+      ? "(macro-type) expects a scalar literal"
+      : show
+        ? "(macro-show) expects a literal"
+        : "(macro-stringify) expects a literal";
+
+  // Resolving the operand introduces another level of recursive
+  // literal resolution, so increment the depth to enforce the
+  // parser’s recursion limit.
+  if (!resolve_macro_literal(parser, argument, bindings, depth + 1u, invalid, &operand))
+    goto cleanup;
+
+  result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };
+  Value value = macro_scalar_value(&operand.node);
+
+  if (conversion) {
+    if (value.type == TYPE_VOID) {
+      parser_fail(parser, invalid);
+      goto cleanup;
+    }
+    Value converted = {0};
+    if (!convert_scalar_value(value, target, &text, &converted, name, &message)) {
+      parser_fail(parser, message);
+      goto cleanup;
+    }
+    if (target == TYPE_STRING) {
+      success = set_macro_literal_text(
+        parser,
+        result,
+        converted.as.string.data,
+        converted.as.string.length
+      );
+      goto cleanup;
+    }
+    switch (target) {
+      case TYPE_U32:
+        result->node.kind = EXPR_U32;
+        result->node.data = converted.as.u32;
+        break;
+      case TYPE_I32:
+        result->node.kind = EXPR_I32;
+        memcpy(&result->node.data, &converted.as.i32, sizeof(result->node.data));
+        break;
+      case TYPE_F32:
+        result->node.kind = EXPR_F32;
+        memcpy(&result->node.data, &converted.as.f32, sizeof(result->node.data));
+        break;
+      default: goto cleanup;
+    }
+    // Explicit conversion replaces the old lexeme with canonical numeric text.
+    int length = format_scalar_number(text, sizeof(text), converted);
+    if (length < 0 || (size_t)length >= sizeof(text)) {
+      parser_fail(parser, "(macro-type) unable to format number");
+      goto cleanup;
+    }
+    success = set_macro_literal_text(parser, result, text, (size_t)length);
+    goto cleanup;
+  }
+
+  if (!show) {
+    success = set_macro_literal_text(parser, result, operand.node.text, operand.node.text_length);
+    goto cleanup;
+  }
+
+  if (value.type == TYPE_STRING) {
+    // The runtime formatter uses the exact same quoted/escaped representation.
+    char *shown = show_Value(value);
+    if (shown == NULL) {
+      parser_fail(parser, "(macro-show) unable to render string");
+      goto cleanup;
+    }
+    result->owned_text = shown;
+    result->node.text = shown;
+    result->node.text_length = strlen(shown);
+    if (result->node.text_length > UINT32_MAX) {
+      parser_fail(parser, "Generated literal text is too long");
+      goto cleanup;
+    }
+    success = true;
+    goto cleanup;
+  }
+
+  const char *kind = value.type == TYPE_VOID ? "TYPE_NAME" : show_ValueType(value.type);
+  size_t prefix = strlen(kind);
+  size_t length = operand.node.text_length;
+
+  // Ensure that neither the allocation size nor the stored string
+  // length overflows its respective integer type.
+  //
+  // The allocation size includes two parentheses and a terminating
+  // NUL byte (−3), whereas the stored string length includes only
+  // the two parentheses (−2).
+  if (length > (SIZE_MAX - prefix - 3u) || length > (UINT32_MAX - prefix - 2u)) {
+    parser_fail(parser, "Generated literal text is too long");
+    goto cleanup;
+  }
+
+  // +2 is for the opening and closing parentheses.
+  // The terminating NUL byte is not included in the string length.
+  size_t total = prefix + length + 2u;
+
+  char *shown = malloc(total + 1u); // +1 for `\0`.
+  if (shown == NULL) {
+    parser_fail(parser, "(macro-show) unable to allocate rendered literal");
+    goto cleanup;
+  }
+
+  memcpy(shown, kind, prefix);
+  shown[prefix] = '(';
+
+  // Copy the operand text after the type name and the opening parenthesis (+1).
+  // Example:
+  //            ↓ Copy starts here
+  //   TYPE_U32(1_000)
+  //   ↳prefix↲     ↑ Copy ends here
+  memcpy(shown + prefix + 1u, operand.node.text, length);
+
+  shown[total - 1u] = ')';
+  shown[total] = '\0';
+  result->owned_text = shown;
+  result->node.text = shown;
+  result->node.text_length = total;
+  success = true;
+
+  cleanup:
+    clean_macro_literal(&operand);
+    wipe_memory(text, sizeof(text));
+    wipe_memory(message, sizeof(message));
+    return success;
+}
+
+// Follow the binding’s original environment, including when its value is a
+// transformation that refers to an outer macro parameter.
+static bool resolve_macro_literal(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const char *invalid_message,
+  MacroLiteral *result
+) {
+  if (depth >= PARSER_MAX_DEPTH)
+    return parser_fail(parser, "Maximum literal transformation depth exceeded");
+  if (node == NULL) return parser_fail(parser, invalid_message);
+  if (node->kind == EXPR_NAME) {
+    const MacroBinding *binding = find_macro_binding(bindings, node->text);
+    if (binding != NULL)
+      // Resolving the operand introduces another level of recursive
+      // literal resolution, so increment the depth to enforce the
+      // parser’s recursion limit.
+      return resolve_macro_literal(
+        parser,
+        binding->value,
+        binding->value_bindings,
+        depth + 1u,
+        invalid_message,
+        result
+      );
+  }
+  if (node->kind == EXPR_LIST) {
+    const MacroNode *head = macro_literal_argument(node->first_child, bindings);
+    if (head != NULL && head->kind == EXPR_NAME && is_macro_literal_form(head->text))
+      return transform_macro_literal(parser, node, head->text, bindings, depth, result);
+    return parser_fail(parser, invalid_message);
+  }
+  if (node->kind == MACRO_NODE_SYNTAX_ERROR) return parser_fail(parser, node->text);
+  if (
+    node->kind != EXPR_NAME &&
+    node->kind != EXPR_STRING &&
+    node->kind != EXPR_U32 &&
+    node->kind != EXPR_I32 &&
+    node->kind != EXPR_F32
+  ) return parser_fail(parser, invalid_message);
+  if (node->text == NULL) return parser_fail(parser, "Missing literal spelling");
+  result->node = *node;
+  return true;
+}
+
 // `(error "Expected " value)` is a parser operation, never a runtime call.
-// Resolve only literal string syntax and forwarded macro arguments. Future
-// parse-time string transformations belong here, not in the runtime evaluator.
+// Resolve literal strings, forwarded arguments and restricted transformations.
 static bool emit_macro_error(
   Parser *parser,
   const MacroNode *arguments,
@@ -188,15 +490,26 @@ static bool emit_macro_error(
     argument != NULL;
     argument = argument->next
   ) {
-    const MacroNode *value = macro_literal_argument(argument, bindings);
-    if (value == NULL || value->kind != EXPR_STRING || value->text == NULL) {
+    MacroLiteral literal = {0};
+    const char invalid[] = "(error) arguments must be parse-time strings";
+    if (!resolve_macro_literal(parser, argument, bindings, 0, invalid, &literal)) {
+      clean_macro_literal(&literal);
       wipe_memory(message, sizeof(message));
-      return parser_fail(parser, "(error) arguments must be parse-time strings");
+      return false;
+    }
+    const MacroNode *value = &literal.node;
+    if (value->kind != EXPR_STRING) {
+      clean_macro_literal(&literal);
+      wipe_memory(message, sizeof(message));
+      return parser_fail(parser, invalid);
     }
 
     // Like runtime `fail`, diagnostics are bounded C strings. Validate all
     // fragments, even after truncation or an embedded NUL ends the message.
-    if (terminated) continue;
+    if (terminated) {
+      clean_macro_literal(&literal);
+      continue;
+    }
     const char *nul = memchr(value->text, '\0', value->text_length);
     size_t available = nul == NULL ? value->text_length : (size_t)(nul - value->text);
     size_t capacity = sizeof(message) - used - 1u; // -1 to reserve `\0`
@@ -204,7 +517,10 @@ static bool emit_macro_error(
     memcpy(message + used, value->text, length);
     used += length;
     message[used] = '\0';
-    terminated = nul != NULL || used == (sizeof(message) - 1u);
+    terminated =
+      nul != NULL ||
+      used == (sizeof(message) - 1u); // -1 to exclude `\0`
+    clean_macro_literal(&literal);
   }
 
   parser_fail(parser, message);
@@ -731,6 +1047,25 @@ static bool emit_macro_node(
       resolved_head->kind == EXPR_NAME &&
       strcmp(resolved_head->text, "error") == 0
     ) return emit_macro_error(parser, head->next, bindings);
+
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      is_macro_literal_form(resolved_head->text)
+    ) {
+      MacroLiteral literal = {0};
+      bool success = resolve_macro_literal(
+        parser,
+        node,
+        bindings,
+        0,
+        "Expected a literal",
+        &literal
+      );
+      if (success) success = emit_macro_node(parser, &literal.node, NULL, active, result);
+      clean_macro_literal(&literal);
+      return success;
+    }
 
     // Expand a nested call stored in the body, e.g. `(expand-macro "inner" x)`.
     // The string node names the macro; subsequent siblings are actual arguments.

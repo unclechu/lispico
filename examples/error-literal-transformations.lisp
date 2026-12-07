@@ -1,0 +1,1 @@
+(error "Expected " (macro-type s 100) ", got " (macro-show -1_000) " (" (macro-stringify +2_000) ")")

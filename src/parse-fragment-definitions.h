@@ -60,7 +60,7 @@ typedef struct {
 typedef struct MacroNode {
   uint32_t kind; // `ExpressionKind` or a private `MACRO_NODE_*` syntax kind.
   uint32_t data; // Numeric value or its 32-bit representation, e.g. for `42`.
-  char *text; // Owned name, decoded string literal or deferred syntax error message.
+  char *text; // Owned name, decoded string, numeric spelling or deferred syntax diagnostic.
   size_t text_length; // Text length in bytes, excluding the terminating `\0`.
   ExpressionSourceLocation location; // Original position in the template or argument source.
   struct MacroNode *first_child; // First expression inside a list, e.g. `+` in `(+ x x)`.

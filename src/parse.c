@@ -412,6 +412,7 @@ typedef enum {
   PARSE_TIME_MACRO,
   PARSE_TIME_EXPAND_MACRO,
   PARSE_TIME_ERROR,
+  PARSE_TIME_LITERAL,
 } ParseTimeForm;
 
 static ParseTimeForm detect_parse_time_form(Parser *parser) {
@@ -429,6 +430,11 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
   // -1 in conditions is for excluding `\0` coming implicitly from C string literal.
   if (length == (sizeof("error") - 1u) && memcmp(name, "error", length) == 0)
     return PARSE_TIME_ERROR;
+  if (
+    (length == (sizeof("macro-stringify") - 1u) && memcmp(name, "macro-stringify", length) == 0) ||
+    (length == (sizeof("macro-show") - 1u) && memcmp(name, "macro-show", length) == 0) ||
+    (length == (sizeof("macro-type") - 1u) && memcmp(name, "macro-type", length) == 0)
+  ) return PARSE_TIME_LITERAL;
   if (length == (sizeof("macro") - 1u) && memcmp(name, "macro", length) == 0)
     return PARSE_TIME_MACRO;
   if (length == (sizeof("expand-macro") - 1u) && memcmp(name, "expand-macro", length) == 0)
@@ -1121,8 +1127,11 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   // Ordinary expressions and includes prevent a later include-once declaration
   // in this source file.
   switch (detect_parse_time_form(parser)) {
+    case PARSE_TIME_LITERAL:
+      parser->has_source_expressions = true;
+      return parse_literal_form(parser, result);
     case PARSE_TIME_ERROR:
-      return parse_error_form(parser, result);
+      return parse_literal_form(parser, result);
     case PARSE_TIME_MACRO:
       return parse_macro_definition(parser, result);
     case PARSE_TIME_EXPAND_MACRO:
