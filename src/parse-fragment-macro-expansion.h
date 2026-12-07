@@ -168,6 +168,50 @@ static const MacroNode* macro_literal_argument(
   return node;
 }
 
+// `(error "Expected " value)` is a parser operation, never a runtime call.
+// Resolve only literal string syntax and forwarded macro arguments. Future
+// parse-time string transformations belong here, not in the runtime evaluator.
+static bool emit_macro_error(
+  Parser *parser,
+  const MacroNode *arguments,
+  const MacroBinding *bindings
+) {
+  if (arguments == NULL)
+    return parser_fail(parser, "Parse-time error");
+
+  char message[ERR_MSG_SIZE] = {'\0'};
+  size_t used = 0;
+  bool terminated = false;
+
+  for (
+    const MacroNode *argument = arguments;
+    argument != NULL;
+    argument = argument->next
+  ) {
+    const MacroNode *value = macro_literal_argument(argument, bindings);
+    if (value == NULL || value->kind != EXPR_STRING || value->text == NULL) {
+      wipe_memory(message, sizeof(message));
+      return parser_fail(parser, "(error) arguments must be parse-time strings");
+    }
+
+    // Like runtime `fail`, diagnostics are bounded C strings. Validate all
+    // fragments, even after truncation or an embedded NUL ends the message.
+    if (terminated) continue;
+    const char *nul = memchr(value->text, '\0', value->text_length);
+    size_t available = nul == NULL ? value->text_length : (size_t)(nul - value->text);
+    size_t capacity = sizeof(message) - used - 1u; // -1 to reserve `\0`
+    size_t length = available < capacity ? available : capacity;
+    memcpy(message + used, value->text, length);
+    used += length;
+    message[used] = '\0';
+    terminated = nul != NULL || used == (sizeof(message) - 1u);
+  }
+
+  parser_fail(parser, message);
+  wipe_memory(message, sizeof(message));
+  return false;
+}
+
 // Process an instruction AST such as `(instruction "custom" n)` produced by
 // `(macro "value" (args "n") (instruction "custom" n))`.
 // Expanding it with `123` records the instruction `custom` and the numeric
@@ -679,6 +723,15 @@ static bool emit_macro_node(
 
   if (node->kind == EXPR_LIST) {
     const MacroNode *head = node->first_child;
+    // A substituted function-name position can also designate `error`.
+    const MacroNode *resolved_head = macro_literal_argument(head, bindings);
+
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "error") == 0
+    ) return emit_macro_error(parser, head->next, bindings);
+
     // Expand a nested call stored in the body, e.g. `(expand-macro "inner" x)`.
     // The string node names the macro; subsequent siblings are actual arguments.
     if (

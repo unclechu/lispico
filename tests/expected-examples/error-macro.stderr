@@ -1,0 +1,6 @@
+[FAIL] Parsing failed: examples/error-macro.lisp:3:1: Unsupported: configuration
+1 | (macro "reject" (args "message")
+2 |   (error "Unsupported: " message))
+3 | (expand-macro "reject" "configuration")
+  | ↑
+Expanded from examples/error-macro.lisp:3:1

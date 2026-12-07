@@ -411,6 +411,7 @@ typedef enum {
   PARSE_TIME_WHEN_NOT_DEFINED,
   PARSE_TIME_MACRO,
   PARSE_TIME_EXPAND_MACRO,
+  PARSE_TIME_ERROR,
 } ParseTimeForm;
 
 static ParseTimeForm detect_parse_time_form(Parser *parser) {
@@ -426,6 +427,8 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
   const char *name = probe.source + start;
 
   // -1 in conditions is for excluding `\0` coming implicitly from C string literal.
+  if (length == (sizeof("error") - 1u) && memcmp(name, "error", length) == 0)
+    return PARSE_TIME_ERROR;
   if (length == (sizeof("macro") - 1u) && memcmp(name, "macro", length) == 0)
     return PARSE_TIME_MACRO;
   if (length == (sizeof("expand-macro") - 1u) && memcmp(name, "expand-macro", length) == 0)
@@ -1118,6 +1121,8 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   // Ordinary expressions and includes prevent a later include-once declaration
   // in this source file.
   switch (detect_parse_time_form(parser)) {
+    case PARSE_TIME_ERROR:
+      return parse_error_form(parser, result);
     case PARSE_TIME_MACRO:
       return parse_macro_definition(parser, result);
     case PARSE_TIME_EXPAND_MACRO:

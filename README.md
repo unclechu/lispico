@@ -3763,11 +3763,11 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 
 Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
-AST macros with optional expansion traces are implemented. The additional
-**parse-time metaprogramming forms** described below (`seq`, `macro-if`,
-`macro-stringify`, `macro-show`, `macro-type`, restricted comparisons,
-argument-type and definition predicates, and `error`) are **TODO: design
-only, not implemented yet**. Hygienic temporary names and
+AST macros with optional expansion traces and variadic parse-time `error`
+are implemented. The additional **parse-time metaprogramming forms**
+described below (`seq`, `macro-if`, `macro-stringify`, `macro-show`,
+`macro-type`, restricted comparisons, argument-type and definition predicates)
+are **TODO: design only, not implemented yet**. Hygienic temporary names and
 variadic macro parameters remain possible later extensions.
 
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
@@ -3790,7 +3790,7 @@ visibly distinct from ordinary runtime calls:
 | **TODO** `(macro-stringify ARG)`       | Turn literal syntax into a string, preserving source spelling. |
 | **TODO** `(macro-show ARG)`            | Produce a type-aware rendering of a literal.                   |
 | **TODO** `(macro-type TYPE VALUE)`     | Convert a literal at parse time using runtime `type` rules.    |
-| **TODO** `(error STRING-EXPR…)`        | Concatenate strings and stop parsing with a diagnostic.        |
+| `(error [STRING-EXPR…])`               | Concatenate strings and stop parsing with a diagnostic.        |
 
 These are **parser operations, not native functions or evaluator special
 forms**. They do not execute at runtime and cannot be invoked through
@@ -4324,19 +4324,20 @@ source/expansion maps may be optional binary sections.
 
 ### **TODO** — General parse-time metaprogramming and AST splicing (design)
 
-**Not implemented.** The following forms extend the existing one-pass macro,
-include, and compile-time definition system. They are **parser operations**,
-not runtime functions. They cannot be invoked through `(call)` and do not
-remain in the final runtime expression table. The existing `(include)`,
-`(define)`, `(when-defined)`, `(when-not-defined)`, `(macro)`, and
+**Partially implemented.** `error` supports literal strings and substituted
+string arguments; the other forms below remain planned. These forms extend
+the existing one-pass macro, include, and compile-time definition system. They
+are **parser operations**, not runtime functions. They cannot be invoked through
+`(call)` and do not remain in the final runtime expression table. The existing
+`(include)`, `(define)`, `(when-defined)`, `(when-not-defined)`, `(macro)`, and
 `(expand-macro)` remain supported with their current semantics.
 
 The planned literal operations (`macro-stringify`, `macro-show`, and
 `macro-type`) may appear **anywhere a normal expression appears**, including
 outside macros and in included files. They inspect or transform syntax while
 parsing; they never read runtime variables or invoke the runtime evaluator.
-The restricted expression evaluator used by `macro-if` and `error` recognizes
-only the explicitly supported parse-time operations documented here.
+The planned restricted expression evaluator for `macro-if` and `error` will
+recognize only the explicitly supported parse-time operations documented here.
 
 #### **TODO** — `(seq)` as a general expression-list splice
 
@@ -4640,44 +4641,72 @@ named `foo`. An expression transformed by `macro-type` is rendered using its
 lexeme is unchanged. The resulting string may be concatenated into a
 parse-time `error` or passed to an ordinary runtime string argument.
 
-#### **TODO** — `(error)` for immediate parse-time failures
+#### `(error)` for immediate parse-time failures
 
-`(error STRING-EXPR…)` takes **one or more parse-time string expressions**,
+`(error [STRING-EXPR…])` takes **zero or more parse-time string expressions**,
 concatenates their resulting string contents **without separators**, and
-stops parsing immediately when reached. An empty argument list, a non-string
-result, or an unsupported runtime expression is a parse-time failure. A
-string expression may be a literal, a macro argument substituted with a
-string literal, `(macro-stringify …)`, `(macro-show …)`, or
-`(macro-type s …)`. Runtime `(str)` and runtime `(type)` are not evaluated.
+stops parsing when reached. Currently, string literals and macro arguments
+substituted with string literals (including nested forwarding) are supported.
+With no arguments, `(error)` reports the default message `Parsing error`.
+A non-string result, an unbound name or an unsupported expression is rejected
+during parsing. Runtime `(str)` and `(type)` are never evaluated. `error` is
+not a native function and cannot be invoked through `(call)` as a parser
+operation.
 
-`error` works at top level, in includes, in macro expansions, and within
-selected `(when-defined)`, `(when-not-defined)`, or `(macro-if)` branches. An
-`error` in an unselected branch is not reached:
+```lisp
+(error "Expected " "a supported configuration" ".")
+; Parsing fails with: Expected a supported configuration.
+```
 
 ```lisp
 (when-defined "UNSUPPORTED"
   (error "This build configuration is unsupported"))
 
+(macro "reject" (args "message")
+  (error "Unsupported: " message))
+(expand-macro "reject" "configuration")
+; Parsing fails with: Unsupported: configuration
+```
+
+`error` works at top level, inside ordinary argument lists, in includes,
+and in macro expansions. Unexpanded macro bodies and unselected
+`when-defined` / `when-not-defined` branches do not trigger it. A runtime
+`if` is not a parse-time condition: an `error` in either runtime branch
+still aborts parsing, before any runtime side effects occur.
+
+Diagnostics preserve the failing source or outer macro expansion call site,
+with include and available nested expansion traces. Like runtime `fail`, the
+message is a bounded C string: the first embedded NUL terminates the visible
+message, and long messages are truncated to fit `ERR_MSG_SIZE` (including
+any location prefix in the legacy parser API). Every fragment is validated,
+even after truncation or a NUL. Empty string fragments are allowed, and
+`(error "")` reports an empty message. No runtime expressions are emitted;
+normal parser failure cleanup releases partial expressions and metadata.
+
+**TODO — parse-time string transformations and `macro-if` integration.**
+Once the remaining metaprogramming forms are implemented, `error` will also
+accept `(macro-stringify …)`, `(macro-show …)`, and `(macro-type s …)`.
+An `error` in an unselected `macro-if` branch will not be reached:
+
+```lisp
 (macro "require-u32" (args "value")
   (macro-if (arg-type-is-not value u32)
     (error "Expected u32, received " (macro-show value) ".")))
 
-; Expanding require-u32 with -1_000 fails while parsing:
+; Expanding require-u32 with -1_000 will fail while parsing:
 ; Expected u32, received TYPE_I32(-1_000).
 
 (error "Expected at least " (macro-type s 100) " elements.")
 ; Expected at least 100 elements.
 ```
 
-Failure diagnostics should preserve available source, include, and
-macro-expansion traces when source mapping is enabled. Like other parse-time
-operations, `error` never remains in successfully parsed runtime programs.
-
 #### **TODO** — Implementation and regression coverage
 
-- [ ] Recognize `seq`, `macro-if`, `macro-stringify`, `macro-show`,
-      `macro-type`, and variadic `error` as parser constructs without exposing
-      them as runtime functions.
+- [x] Implement variadic `error` with literal strings and substituted string
+      arguments, source diagnostics, and passing/failing regression coverage.
+- [ ] Recognize `seq`, `macro-if`, `macro-stringify`, `macro-show`, and
+      `macro-type` as parser constructs without exposing them as runtime
+      functions; extend `error` to accept the string-producing transformations.
 - [ ] Implement a **restricted**, lazy expression evaluator for conditions,
       including `and`/`or`, strict `==`/`!=`/`<`/`<=`/`>`/`>=`, and literal
       transformations; reject unsupported runtime functions.

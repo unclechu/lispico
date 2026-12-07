@@ -1,0 +1,3 @@
+(macro "reject" (args "message")
+  (error "Unsupported: " message))
+(expand-macro "reject" "configuration")

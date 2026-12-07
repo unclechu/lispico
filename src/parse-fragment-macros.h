@@ -324,8 +324,20 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     return false;
 }
 
+// Parse the message as raw syntax so an argument such as `(str …)` or
+// `(instruction …)` is rejected without evaluating it or applying its effects.
+static bool parse_error_form(Parser *parser, ParsedExpressions *result) {
+  Parser site = *parser;
+  MacroNode *node = NULL;
+  bool success = parse_macro_node(parser, &node);
+  if (success) success = emit_macro_node(&site, node, NULL, parser->active_macro, result);
+  free_macro_nodes(node);
+  return success;
+}
+
 // A hack to suppress warnings about unused `static`s.
 #ifndef PARSE_IMPLEMENTATION
 typeof(&parse_macro_definition) parse_macro_definition_ref = &parse_macro_definition;
 typeof(&parse_macro_expansion) parse_macro_expansion_ref = &parse_macro_expansion;
+typeof(&parse_error_form) parse_error_form_ref = &parse_error_form;
 #endif
