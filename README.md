@@ -15,6 +15,18 @@ written in C. That’s also where the name comes from: LISP-like + Pico.
 
 See [examples](examples), they are also used as regression tests.
 
+## Lispico Confetti
+
+See also: https://github.com/unclechu/lispico-confetti
+
+Lispico Confetti is an experimental alternative frontend for Lispico, using
+[Confetti](https://github.com/hgs3/confetti) for parsing. Confetti’s native
+directive and subdirective AST is translated into Lispico expressions and
+evaluated by the original interpreter and standard library.
+
+It’s the exact same Lispico engine re-used (original Lispico sources), just
+different parser with some extra translation syntactic sugar on top.
+
 ## Table of contents
 
 - [Source syntax](#source-syntax)
