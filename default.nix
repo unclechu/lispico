@@ -1,6 +1,15 @@
 { pkgs ? import <nixpkgs> {}
 , lib ? pkgs.lib
 , stdenv ? pkgs.stdenv
+, runCommand ? pkgs.runCommand
+, nix-gitignore ? pkgs.nix-gitignore
+, mkShell ? pkgs.mkShell
+
+, gcc ? pkgs.gcc
+, shellcheck ? pkgs.shellcheck
+, time ? pkgs.time
+, gawk ? pkgs.gawk
+, valgrind ? pkgs.valgrind
 
 , inNixShell ? false
 }:
@@ -8,20 +17,21 @@
 let
   projectName = "lispico";
 
-  shell = pkgs.mkShell {
+  shell = mkShell {
     pname = "${projectName}-shell";
 
-    packages = [
-      pkgs.gcc
-      pkgs.pkg-config
-      pkgs.shellcheck
+    packages =
+      [
+        gcc
+        shellcheck
 
-      # For testing scripts
-      pkgs.time # For memory footprint measurements and evaluation time
-      pkgs.gawk
-    ] ++ lib.optionals stdenv.hostPlatform.isLinux [
-      pkgs.valgrind # For Memcheck leak and invalid-access tests
-    ];
+        # For testing scripts
+        time # For memory footprint measurements and evaluation time
+        gawk
+      ]
+      # For Memcheck leak and invalid-access tests
+      ++ lib.optional stdenv.hostPlatform.isLinux valgrind
+      ;
   };
 
   lispico = stdenv.mkDerivation (lib.fix (self: {
@@ -36,7 +46,7 @@ let
       platforms = lib.platforms.unix;
     };
 
-    src = pkgs.nix-gitignore.gitignoreFilterRecursiveSource (path: type:
+    src = nix-gitignore.gitignoreFilterRecursiveSource (path: type:
       (type == "directory" && builtins.baseNameOf path == "src") ||
       (type == "regular" && (lib.hasSuffix ".c" path || lib.hasSuffix ".h" path))
     ) [] ./.;
@@ -44,11 +54,11 @@ let
     dontConfigure = true;
 
     nativeBuildInputs = [
-      pkgs.pkg-config
+      # No extra dependencies needed
     ];
 
     buildInputs = [
-      # …
+      # No extra dependencies needed
     ];
 
     buildPhase = ''
@@ -73,5 +83,6 @@ let
 in
 
 (if inNixShell then shell else {}) // {
-  inherit shell lispico;
+  inherit shell;
+  inherit lispico;
 }
