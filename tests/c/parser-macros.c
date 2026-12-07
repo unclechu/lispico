@@ -377,35 +377,35 @@ int main(void) {
     check_parse_failure_impl(
       &interpreter,
       "(error)",
-      "Parsing error",
+      "Parse-time error",
       mapped,
       true
     );
     check_parse_failure_impl(
       &interpreter,
       "(instruction \"partial\" \"metadata\") \"allocated\" (error)",
-      "Parsing error",
+      "Parse-time error",
       mapped,
       true
     );
     check_parse_failure_impl(
       &interpreter,
       "(+ 1 (error))",
-      "Parsing error",
+      "Parse-time error",
       mapped,
       true
     );
     check_parse_failure_impl(
       &interpreter,
       "(macro \"abort\" (args) (error)) (expand-macro \"abort\")",
-      "Parsing error",
+      "Parse-time error",
       mapped,
       true
     );
     check_parse_failure_impl(
       &interpreter,
       "(when-not-defined \"OFF\" (error))",
-      "Parsing error",
+      "Parse-time error",
       mapped,
       true
     );

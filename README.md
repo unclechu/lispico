@@ -4647,7 +4647,7 @@ parse-time `error` or passed to an ordinary runtime string argument.
 concatenates their resulting string contents **without separators**, and
 stops parsing when reached. Currently, string literals and macro arguments
 substituted with string literals (including nested forwarding) are supported.
-With no arguments, `(error)` reports the default message `Parsing error`.
+With no arguments, `(error)` reports the default message `Parse-time error`.
 A non-string result, an unbound name or an unsupported expression is rejected
 during parsing. Runtime `(str)` and `(type)` are never evaluated. `error` is
 not a native function and cannot be invoked through `(call)` as a parser

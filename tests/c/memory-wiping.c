@@ -446,8 +446,8 @@ int main(void) {
     { "(instruction \"partial\" \"secret\") \"allocated\" (error \"failed \" \"message\")", "failed message" },
     { "(instruction \"partial\" \"secret\") \"allocated\" "
       "(macro \"abort\" (args \"x\") (error \"failed \" x)) (expand-macro \"abort\" \"message\")", "failed message" },
-    { "(instruction \"partial\" \"secret\") \"allocated\" (error)", "Parsing error" },
-    { "(macro \"abort\" (args) (error)) (expand-macro \"abort\")", "Parsing error" },
+    { "(instruction \"partial\" \"secret\") \"allocated\" (error)", "Parse-time error" },
+    { "(macro \"abort\" (args) (error)) (expand-macro \"abort\")", "Parse-time error" },
   };
   size_t error_attempts = 0;
   for (size_t i = 0; i < sizeof(error_sources) / sizeof(error_sources[0]); ++i) {
