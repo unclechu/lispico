@@ -3789,7 +3789,7 @@ visibly distinct from ordinary runtime calls:
 | **TODO** `(macro-if COND THEN [ELSE])` | Select and expand a branch during parsing.                     |
 | `(macro-stringify ARG)`                | Turn literal syntax into a string, preserving source spelling. |
 | `(macro-show ARG)`                     | Produce a type-aware rendering of a literal.                   |
-| `(macro-type TYPE VALUE)`              | Convert a literal at parse time using runtime `type` rules.    |
+| `(macro-type TYPE VALUE)`              | Convert a scalar or generate a name.                           |
 | `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal.                      |
 | `(macro-str [STRING-EXPR…])`           | Concatenate zero or more parse-time strings.                   |
 | `(error [STRING-EXPR…])`               | Concatenate strings and stop parsing with a diagnostic.        |
@@ -4406,8 +4406,10 @@ and does not change the restricted operand grammar of `error`,
 emits its resulting literal into the runtime AST. No `descend` wrapper or
 restricted function call remains in the expression table. Numeric results
 retain their genuine type; boolean expressions produce `u32` values `0` or
-`1`. A bare name cannot be descended as a runtime symbol lookup; use
-`macro-stringify` to obtain its text instead.
+`1`. Resolved names (bound macro arguments or names produced by `macro-type`)
+become runtime name expressions. Unbound bare operands remain invalid; use
+`macro-type name "foo"` to explicitly produce a name or `macro-stringify`
+to obtain its text.
 
 ```lisp
 (descend (is-defined "DEBUG"))
@@ -4623,12 +4625,14 @@ ordering and name-versus-string comparisons. For example:
 `(macro-type TYPE VALUE)` is the **parse-time** counterpart of the existing
 runtime `(type TYPE VALUE)`. It accepts a literal (`u32`, `i32`, `f32`, or `s`)
 or a literal produced by another supported parse-time transformation, and
-performs the **same conversions, range checks, truncation, and formatting**
-as runtime `(type)`. `TYPE` must be a bare `u32`, `i32`, `f32`, or `s` name
-(possibly substituted from a macro parameter), not a runtime type identifier
-expression. Both forms share the same scalar conversion implementation.
-Unquoted names are **not** runtime symbol lookups and
-cannot be converted by `macro-type`; use `macro-stringify` for name text.
+performs the **same scalar conversions, range checks, truncation, and
+formatting** as runtime `(type)`. `TYPE` must be a bare `u32`, `i32`, `f32`,
+`s`, or `name` (possibly substituted from a macro parameter), not a runtime
+type identifier expression. Both forms share the same scalar conversion
+implementation. The `name` target is parse-time only and converts strings
+into name expressions. Unquoted names are **not** runtime symbol lookups
+and cannot be converted to scalar values; use `macro-stringify` for name
+text.
 Arbitrary runtime calls such as `(macro-type i32 (+ 1 2))` are rejected.
 `(type …)` itself remains an **ordinary runtime function** and is not
 recognized as a parse-time operation inside `macro-if` conditions.
@@ -4647,6 +4651,27 @@ files):
 ; (macro-if (== 123 (macro-type u32 123.0))
 ;   (println "Same value and type"))
 ```
+
+The `name` target produces an ordinary `EXPR_NAME` from a string, without
+looking up the symbol during parsing. For example:
+
+```lisp
+(var "smth" 42)
+(assert (== (macro-type name "smth") 42))
+(assert (== (macro-type name (macro-str "sm" "th")) 42))
+(assert (== (macro-stringify (macro-type name "smth")) "smth"))
+(assert (== ((macro-type name "+") 1 2) 3))
+```
+
+The string must be nonempty, shorter than `SYMBOL_NAME_SIZE` in bytes, and
+contain no embedded NUL. The string is a symbol key, not source to reparse;
+keys such as `"a b"` and `"123"` work if defined through string-based symbol
+operations. The ordinary runtime name resolution rules apply, including
+undefined variables and reserved names such as `empty`. Generated names
+can also be passed through macro arguments, inspected by `arg-type-is`,
+compared with other names, or emitted via `descend`. They are not a new
+runtime value type. Generating a name does not reparse it as a new
+parse-time operation.
 
 `(macro-type s 1_000_000)` produces `"1000000"`, following runtime numeric
 formatting. By contrast, `(macro-stringify 1_000_000)` produces

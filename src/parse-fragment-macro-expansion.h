@@ -243,10 +243,9 @@ static Value macro_scalar_value(const MacroNode *node) {
   return value;
 }
 
-// TYPE is a syntax-level name, optionally substituted from a macro parameter.
+// Map an already resolved type name to a runtime scalar type.
 // Never look up a runtime symbol (including runtime type identifiers).
-static ValueType macro_target_type(const MacroNode *node, const MacroBinding *bindings) {
-  node = macro_literal_argument(node, bindings);
+static ValueType macro_target_type(const MacroNode *node) {
   if (node == NULL || node->kind != EXPR_NAME) return TYPE_VOID;
   if (strcmp(node->text, "u32") == 0) return TYPE_U32;
   if (strcmp(node->text, "i32") == 0) return TYPE_I32;
@@ -287,12 +286,23 @@ static bool transform_macro_literal(
   bool conversion = strcmp(name, "macro-type") == 0;
   bool show = strcmp(name, "macro-show") == 0;
   ValueType target = TYPE_VOID;
+  bool target_name = false;
   if (conversion) {
     if (argument == NULL || argument->next == NULL || argument->next->next != NULL)
       return parser_fail(parser, "(macro-type) expects exactly two arguments");
-    target = macro_target_type(argument, bindings);
-    if (target == TYPE_VOID)
-      return parser_fail(parser, "(macro-type) expects target type u32, i32, f32 or s");
+    // `name` is an AST kind, not a runtime `ValueType`. Keep it separate
+    // from the scalar conversions shared with runtime `type`.
+    const MacroNode *type = macro_literal_argument(argument, bindings);
+    target_name = (
+      type != NULL &&
+      type->kind == EXPR_NAME &&
+      strcmp(type->text, "name") == 0
+    );
+    if (!target_name) {
+      target = macro_target_type(type);
+      if (target == TYPE_VOID)
+        return parser_fail(parser, "(macro-type) expects target type u32, i32, f32, s or name");
+    }
     argument = argument->next;
   } else if (argument == NULL || argument->next != NULL) {
     return parser_fail(
@@ -309,11 +319,13 @@ static bool transform_macro_literal(
   char message[ERR_MSG_SIZE] = {'\0'};
 
   const char *invalid =
-    conversion
-      ? "(macro-type) expects a scalar literal"
-      : show
-        ? "(macro-show) expects a literal"
-        : "(macro-stringify) expects a literal";
+    target_name
+      ? "(macro-type name) expects a string literal"
+      : conversion
+        ? "(macro-type) expects a scalar literal"
+        : show
+          ? "(macro-show) expects a literal"
+          : "(macro-stringify) expects a literal";
 
   // Resolving the operand introduces another level of recursive
   // literal resolution, so increment the depth to enforce the
@@ -322,8 +334,43 @@ static bool transform_macro_literal(
     goto cleanup;
 
   result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };
-  Value value = macro_scalar_value(&operand.node);
 
+  if (target_name) {
+    if (operand.node.kind != EXPR_STRING) {
+      parser_fail(parser, invalid);
+      goto cleanup;
+    }
+
+    // Names are stored as NUL-terminated symbol keys. Apply the same size
+    // limit as ordinary names, reserving one byte for `\0`. An embedded NUL
+    // would silently truncate the name during runtime symbol lookup.
+    // Do not lex the string as source: even a name like “123” or “a b” can
+    // identify a symbol defined through a string-based operation such as `var`.
+    if (
+      operand.node.text_length == 0 ||
+      operand.node.text_length >= SYMBOL_NAME_SIZE ||
+      memchr(operand.node.text, '\0', operand.node.text_length) != NULL
+    ) {
+      parser_fail(
+        parser,
+        "(macro-type name) expects a nonempty name within SYMBOL_NAME_SIZE without null bytes"
+      );
+      goto cleanup;
+    }
+
+    // Copy the text before cleaning the operand. The generated name is
+    // emitted as syntax, without looking up a runtime symbol during parsing.
+    result->node.kind = EXPR_NAME;
+    success = set_macro_literal_text(
+      parser,
+      result,
+      operand.node.text,
+      operand.node.text_length
+    );
+    goto cleanup;
+  }
+
+  Value value = macro_scalar_value(&operand.node);
   if (conversion) {
     if (value.type == TYPE_VOID) {
       parser_fail(parser, invalid);
@@ -801,8 +848,8 @@ static bool descend_macro_expression(
   // The descended expression is one recursive level below the wrapper.
   if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, result))
     return false;
-  if (result->node.kind == EXPR_NAME)
-    return parser_fail(parser, "(descend) cannot emit a name; use (macro-stringify)");
+  // A resolved name becomes a runtime name expression, not its current value.
+  // Unbound bare operands are still rejected by `resolve_condition_operand()`.
   result->node.location = node->location;
   return true;
 }
