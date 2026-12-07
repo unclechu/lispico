@@ -229,7 +229,8 @@ static bool parse_sequence(Parser *parser, bool in_list, ParsedExpressions *resu
 
 // Recursively parse an S-expression list `(…)`
 static bool parse_list(Parser *parser, uint32_t *index) {
-  if (parser->depth >= PARSER_MAX_DEPTH)
+  // Subtract transparent wrappers from the remaining list nesting allowance.
+  if (parser->depth >= (PARSER_MAX_DEPTH - parser->splice_depth))
     return parser_fail(parser, "Maximum nesting depth exceeded");
 
   if (!new_expression(parser, EXPR_LIST, index)) return false;
@@ -412,6 +413,7 @@ typedef enum {
   PARSE_TIME_MACRO,
   PARSE_TIME_EXPAND_MACRO,
   PARSE_TIME_ERROR,
+  PARSE_TIME_SEQ,
   PARSE_TIME_LITERAL,
 } ParseTimeForm;
 
@@ -428,6 +430,8 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
   const char *name = probe.source + start;
 
   // -1 in conditions is for excluding `\0` coming implicitly from C string literal.
+  if (length == (sizeof("seq") - 1u) && memcmp(name, "seq", length) == 0)
+    return PARSE_TIME_SEQ;
   if (length == (sizeof("error") - 1u) && memcmp(name, "error", length) == 0)
     return PARSE_TIME_ERROR;
   if (
@@ -725,11 +729,31 @@ static bool skip_excluded_condition(Parser *parser) {
   return true;
 }
 
+// Parse `(seq …)` directly into the surrounding expression list. There is
+// no need to allocate a wrapper expression or a temporary macro syntax tree.
+// Track the source nesting separately so `include-once` placement and runtime
+// scopes are unaffected, while deeply nested splices remain bounded.
+static bool parse_seq(Parser *parser, ParsedExpressions *result) {
+  if (parser->depth >= (PARSER_MAX_DEPTH - parser->splice_depth))
+    return parser_fail(parser, "Maximum nesting depth exceeded");
+
+  advance(parser); // Skip `(`.
+  if (!skip_layout(parser)) return false;
+  // The caller has already recognized the complete `seq` keyword.
+  // -1 excludes the terminating NUL byte of the C string literal.
+  for (size_t i = 0; i < (sizeof("seq") - 1u); ++i) advance(parser);
+
+  parser->splice_depth++;
+  bool success = parse_sequence(parser, true, result);
+  parser->splice_depth--;
+  return success;
+}
+
 // A selected condition contributes its body directly as siblings; no
 // expression node or implicit (do) scope is introduced. Excluded contents
 // are skipped without processing any nested parse-time operations.
 static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defined_case) {
-  if (parser->depth >= (PARSER_MAX_DEPTH - parser->conditional_depth))
+  if (parser->depth >= (PARSER_MAX_DEPTH - parser->splice_depth))
     return parser_fail(parser, "Maximum nesting depth exceeded");
 
   advance(parser); // `(`
@@ -758,9 +782,9 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
 
   // The condition itself is transparent to runtime scopes and to the
   // file-top-level include-once placement rule, but still limits nesting.
-  parser->conditional_depth++;
+  parser->splice_depth++;
   bool parsed = parse_sequence(parser, true, result);
-  parser->conditional_depth--;
+  parser->splice_depth--;
   return parsed;
 }
 
@@ -1030,7 +1054,7 @@ static bool parse_include_file(
     .macros = parser->macros,
     .active_macro = parser->active_macro,
     .definitions = parser->definitions,
-    .conditional_depth = parser->conditional_depth,
+    .splice_depth = parser->splice_depth,
     .include_once_entries = parser->include_once_entries,
     .file_base_depth = parser->depth,
     .line = 1,
@@ -1127,6 +1151,8 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   // Ordinary expressions and includes prevent a later include-once declaration
   // in this source file.
   switch (detect_parse_time_form(parser)) {
+    case PARSE_TIME_SEQ:
+      return parse_seq(parser, result);
     case PARSE_TIME_LITERAL:
       parser->has_source_expressions = true;
       return parse_literal_form(parser, result);

@@ -819,6 +819,40 @@ static bool emit_macro_node(
   ParsedExpressions *result
 );
 
+// Emit a transparent parse-time body, either from `seq` or a selected
+// compile-time condition. Each child may contribute zero or more siblings.
+// Keep the runtime-list depth unchanged so neither construct creates a scope
+// nor changes the include-once placement rule. Count the wrapper separately
+// to bound recursive expansion, including nesting with ordinary lists.
+static bool emit_macro_splice(
+  Parser *parser,
+  const MacroNode *body,
+  const MacroBinding *bindings,
+  const MacroExpansionFrame *active,
+  ParsedExpressions *result
+) {
+  if (parser->depth >= (PARSER_MAX_DEPTH - parser->splice_depth))
+    return parser_fail(parser, "Maximum nesting depth exceeded");
+
+  parser->splice_depth++;
+  bool success = true;
+  for (
+    const MacroNode *child = body;
+    child != NULL;
+    child = child->next
+  ) {
+    // Preserve the caller’s bindings and expansion trace for each child.
+    ParsedExpressions added = { .first = EXPR_NONE, .last = EXPR_NONE };
+    if (!emit_macro_node(parser, child, bindings, active, &added)) {
+      success = false;
+      break;
+    }
+    append_expressions(parser->interpreter, result, added);
+  }
+  parser->splice_depth--;
+  return success;
+}
+
 // Preserve expansion sites while unwinding parser errors. The innermost site
 // is appended first; source registry buffers remain owned by the host.
 // For a failing inner expansion called from an outer macro, append the
@@ -1039,8 +1073,17 @@ static bool emit_macro_node(
 
   if (node->kind == EXPR_LIST) {
     const MacroNode *head = node->first_child;
-    // A substituted function-name position can also designate `error`.
+    // A substituted function-name position can also designate a parser operation.
     const MacroNode *resolved_head = macro_literal_argument(head, bindings);
+
+    // A template such as `(seq x y)` emits the substituted children in order,
+    // without allocating a list node or introducing a runtime scope. The same
+    // applies when a formal function name is bound to the bare name `seq`.
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "seq") == 0
+    ) return emit_macro_splice(parser, head->next, bindings, active, result);
 
     if (
       resolved_head != NULL &&
@@ -1173,22 +1216,17 @@ static bool emit_macro_node(
       )
         return parser_fail(parser, "Compile-time condition expects a literal string flag name");
       bool wanted = strcmp(head->text, "when-defined") == 0;
-      if (flag_is_defined(parser, name->text) == wanted) {
-        const MacroNode *child = name->next;
-        while (child != NULL) {
-          ParsedExpressions added = { .first = EXPR_NONE, .last = EXPR_NONE };
-          if (!emit_macro_node(parser, child, bindings, active, &added)) return false;
-          append_expressions(parser->interpreter, result, added);
-          child = child->next;
-        }
-      }
-      return true;
+      if (flag_is_defined(parser, name->text) != wanted) return true;
+      return emit_macro_splice(parser, name->next, bindings, active, result);
     }
   }
 
   // Expanded list depth is bounded just like directly parsed source lists.
-  // Transparent macro calls and compile-time conditions add no list level.
-  if (node->kind == EXPR_LIST && parser->depth >= PARSER_MAX_DEPTH)
+  // Transparent wrappers use `splice_depth` instead of the ordinary list depth.
+  if (
+    node->kind == EXPR_LIST &&
+    parser->depth >= (PARSER_MAX_DEPTH - parser->splice_depth)
+  )
     return parser_fail(parser, "Maximum nesting depth exceeded");
 
   // Ordinary syntax becomes an interpreter expression here. Numeric data is

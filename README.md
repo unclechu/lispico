@@ -3764,9 +3764,9 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
 AST macros with optional expansion traces, variadic parse-time `error`,
-`macro-stringify`, `macro-show`, and `macro-type` are implemented. The
-additional **parse-time metaprogramming forms** described below (`seq`,
-`macro-if`, restricted comparisons, argument-type and definition predicates)
+`macro-stringify`, `macro-show`, `macro-type`, and `seq` are implemented. The
+additional **parse-time metaprogramming forms** described below (`macro-if`,
+restricted comparisons, argument-type and definition predicates)
 are **TODO: design only, not implemented yet**. Hygienic temporary names and
 variadic macro parameters remain possible later extensions.
 
@@ -3785,7 +3785,7 @@ visibly distinct from ordinary runtime calls:
 | `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.   |
 | `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                           |
 | `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.         |
-| **TODO** `(seq EXPR…)`                 | Splice zero or more sibling expressions without a scope.       |
+| `(seq EXPR…)`                          | Splice zero or more sibling expressions without a scope.       |
 | **TODO** `(macro-if COND THEN [ELSE])` | Select and expand a branch during parsing.                     |
 | `(macro-stringify ARG)`                | Turn literal syntax into a string, preserving source spelling. |
 | `(macro-show ARG)`                     | Produce a type-aware rendering of a literal.                   |
@@ -3798,7 +3798,8 @@ forms**. They do not execute at runtime and cannot be invoked through
 searching ordinary function calls for macro names. Unlike a general-purpose
 compile-time interpreter, their arguments have deliberately restricted
 semantics. The final expression table contains only the expressions that
-remain after include expansion, conditional selection, and macro expansion.
+remain after include expansion, conditional selection, macro expansion, and
+`seq` splicing.
 
 ### Generic instructions and program metadata
 
@@ -4325,11 +4326,12 @@ source/expansion maps may be optional binary sections.
 ### **TODO** — General parse-time metaprogramming and AST splicing (design)
 
 **Partially implemented.** The three literal transformations and `error`
-(including string-producing transformations) are implemented. General `seq`,
-`macro-if`, and its condition operators remain planned. These forms extend
-the existing one-pass macro, include, and compile-time definition system. They
-are **parser operations**, not runtime functions. They cannot be invoked through
-`(call)` and do not remain in the final runtime expression table. The existing
+(including string-producing transformations), as well as `seq`, are
+implemented. `macro-if` and its condition operators remain planned. These
+forms extend the existing one-pass macro, include, and compile-time definition
+system. They are **parser operations**, not runtime functions. They cannot be
+invoked through `(call)` and do not remain in the final runtime expression
+table. The existing
 `(include)`, `(define)`, `(when-defined)`, `(when-not-defined)`, `(macro)`, and
 `(expand-macro)` remain supported with their current semantics.
 
@@ -4341,7 +4343,7 @@ The restricted literal resolver used by these operations and `error` accepts
 only literal syntax and the explicitly supported transformations. The planned
 `macro-if` condition evaluator will extend this restricted grammar.
 
-#### **TODO** — `(seq)` as a general expression-list splice
+#### `(seq)` as a general expression-list splice
 
 `(seq EXPR…)` produces its zero or more contained expressions as **siblings at
 the point of expansion**. It is not a runtime special form, does not create an
@@ -4362,8 +4364,9 @@ A list of call arguments is not treated differently from a `(do)` expression
 list. The parser does **not** reject expansion merely because it changes the
 number of arguments in a surrounding call. Normal evaluation semantics and
 argument-count validation apply to the generated call. In particular,
-`(macro-if)` and `(seq)` are allowed inside nested argument lists, just like
-`(include)` and `(expand-macro)`. An empty `(seq)` contributes no expressions.
+`(seq)` is allowed inside nested argument lists, just like `(include)` and
+`(expand-macro)`. An empty `(seq)` contributes no expressions. The planned
+`(macro-if)` will follow the same rules.
 
 `(seq)` may explicitly wrap a macro body or a selected `(when-defined)` /
 `(when-not-defined)` body, although those existing constructs already splice
@@ -4381,6 +4384,20 @@ their bodies without introducing scopes:
 
 By contrast, `(do EXPR…)` emits **one ordinary runtime expression**, with its
 existing scope and control-flow semantics. There is no implicit `(do)` wrapper.
+
+Splices may be nested. Children are parsed or expanded from left to right, so
+`define`, `instruction`, `include`, and other parse-time effects take place in
+source order. Empty splices do not count as source expressions for
+`include-once`; a splice containing an ordinary expression does. Neither the
+wrapper nor its name occupies a final expression slot or text allocation.
+Transparent nesting still counts towards `PARSER_MAX_DEPTH` along with
+ordinary list nesting. A splice in an actual macro argument remains raw
+syntax until that argument is substituted; it does not change the declared
+macro’s parameter count.
+
+`seq` only splices expression lists. It is not a literal-producing function,
+and does not change the restricted operand grammar of `error`,
+`macro-stringify`, `macro-show`, or `macro-type`.
 
 #### **TODO** — `(macro-if)` and lazy parse-time conditions
 
@@ -4720,7 +4737,9 @@ normal parser failure cleanup releases partial expressions and metadata.
 - [x] Recognize `macro-stringify`, `macro-show`, and `macro-type` as parser
       constructs without exposing them as runtime functions; extend `error`
       to accept the string-producing transformations.
-- [ ] Recognize general `seq` and `macro-if` as parser constructs.
+- [x] Recognize general `seq` as a parser construct; test sibling splicing,
+      source ordering, nesting, include-once, and failure cleanup.
+- [ ] Recognize `macro-if` as a parser construct.
 - [ ] Implement a **restricted**, lazy expression evaluator for conditions,
       including `and`/`or`, strict `==`/`!=`/`<`/`<=`/`>`/`>=`, and literal
       transformations; reject unsupported runtime functions.

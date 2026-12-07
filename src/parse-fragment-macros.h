@@ -43,7 +43,8 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
   // Parse a list like `(+ x 1)`: store `+`, `x` and `1` as three sibling
   // children. Nested lists are recursively parsed as single child nodes.
   if (current_char(parser) == '(') {
-    if (parser->depth >= PARSER_MAX_DEPTH)
+    // Raw template lists also count towards the combined nesting limit.
+    if (parser->depth >= (PARSER_MAX_DEPTH - parser->splice_depth))
       return parser_fail(parser, "Maximum nesting depth exceeded");
     node->kind = EXPR_LIST;
     advance(parser);

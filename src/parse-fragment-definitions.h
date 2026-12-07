@@ -139,7 +139,7 @@ typedef struct {
   MacroContext *macros; // Shared across includes and selected conditions.
   const MacroExpansionFrame *active_macro; // Parent when parsing macro-generated includes.
   ParseTimeDefinitionContext *definitions; // Shared host and source-defined flags.
-  uint32_t conditional_depth; // Conditions do not introduce runtime scopes.
+  uint32_t splice_depth; // Nesting of transparent parse-time lists, including conditions.
   IncludeOnceEntry **include_once_entries; // Shared across the entire parse operation.
   uint32_t file_base_depth; // Depth at which this file was included.
   bool has_source_expressions; // Instructions do not count as source expressions.
