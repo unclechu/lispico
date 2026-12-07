@@ -10,4 +10,4 @@
   (println (macro-show foo)))
 (expand-macro "test" (descend (< 1 2)))
 (undefine key)
-(assert (descend (is-not-defined "some-name")))
+(assert (descend (macro-not-defined "some-name")))

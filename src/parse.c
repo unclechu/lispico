@@ -454,6 +454,14 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
       length == (sizeof("macro-type-is-not") - 1u) &&
       memcmp(name, "macro-type-is-not", length) == 0
     ) ||
+    (
+      length == (sizeof("macro-is-defined") - 1u) &&
+      memcmp(name, "macro-is-defined", length) == 0
+    ) ||
+    (
+      length == (sizeof("macro-not-defined") - 1u) &&
+      memcmp(name, "macro-not-defined", length) == 0
+    ) ||
     (length == (sizeof("descend") - 1u) && memcmp(name, "descend", length) == 0)
   ) return PARSE_TIME_LITERAL_FUNCTION;
   if (length == (sizeof("macro") - 1u) && memcmp(name, "macro", length) == 0)

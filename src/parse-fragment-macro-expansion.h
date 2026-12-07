@@ -182,6 +182,8 @@ static bool is_macro_literal_form(const char *name) {
     strcmp(name, "macro-type") == 0 ||
     strcmp(name, "macro-str") == 0 ||
     strcmp(name, "macro-get") == 0 ||
+    strcmp(name, "macro-is-defined") == 0 ||
+    strcmp(name, "macro-not-defined") == 0 ||
     strcmp(name, "macro-type-is") == 0 ||
     strcmp(name, "macro-type-is-not") == 0 ||
     strcmp(name, "descend") == 0
@@ -246,17 +248,6 @@ static Value macro_scalar_value(const MacroNode *node) {
   return value;
 }
 
-// Map an already resolved type name to a runtime scalar type.
-// Never look up a runtime symbol (including runtime type identifiers).
-static ValueType macro_target_type(const MacroNode *node) {
-  if (node == NULL || node->kind != EXPR_NAME) return TYPE_VOID;
-  if (strcmp(node->text, "u32") == 0) return TYPE_U32;
-  if (strcmp(node->text, "i32") == 0) return TYPE_I32;
-  if (strcmp(node->text, "f32") == 0) return TYPE_F32;
-  if (strcmp(node->text, "s") == 0) return TYPE_STRING;
-  return TYPE_VOID;
-}
-
 static bool resolve_macro_literal(
   Parser *parser,
   const MacroNode *node,
@@ -300,19 +291,30 @@ static bool transform_macro_literal(
   if (conversion) {
     if (argument == NULL || argument->next == NULL || argument->next->next != NULL)
       return parser_fail(parser, "(macro-type) expects exactly two arguments");
+    MacroLiteral type = {0};
+    const char *invalid_type = "(macro-type) expects target type as a supported u32 identifier";
+
+    // Resolve the target in the same environment as the value, one level
+    // below the conversion. The initial type definitions are not reserved.
+    if (!resolve_macro_literal(parser, argument, bindings, depth + 1u, invalid_type, &type)) {
+      clean_macro_literal(&type);
+      return false;
+    }
+
     // `name` is an AST kind, not a runtime `ValueType`. Keep it separate
     // from the scalar conversions shared with runtime `type`.
-    const MacroNode *type = macro_literal_argument(argument, bindings);
-    target_name = (
-      type != NULL &&
-      type->kind == EXPR_NAME &&
-      strcmp(type->text, "name") == 0
-    );
-    if (!target_name) {
-      target = macro_target_type(type);
-      if (target == TYPE_VOID)
-        return parser_fail(parser, "(macro-type) expects target type u32, i32, f32, s or name");
+    if (type.node.kind == EXPR_U32) {
+      switch (type.node.data) {
+        case TYPE_U32: target = TYPE_U32; break;
+        case TYPE_I32: target = TYPE_I32; break;
+        case TYPE_F32: target = TYPE_F32; break;
+        case TYPE_STRING: target = TYPE_STRING; break;
+        case PARSE_TIME_TYPE_NAME: target_name = true; break;
+        default: break;
+      }
     }
+    clean_macro_literal(&type);
+    if (!target_name && target == TYPE_VOID) return parser_fail(parser, invalid_type);
     argument = argument->next;
   } else if (argument == NULL || argument->next != NULL) {
     return parser_fail(
@@ -1087,6 +1089,15 @@ static bool resolve_macro_literal_impl(
           strcmp(name, "macro-type-is-not") == 0,
           result
         );
+      if (strcmp(name, "macro-is-defined") == 0 || strcmp(name, "macro-not-defined") == 0)
+        return evaluate_macro_definition_predicate(
+          parser,
+          node,
+          bindings,
+          depth,
+          strcmp(name, "macro-not-defined") == 0,
+          result
+        );
       if (is_macro_literal_form(name))
         return transform_macro_literal(parser, node, name, bindings, depth, result);
       if (strcmp(name, "and") == 0 || strcmp(name, "or") == 0)
@@ -1096,15 +1107,6 @@ static bool resolve_macro_literal_impl(
           bindings,
           depth,
           strcmp(name, "and") == 0,
-          result
-        );
-      if (strcmp(name, "is-defined") == 0 || strcmp(name, "is-not-defined") == 0)
-        return evaluate_macro_definition_predicate(
-          parser,
-          node,
-          bindings,
-          depth,
-          strcmp(name, "is-not-defined") == 0,
           result
         );
       ScalarComparison operation = macro_comparison_operation(name);

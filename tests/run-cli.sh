@@ -206,9 +206,9 @@ cat > "$TMP_DIR/typed-definitions.lisp" <<'SOURCE'
 (println (macro-show N))
 (println (macro-show FLAG))
 (define "U" 0)
-(assert (descend (is-defined "U")))
+(assert (descend (macro-is-defined "U")))
 (undefine "U")
-(assert (descend (is-not-defined "U")))
+(assert (descend (macro-not-defined "U")))
 (define "U" 42)
 (descend U)
 SOURCE
@@ -230,13 +230,25 @@ cat > "$TMP_DIR/type-definitions.lisp" <<'SOURCE'
 (define "u32" s)
 (assert (macro-type-is "text" u32))
 (undefine "u32")
-(assert (descend (is-not-defined "u32")))
+(assert (descend (macro-not-defined "u32")))
 (define "u32" 1)
 (macro-type-is 42 u32)
 SOURCE
 run_case 'CLI type definition overrides an initial type identifier' 0 \
   $'SYM_VARIABLE(TYPE_U32(1))\n' '' \
   -p -Du32=s:overridden "$TMP_DIR/type-definitions.lisp"
+
+# Initial booleans and conversion targets can be overridden independently of runtime.
+cat > "$TMP_DIR/initial-definitions.lisp" <<'SOURCE'
+(assert (== (descend true) 7))
+(assert (== true 1))
+(assert (== (descend false) 0))
+(assert (== (macro-type u32 42) "42"))
+(macro-is-defined (macro-str "tr" "ue"))
+SOURCE
+run_case 'CLI overrides initial boolean and conversion type definitions' 0 \
+  $'SYM_VARIABLE(TYPE_U32(1))\n' '' \
+  -p -Dtrue=u32:7 -Du32=u32:4 "$TMP_DIR/initial-definitions.lisp"
 
 # Symbol storage is allocated after parsing, using host-facing metadata.
 printf '(instruction "symbols-capacity" 1024) 42\n' > "$TMP_DIR/symbol-capacity.lisp"

@@ -11,6 +11,6 @@
 (var "some-name" 42)
 (assert (== (descend target) 42))
 (undefine "amount")
-(assert (descend (is-not-defined "amount")))
+(assert (descend (macro-not-defined "amount")))
 (define "amount")
 (assert (descend amount))

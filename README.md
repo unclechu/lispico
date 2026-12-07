@@ -3765,11 +3765,10 @@ Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
 AST macros with optional expansion traces, variadic parse-time `error`,
 `macro-stringify`, `macro-show`, `macro-type`, `macro-str`, `macro-get`,
-`descend`, `seq`, `macro-assert`, and the restricted expression evaluator are
-implemented.
-`macro-if` branch selection remains **TODO: design only, not implemented
-yet**. Hygienic temporary names and variadic macro parameters remain possible
-later extensions.
+`descend`, `seq`, `macro-assert`, the macro predicates, and the restricted
+expression evaluator are implemented. `macro-if` branch selection remains
+**TODO: design only, not implemented yet**. Hygienic temporary names and
+variadic macro parameters remain possible later extensions.
 
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
@@ -3777,26 +3776,26 @@ expressions** at any expression-list position without inserting an implicit
 `(do)` scope. The intended parse-time constructs are deliberately limited and
 visibly distinct from ordinary runtime calls:
 
-| Construct                              | Purpose                                                        |
-| ---                                    | ---                                                            |
-| `(include "PATH")`                     | Splice source expressions from a file.                         |
-| `(instruction "NAME" [ARG…])`          | Collect literal instructions; `include-once` is parser-owned.  |
-| `(define KEY [VALUE])`                 | Create or replace a compile-time literal.                      |
-| `(undefine KEY)`                       | Remove a source or host compile-time definition.               |
-| `(when-defined "NAME" EXPR…)`          | Include expressions only when a compile-time flag exists.      |
-| `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.   |
-| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                           |
-| `(expand-macro "NAME" EXPR…)`          | Substitute arguments and splice the expanded template.         |
-| `(seq EXPR…)`                          | Splice zero or more sibling expressions without a scope.       |
-| **TODO** `(macro-if COND THEN [ELSE])` | Select and expand a branch during parsing.                     |
-| `(macro-stringify ARG)`                | Turn literal syntax into a string, preserving source spelling. |
-| `(macro-show ARG)`                     | Produce a type-aware rendering of a literal.                   |
-| `(macro-type TYPE VALUE)`              | Convert a scalar or generate a name.                           |
-| `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal.                      |
-| `(macro-str [STRING-EXPR…])`           | Concatenate zero or more parse-time strings.                   |
-| `(macro-get KEY-EXPR)`                 | Look up a compile-time value by name or string.                |
-| `(error [STRING-EXPR…])`               | Concatenate strings and stop parsing with a diagnostic.        |
-| `(macro-assert COND [STRING-EXPR…])`   | Require a true parse-time condition.                           |
+| Structural parser directive            | Purpose                                   |
+| ---                                    | ---                                       |
+| `(include "PATH")`                     | Splice source expressions from a file.    |
+| `(instruction "NAME" [ARG…])`          | Collect literal instructions.             |
+| `(define KEY [VALUE])`                 | Create or replace a compile-time literal. |
+| `(undefine KEY)`                       | Remove a compile-time definition.         |
+| `(when-defined "NAME" EXPR…)`          | Splice a body if a definition exists.     |
+| `(when-not-defined "NAME" EXPR…)`      | Splice a body if a definition is absent.  |
+| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a syntax template.                 |
+| `(expand-macro "NAME" EXPR…)`          | Substitute and splice a template.         |
+| `(seq EXPR…)`                          | Splice expressions without a scope.       |
+| **TODO** `(macro-if COND THEN [ELSE])` | Select a branch during parsing.           |
+| `(error [STRING-EXPR…])`               | Stop parsing with a diagnostic.           |
+| `(macro-assert COND [STRING-EXPR…])`   | Require a true condition.                 |
+| `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal. |
+
+The macro functions and internal parse-time functions are listed separately
+below. Structural directives such as `include`, `instruction`, `macro`,
+`expand-macro`, and the legacy `when-defined` / `when-not-defined` retain
+their syntax-specific operands; they are not general value functions.
 
 These are **parser operations, not native functions or evaluator special
 forms**. They do not execute at runtime and cannot be invoked through
@@ -4190,11 +4189,11 @@ an ordinary expression and within restricted expressions.
 ```
 
 Syntax-inspection operations such as `macro-stringify` and
-`macro-show` still accept raw name syntax. The conversion target of
-`macro-type` and operation names remain syntax positions. Both operands of
-the type predicates are value expressions.
+`macro-show` still accept raw name syntax. All macro function operands,
+including the conversion target of `macro-type`, are value expressions.
+Operation names themselves remain syntax positions.
 
-Presence is separate from truth: `is-defined`, `is-not-defined`,
+Presence is separate from truth: `macro-is-defined`, `macro-not-defined`,
 `when-defined`, and `when-not-defined` test whether a definition exists, not
 its value. A definition containing `0` or `""` is still present. Numeric
 values may be tested for truth in restricted boolean expressions.
@@ -4552,7 +4551,7 @@ binding or a definition remain invalid; use
 to obtain its text.
 
 ```lisp
-(descend (is-defined "DEBUG"))
+(macro-is-defined "DEBUG")
 (descend (> 10 2))
 ; Produces 1 (u32).
 (descend (macro-type s (> 10 2)))
@@ -4564,12 +4563,10 @@ to obtain its text.
 Ordinary `(== …)`, `(< …)`, `(and …)`, and other comparison/boolean calls
 remain runtime operations when used directly in ordinary expressions.
 `descend` explicitly selects the restricted parse-time interpretation.
-The existing literal functions remain directly usable for compatibility;
-their operands also use the restricted evaluator. Thus
-`(macro-type s (> 10 2))` works with or without an outer `descend`.
-Definition predicates are evaluated only in this restricted context.
-`macro-type-is` and `macro-type-is-not` can also be used directly, emitting
-a `u32` literal. None of these predicates is a runtime function.
+Every value-producing macro function is directly usable; its operands
+already use the restricted evaluator. Thus `(macro-type s (> 10 2))` works
+with or without an outer `descend`. Both definition and type predicates
+emit a `u32` literal directly. None is a runtime function.
 
 `(macro-str STRING-EXPR…)` concatenates zero or more parse-time string
 expressions, like runtime `(str)` but without evaluating runtime calls.
@@ -4611,7 +4608,7 @@ produce zero, one, or multiple siblings at **any expression-list position**.
 No rule requires a selected branch to yield exactly one expression.
 
 ```lisp
-(macro-if (is-defined "DEBUG")
+(macro-if (macro-is-defined "DEBUG")
   (seq
     (include "debug.lisp")
     (println "Debug mode"))
@@ -4642,42 +4639,73 @@ further expansions. An unchosen branch has no parse-time or runtime effects;
 ordinary lexical/structural checks still apply.
 
 The implemented restricted expression language (also intended for
-`macro-if` conditions) is deliberately limited to literals and these
-**recognized parse-time operations**:
+`macro-if` conditions) distinguishes macro functions from internal
+parse-time functions.
 
-| Parse-time operation             | Meaning                                        |
-| ---                              | ---                                            |
-| `(is-defined "FLAG")`            | True when a compile-time flag is present.      |
-| `(is-not-defined "FLAG")`        | True when a compile-time flag is absent.       |
-| `(macro-type-is VALUE TYPE)`     | Test the resolved literal type.                |
-| `(macro-type-is-not VALUE TYPE)` | Logical complement of `macro-type-is`.         |
-| `(== A B)` / `(!= A B)`          | Strict literal equality/inequality.            |
-| `(< A B)` / `(<= A B)`           | Strict literal ordering.                       |
-| `(> A B)` / `(>= A B)`           | Strict literal ordering.                       |
-| `(and COND…)`                    | Lazy, left-to-right short-circuit conjunction. |
-| `(or COND…)`                     | Lazy, left-to-right short-circuit disjunction. |
-| `(macro-type TYPE VALUE)`        | Explicitly convert a literal during parsing.   |
-| `(macro-stringify ARG)`          | Convert literal syntax to a string literal.    |
-| `(macro-show ARG)`               | Convert literal syntax to a type-aware string. |
-| `(macro-str STRING-EXPR…)`       | Concatenate string expressions.                |
-| `(descend PARSE-TIME-EXPR)`      | Emit the resulting literal.                    |
-| `(macro-get KEY-EXPR)`           | Explicitly look up a name or string key.       |
+**Macro functions** evaluate their operands during parsing and emit a single
+literal when encountered in ordinary source. No explicit `descend` is
+necessary. They may also be composed inside other restricted expressions.
 
-Both operands of `(macro-type-is VALUE TYPE)` and
-`(macro-type-is-not VALUE TYPE)` are resolved during parsing. They follow
-ordinary encounter-order lookup, including definitions that shadow macro
-parameters. Both predicates also work outside macros and emit a `u32`
-boolean (`0` or `1`) directly, without `descend`.
+| Macro function                   | Meaning                               |
+| ---                              | ---                                   |
+| `(macro-get KEY)`                | Look up a name or string key.         |
+| `(macro-is-defined KEY)`         | Test whether a string key is defined. |
+| `(macro-not-defined KEY)`        | Test whether a string key is absent.  |
+| `(macro-type TYPE VALUE)`        | Convert a literal to a resolved type. |
+| `(macro-type-is VALUE TYPE)`     | Test the resolved literal type.       |
+| `(macro-type-is-not VALUE TYPE)` | Complement the type test.             |
+| `(macro-stringify ARG)`          | Convert literal syntax to a string.   |
+| `(macro-show ARG)`               | Render a literal with its type.       |
+| `(macro-str STRING-EXPR…)`       | Concatenate string expressions.       |
 
-The parser initially provides five ordinary compile-time definitions:
+`macro-assert` is a parse-time assertion rather than a value-producing
+macro function; it emits no expression on success.
 
-| Name   | `u32` value           |
-| ---    | ---:                  |
-| `u32`  | 1 (`TYPE_U32`)        |
-| `i32`  | 2 (`TYPE_I32`)        |
-| `f32`  | 3 (`TYPE_F32`)        |
-| `s`    | 4 (`TYPE_STRING`)     |
-| `name` | 100 (parse-time only) |
+**Internal parse-time functions** share their spelling with runtime
+operations. They are evaluated during parsing only inside a restricted
+expression, such as a macro function operand or `descend`.
+
+| Internal parse-time function            | Meaning                                        |
+| ---                                     | ---                                            |
+| `(== A B)` / `(!= A B)`                 | Strict literal equality/inequality.            |
+| `(< A B)` / `(<= A B)`                  | Strict literal ordering.                       |
+| `(> A B)` / `(>= A B)`                  | Strict literal ordering.                       |
+| `(and COND…)`                           | Lazy, left-to-right short-circuit conjunction. |
+| `(or COND…)`                            | Lazy, left-to-right short-circuit disjunction. |
+| **TODO** `+`, `-`, and other arithmetic | Design pending.                                |
+
+`(descend PARSE-TIME-EXPR)` explicitly emits a restricted expression’s value,
+including a definition reference. For example, `(descend (< 1 2))` emits
+`1`, whereas `(< 1 2)` alone remains a runtime call.
+
+Both definition predicates accept one dynamically resolved, nonempty string
+key without NUL bytes. They test presence in the global definition context,
+not the truth of the stored value or the presence of a macro parameter.
+Both type predicates and `macro-type` resolve their type operands normally,
+including encounter-order shadowing. All predicates produce `u32` booleans.
+
+```lisp
+(define "FLAG" false)
+(+ 2 (macro-is-defined (macro-str "FL" "AG"))) ; 3
+(macro-not-defined "FLAG") ; 0
+(define "TYPE" i32)
+(macro-type TYPE 42)
+(macro-type (macro-get "s") 42) ; "42"
+(descend true) ; 1
+(descend false) ; 0
+```
+
+The parser initially provides seven ordinary compile-time definitions:
+
+| Name    | `u32` value           |
+| ---     | ---:                  |
+| `u32`   | 1 (`TYPE_U32`)        |
+| `i32`   | 2 (`TYPE_I32`)        |
+| `f32`   | 3 (`TYPE_F32`)        |
+| `s`     | 4 (`TYPE_STRING`)     |
+| `name`  | 100 (parse-time only) |
+| `true`  | 1                     |
+| `false` | 0                     |
 
 CLI and host definitions override these initial values. Source `define`
 and `undefine` can replace or remove them; they are not reserved names.
@@ -4687,7 +4715,9 @@ is overridden. `name` describes literal name syntax, not a runtime value.
 An unresolved bare value operand is raw name syntax; an ordinary runtime
 call matches none of the five types and is never executed. There is no
 aggregate `number` type: combine the three numeric predicates with `or`.
-The conversion target of `(macro-type)` retains its existing syntax rules.
+These definitions are independent of their runtime counterparts. To inspect
+a literal name such as `true` rather than its defined value, explicitly
+construct it with `(macro-type name "true")`.
 
 ```lisp
 (define "TYPE" u32)
@@ -4714,7 +4744,8 @@ Both `(and)` and `(or)` evaluate left to right and **short-circuit**.
 As at runtime, numeric zero is false and nonzero is true; `(and)` with no
 arguments is true and `(or)` with no arguments is false. An
 invalid type predicate in the skipped operand of
-`(and (is-defined "FEATURE") …)` is not evaluated when `FEATURE` is absent.
+The remaining operands of `(and (macro-is-defined "FEATURE") …)` are
+not evaluated when `FEATURE` is absent.
 The same laziness applies to nested comparisons and transformations: only
 operands needed to determine the selected branch are evaluated.
 
@@ -4792,16 +4823,16 @@ ordering and name-versus-string comparisons. For example:
 runtime `(type TYPE VALUE)`. It accepts a literal (`u32`, `i32`, `f32`, or `s`)
 or a literal produced by another supported parse-time transformation, and
 performs the **same scalar conversions, range checks, truncation, and
-formatting** as runtime `(type)`. `TYPE` must be a bare `u32`, `i32`, `f32`,
-`s`, or `name` (possibly substituted from a macro parameter), not a runtime
-type identifier expression. Both forms share the same scalar conversion
-implementation. The `name` target is parse-time only and converts strings
-into name expressions. Unquoted names are **not** runtime symbol lookups
-and cannot be converted to scalar values; use `macro-stringify` for name
-text.
-Arbitrary runtime calls such as `(macro-type i32 (+ 1 2))` are rejected.
-`(type …)` itself remains an **ordinary runtime function** and is not
-recognized as a parse-time operation inside `macro-if` conditions.
+formatting** as runtime `(type)`. `TYPE` is a restricted expression that must
+resolve to a `u32` holding a supported type number. The initial type
+definitions, macro parameters, and computed type identifiers all work. Both
+forms share the same scalar conversion implementation. The `name` target is
+parse-time only and converts strings into name expressions. Unquoted names are
+**not** runtime symbol lookups and cannot be converted to scalar values; use
+`macro-stringify` for name text. Arbitrary runtime calls such as
+`(macro-type i32 (+ 1 2))` are rejected. `(type …)` itself remains an
+**ordinary runtime function** and is not recognized as a parse-time operation
+inside `macro-if` conditions.
 
 `macro-type` is recognized **anywhere in source**, not only in macros or
 conditions, and is processed during parsing (including inside included
@@ -5029,13 +5060,15 @@ An ordinary runtime `if` does not suppress a parse-time assertion.
       source ordering, nesting, include-once, and failure cleanup.
 - [ ] Recognize `macro-if` as a parser construct.
 - [x] Implement a **restricted**, lazy expression evaluator, including
-      `and`/`or`, strict `==`/`!=`/`<`/`<=`/`>`/`>=`, definition and argument
+      `and`/`or`, strict `==`/`!=`/`<`/`<=`/`>`/`>=`, definition and literal
       type predicates, and literal transformations.
 - [x] Implement `descend` and `macro-str`; verify genuine literal AST output,
       composition, strict string arguments, and allocation cleanup.
 - [x] Support computed definition keys, ordered parameter shadowing, and
       explicit name or string indirection with `macro-get`.
 - [x] Implement `macro-assert` for parse-time assertions.
+- [x] Resolve all macro function operands dynamically, emit definition
+      predicates directly, and provide overridable initial booleans.
 - [ ] Design and implement `macro-defer` for cleanup after macro expansion.
 - [ ] Add `macro-env-var-has` and `macro-env-var-read` for parse-time access
       to environment variables (including an optional default for reads).

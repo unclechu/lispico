@@ -33,19 +33,21 @@ static const ParseTimeValue default_parse_time_value = {
 // They have generation zero, like host entries, but explicit host entries
 // win when both supply the same name. Immutable storage avoids modifying or
 // allocating a caller’s definition list.
-static const ParseTimeValue* find_initial_type_definition(const char *name) {
+static const ParseTimeValue* find_builtin_parse_time_definition(const char *name) {
   static const struct {
     const char *name;
     ParseTimeValue value;
-  } types[] = {
+  } definitions[] = {
     { .name = "u32", .value = { .kind = EXPR_U32, .data = TYPE_U32 } },
     { .name = "i32", .value = { .kind = EXPR_U32, .data = TYPE_I32 } },
     { .name = "f32", .value = { .kind = EXPR_U32, .data = TYPE_F32 } },
     { .name = "s", .value = { .kind = EXPR_U32, .data = TYPE_STRING } },
     { .name = "name", .value = { .kind = EXPR_U32, .data = PARSE_TIME_TYPE_NAME } },
+    { .name = "true", .value = { .kind = EXPR_U32, .data = 1u } },
+    { .name = "false", .value = { .kind = EXPR_U32, .data = 0u } },
   };
-  for (size_t i = 0; i < (sizeof(types) / sizeof(types[0])); i++) {
-    if (strcmp(types[i].name, name) == 0) return &types[i].value;
+  for (size_t i = 0; i < (sizeof(definitions) / sizeof(definitions[0])); i++) {
+    if (strcmp(definitions[i].name, name) == 0) return &definitions[i].value;
   }
   return NULL;
 }
@@ -55,7 +57,7 @@ static const ParseTimeValue* find_initial_definition(
   const char *name
 ) {
   // Like repeated `-D` options, later host entries override earlier ones.
-  const ParseTimeValue *value = find_initial_type_definition(name);
+  const ParseTimeValue *value = find_builtin_parse_time_definition(name);
   for (
     const ParseTimeDefinition *definition = context->host;
     definition != NULL;
