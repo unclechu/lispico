@@ -15,6 +15,56 @@ static int compare_strings(String a, String b) {
   return 0;
 }
 
+// Keep each comparison in the operands’ native type. In particular, do not
+// reduce floating-point comparisons to a three-way ordering: unordered values
+// must retain the semantics of C’s individual comparison operators.
+#define COMPARE_SCALAR_VALUES(a, b) \
+  switch (operation) { \
+    case SCALAR_COMPARISON_EQUAL: \
+      *truth = (a) == (b); \
+      return true; \
+    case SCALAR_COMPARISON_NOT_EQUAL: \
+      *truth = (a) != (b); \
+      return true; \
+    case SCALAR_COMPARISON_LESS: \
+      *truth = (a) < (b); \
+      return true; \
+    case SCALAR_COMPARISON_LESS_EQUAL: \
+      *truth = (a) <= (b); \
+      return true; \
+    case SCALAR_COMPARISON_GREATER: \
+      *truth = (a) > (b); \
+      return true; \
+    case SCALAR_COMPARISON_GREATER_EQUAL: \
+      *truth = (a) >= (b); \
+      return true; \
+    default: \
+      return false; \
+  }
+
+bool compare_scalar_values(Value a, Value b, ScalarComparison operation, bool *truth) {
+  if (a.type != b.type) return false;
+
+  switch (a.type) {
+    case TYPE_U32:
+      COMPARE_SCALAR_VALUES(a.as.u32, b.as.u32);
+    case TYPE_I32:
+      COMPARE_SCALAR_VALUES(a.as.i32, b.as.i32);
+    case TYPE_F32:
+      COMPARE_SCALAR_VALUES(a.as.f32, b.as.f32);
+    case TYPE_STRING: {
+      // Compare the common byte prefix first, then the lengths. Embedded NUL
+      // bytes are meaningful; the string is not a NUL-terminated C string.
+      int comparison = compare_strings(a.as.string, b.as.string);
+      COMPARE_SCALAR_VALUES(comparison, 0);
+    }
+    default:
+      return false;
+  }
+}
+
+#undef COMPARE_SCALAR_VALUES
+
 static bool arrays_equal(Array a, Array b) {
   if (a.length != b.length) return false;
 
@@ -40,7 +90,7 @@ static bool arrays_equal(Array a, Array b) {
   return true;
 }
 
-#define ADD_COMPARISON_FN(name, expr_name, op, compare_arrays) \
+#define ADD_COMPARISON_FN(name, expr_name, op, operation, compare_arrays) \
 Datum name(Interpreter *interpreter, const Datum *args, size_t argc) { \
   Datum return_value = { .kind = SYM_EMPTY }; \
   char fail_msg[ERR_MSG_SIZE] = {'\0'}; \
@@ -80,33 +130,10 @@ Datum name(Interpreter *interpreter, const Datum *args, size_t argc) { \
   } \
   if (!validate_two_same_type_variables_inputs(interpreter, fn_name, &fail_msg, args, argc)) \
     return return_value; \
-  uint32_t comparison_result; \
-  switch (args[0].as.value.type) { \
-    case TYPE_U32: { \
-      uint32_t a = args[0].as.value.as.u32, b = args[1].as.value.as.u32; \
-      comparison_result = a op b; \
-      break; \
-    } \
-    case TYPE_I32: { \
-      int32_t a = args[0].as.value.as.i32, b = args[1].as.value.as.i32; \
-      comparison_result = a op b; \
-      break; \
-    } \
-    case TYPE_F32: { \
-      float a = args[0].as.value.as.f32, b = args[1].as.value.as.f32; \
-      comparison_result = a op b; \
-      break; \
-    } \
-    case TYPE_STRING: { \
-      String a = args[0].as.value.as.string; \
-      String b = args[1].as.value.as.string; \
-      int comparison = compare_strings(a, b); \
-      comparison_result = comparison op 0; \
-      break; \
-    } \
-    default: \
-      report_unexpected_value_type(interpreter, fn_name, &fail_msg, args[0].as.value.type); \
-      return return_value; \
+  bool comparison_result; \
+  if (!compare_scalar_values(args[0].as.value, args[1].as.value, operation, &comparison_result)) { \
+    report_unexpected_value_type(interpreter, fn_name, &fail_msg, args[0].as.value.type); \
+    return return_value; \
   } \
   return_value.kind = SYM_VARIABLE; \
   return_value.as.value.type = TYPE_U32; \
@@ -114,9 +141,9 @@ Datum name(Interpreter *interpreter, const Datum *args, size_t argc) { \
   return return_value; \
 }
 
-ADD_COMPARISON_FN(std_less, "<", <, false)
-ADD_COMPARISON_FN(std_less_equal, "<=", <=, false)
-ADD_COMPARISON_FN(std_greater, ">", >, false)
-ADD_COMPARISON_FN(std_greater_equal, ">=", >=, false)
-ADD_COMPARISON_FN(std_equal, "==", ==, true)
-ADD_COMPARISON_FN(std_not_equal, "!=", !=, true)
+ADD_COMPARISON_FN(std_less, "<", <, SCALAR_COMPARISON_LESS, false)
+ADD_COMPARISON_FN(std_less_equal, "<=", <=, SCALAR_COMPARISON_LESS_EQUAL, false)
+ADD_COMPARISON_FN(std_greater, ">", >, SCALAR_COMPARISON_GREATER, false)
+ADD_COMPARISON_FN(std_greater_equal, ">=", >=, SCALAR_COMPARISON_GREATER_EQUAL, false)
+ADD_COMPARISON_FN(std_equal, "==", ==, SCALAR_COMPARISON_EQUAL, true)
+ADD_COMPARISON_FN(std_not_equal, "!=", !=, SCALAR_COMPARISON_NOT_EQUAL, true)

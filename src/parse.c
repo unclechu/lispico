@@ -414,7 +414,7 @@ typedef enum {
   PARSE_TIME_EXPAND_MACRO,
   PARSE_TIME_ERROR,
   PARSE_TIME_SEQ,
-  PARSE_TIME_LITERAL,
+  PARSE_TIME_LITERAL_FUNCTION,
 } ParseTimeForm;
 
 static ParseTimeForm detect_parse_time_form(Parser *parser) {
@@ -437,8 +437,10 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
   if (
     (length == (sizeof("macro-stringify") - 1u) && memcmp(name, "macro-stringify", length) == 0) ||
     (length == (sizeof("macro-show") - 1u) && memcmp(name, "macro-show", length) == 0) ||
-    (length == (sizeof("macro-type") - 1u) && memcmp(name, "macro-type", length) == 0)
-  ) return PARSE_TIME_LITERAL;
+    (length == (sizeof("macro-type") - 1u) && memcmp(name, "macro-type", length) == 0) ||
+    (length == (sizeof("macro-str") - 1u) && memcmp(name, "macro-str", length) == 0) ||
+    (length == (sizeof("descend") - 1u) && memcmp(name, "descend", length) == 0)
+  ) return PARSE_TIME_LITERAL_FUNCTION;
   if (length == (sizeof("macro") - 1u) && memcmp(name, "macro", length) == 0)
     return PARSE_TIME_MACRO;
   if (length == (sizeof("expand-macro") - 1u) && memcmp(name, "expand-macro", length) == 0)
@@ -1153,7 +1155,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   switch (detect_parse_time_form(parser)) {
     case PARSE_TIME_SEQ:
       return parse_seq(parser, result);
-    case PARSE_TIME_LITERAL:
+    case PARSE_TIME_LITERAL_FUNCTION:
       parser->has_source_expressions = true;
       return parse_literal_form(parser, result);
     case PARSE_TIME_ERROR:

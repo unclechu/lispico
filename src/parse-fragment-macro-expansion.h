@@ -14,6 +14,7 @@
 
 #include "symbol-print.h"
 #include "value-conversion.h"
+#include "stdlib-comparisons.h"
 
 // A hack to deal with the warnings for `static` signatures without definition.
 #ifdef PARSE_IMPLEMENTATION
@@ -171,12 +172,16 @@ static const MacroNode* macro_literal_argument(
   return node;
 }
 
-// Literal transformations are restricted to syntax, not the runtime evaluator.
+// These literal-producing forms are recognized in ordinary expression lists.
+// Comparisons and boolean operators are restricted only within their operands,
+// not when encountered as ordinary runtime calls.
 static bool is_macro_literal_form(const char *name) {
   return (
     strcmp(name, "macro-stringify") == 0 ||
     strcmp(name, "macro-show") == 0 ||
-    strcmp(name, "macro-type") == 0
+    strcmp(name, "macro-type") == 0 ||
+    strcmp(name, "macro-str") == 0 ||
+    strcmp(name, "descend") == 0
   );
 }
 
@@ -256,6 +261,17 @@ static bool resolve_macro_literal(
   const MacroBinding *bindings,
   uint32_t depth,
   const char *invalid_message,
+  MacroLiteral *result
+);
+
+// Classification mode permits raw ordinary calls only for argument-type tests.
+static bool resolve_macro_literal_impl(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const char *invalid_message,
+  bool classify_syntax,
   MacroLiteral *result
 );
 
@@ -424,16 +440,385 @@ static bool transform_macro_literal(
     return success;
 }
 
+// Boolean results are ordinary u32 literals. Their canonical spelling also
+// allows another parse-time function to stringify or convert the result.
+// The two spellings are static strings, so the result does not own them.
+static void set_macro_boolean(
+  MacroLiteral *result,
+  const MacroNode *source,
+  bool truth
+) {
+  result->node = (MacroNode) {
+    .kind = EXPR_U32,
+    .data = truth ? 1u : 0u,
+    .text = truth ? "1" : "0",
+    .text_length = 1,
+    .location = source->location,
+  };
+}
+
+// A bare name in a condition must be a parameter reference. Once resolved,
+// the supplied syntax may itself be a name (e.g. comparing `foo` with `foo`).
+static bool resolve_condition_operand(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  if (
+    node != NULL &&
+    node->kind == EXPR_NAME &&
+    find_macro_binding(bindings, node->text) == NULL
+  ) return parser_fail(parser, "Unbound macro parameter in parse-time expression");
+
+  return resolve_macro_literal(
+    parser,
+    node,
+    bindings,
+    depth,
+    "Unsupported parse-time expression",
+    result
+  );
+}
+
+// Each reached operand is resolved once. The empty forms use the same
+// identities as the runtime forms: `(and)` is true and `(or)` is false.
+static bool evaluate_macro_boolean_chain(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  bool conjunction,
+  MacroLiteral *result
+) {
+  bool truth = conjunction;
+  for (
+    const MacroNode *argument = node->first_child->next;
+    argument != NULL;
+    argument = argument->next
+  ) {
+    MacroLiteral operand = {0};
+    // Enter the operand’s restricted expression, counting the recursive step.
+    bool success = resolve_condition_operand(parser, argument, bindings, depth + 1u, &operand);
+    if (!success) {
+      clean_macro_literal(&operand);
+      return false;
+    }
+
+    Value value = macro_scalar_value(&operand.node);
+    switch (value.type) {
+      case TYPE_U32:
+        truth = value.as.u32 != 0;
+        break;
+      case TYPE_I32:
+        truth = value.as.i32 != 0;
+        break;
+      case TYPE_F32:
+        truth = value.as.f32 != 0.0f;
+        break;
+      default:
+        clean_macro_literal(&operand);
+        return parser_fail(parser, "Parse-time condition must be a numeric value");
+    }
+    clean_macro_literal(&operand);
+
+    // Do not resolve, validate semantically, or execute any later operand.
+    if (conjunction ? !truth : truth) break;
+  }
+  set_macro_boolean(result, node, truth);
+  return true;
+}
+
+// Only these six normalized list heads designate strict comparisons.
+static ScalarComparison macro_comparison_operation(const char *name) {
+  if (strcmp(name, "==") == 0) return SCALAR_COMPARISON_EQUAL;
+  if (strcmp(name, "!=") == 0) return SCALAR_COMPARISON_NOT_EQUAL;
+  if (strcmp(name, "<") == 0) return SCALAR_COMPARISON_LESS;
+  if (strcmp(name, "<=") == 0) return SCALAR_COMPARISON_LESS_EQUAL;
+  if (strcmp(name, ">") == 0) return SCALAR_COMPARISON_GREATER;
+  if (strcmp(name, ">=") == 0) return SCALAR_COMPARISON_GREATER_EQUAL;
+  return SCALAR_COMPARISON_NONE;
+}
+
+static bool evaluate_macro_comparison(
+  Parser *parser,
+  const MacroNode *node,
+  ScalarComparison operation,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  const MacroNode *left = node->first_child->next;
+  if (left == NULL || left->next == NULL || left->next->next != NULL)
+    return parser_fail(parser, "Parse-time comparison expects exactly two arguments");
+
+  MacroLiteral a = {0};
+  MacroLiteral b = {0};
+  bool success = false;
+  bool truth = false;
+
+  // Each operand is one level deeper in the restricted expression tree.
+  if (!resolve_condition_operand(parser, left, bindings, depth + 1u, &a)) goto cleanup;
+  if (!resolve_condition_operand(parser, left->next, bindings, depth + 1u, &b)) goto cleanup;
+
+  if (a.node.kind != b.node.kind) {
+    parser_fail(parser, "Parse-time comparison requires operands of the same type");
+    goto cleanup;
+  }
+
+  if (a.node.kind == EXPR_NAME) {
+    // Names are syntax, not runtime symbols. Only exact equality is defined.
+    if (operation != SCALAR_COMPARISON_EQUAL && operation != SCALAR_COMPARISON_NOT_EQUAL) {
+      parser_fail(parser, "Cannot order names; use (macro-stringify) to compare their text");
+      goto cleanup;
+    }
+    bool equal = strcmp(a.node.text, b.node.text) == 0;
+    truth = operation == SCALAR_COMPARISON_EQUAL ? equal : !equal;
+  } else {
+    Value av = macro_scalar_value(&a.node);
+    Value bv = macro_scalar_value(&b.node);
+    // The runtime and parser share the same strict scalar comparison logic,
+    // including byte-aware string ordering and direct numeric operators.
+    if (!compare_scalar_values(av, bv, operation, &truth)) {
+      parser_fail(parser, "Unsupported parse-time comparison operand");
+      goto cleanup;
+    }
+  }
+  set_macro_boolean(result, node, truth);
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&a);
+    clean_macro_literal(&b);
+    return success;
+}
+
+static bool evaluate_macro_definition_predicate(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  bool negate,
+  MacroLiteral *result
+) {
+  const MacroNode *argument = node->first_child->next;
+  if (argument == NULL || argument->next != NULL)
+    return parser_fail(parser, "Definition predicate expects exactly one string argument");
+
+  MacroLiteral flag = {0};
+  bool success = false;
+  // Resolve the flag expression one recursive level below the predicate.
+  if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &flag)) goto cleanup;
+  if (
+    flag.node.kind != EXPR_STRING ||
+    flag.node.text_length == 0 ||
+    memchr(flag.node.text, '\0', flag.node.text_length) != NULL
+  ) {
+    parser_fail(parser, "Compile-time flag name must be a nonempty string without NUL bytes");
+    goto cleanup;
+  }
+
+  bool present = flag_is_defined(parser, flag.node.text);
+  set_macro_boolean(result, node, negate ? !present : present);
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&flag);
+    return success;
+}
+
+// Type predicates inspect the syntax supplied to a formal parameter. An
+// ordinary call is not a literal of any supported kind; never evaluate it.
+// Recognized parse-time operations, however, yield their transformed kind.
+static bool evaluate_macro_argument_predicate(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  bool negate,
+  MacroLiteral *result
+) {
+  const MacroNode *parameter = node->first_child->next;
+  if (parameter == NULL || parameter->next == NULL || parameter->next->next != NULL)
+    return parser_fail(parser, "Argument-type predicate expects exactly two arguments");
+
+  const MacroBinding *binding =
+    parameter->kind == EXPR_NAME
+      ? find_macro_binding(bindings, parameter->text)
+      : NULL;
+  if (binding == NULL)
+    return parser_fail(parser, "Argument-type predicate requires a bound macro parameter");
+
+  const MacroNode *type = macro_literal_argument(parameter->next, bindings);
+  if (type == NULL || type->kind != EXPR_NAME)
+    return parser_fail(parser, "Argument-type predicate expects a type name");
+
+  bool number = strcmp(type->text, "number") == 0;
+  uint32_t kind = EXPR_NONE;
+  if (strcmp(type->text, "name") == 0) kind = EXPR_NAME;
+  else if (strcmp(type->text, "s") == 0) kind = EXPR_STRING;
+  else if (strcmp(type->text, "u32") == 0) kind = EXPR_U32;
+  else if (strcmp(type->text, "i32") == 0) kind = EXPR_I32;
+  else if (strcmp(type->text, "f32") == 0) kind = EXPR_F32;
+  else if (!number) return parser_fail(parser, "Unknown argument-type predicate type name");
+
+  MacroLiteral operand = {0};
+  // Follow the actual argument in its caller’s binding environment. Count
+  // this recursive step and permit ordinary list syntax for classification.
+  bool success = resolve_macro_literal_impl(
+    parser,
+    binding->value,
+    binding->value_bindings,
+    depth + 1u,
+    "Unsupported macro argument syntax",
+    true,
+    &operand
+  );
+  if (success) {
+    uint32_t actual = operand.node.kind;
+    bool matches =
+      number
+        ? (actual == EXPR_U32 || actual == EXPR_I32 || actual == EXPR_F32)
+        : actual == kind;
+    set_macro_boolean(result, node, negate ? !matches : matches);
+  }
+  clean_macro_literal(&operand);
+  return success;
+}
+
+// Store resolved fragments until the exact output length is known. Resolving
+// each fragment once avoids repeating transformations or quadratic copying.
+typedef struct MacroStringFragment {
+  MacroLiteral literal;
+  struct MacroStringFragment *next;
+} MacroStringFragment;
+
+static bool concatenate_macro_strings(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  MacroStringFragment *first = NULL;
+  MacroStringFragment **tail = &first;
+  size_t total = 0;
+  bool success = false;
+
+  for (
+    const MacroNode *argument = node->first_child->next;
+    argument != NULL;
+    argument = argument->next
+  ) {
+    MacroStringFragment *fragment = malloc(sizeof(*fragment));
+    if (fragment == NULL) {
+      parser_fail(parser, "(macro-str) unable to allocate string fragment");
+      goto cleanup;
+    }
+    *fragment = (MacroStringFragment) {0};
+    *tail = fragment;
+    tail = &fragment->next;
+
+    // A fragment is one recursive expression below the concatenation.
+    if (!resolve_macro_literal(
+      parser,
+      argument,
+      bindings,
+      depth + 1u,
+      "(macro-str) all arguments must be parse-time strings",
+      &fragment->literal
+    )) goto cleanup;
+    if (fragment->literal.node.kind != EXPR_STRING) {
+      parser_fail(parser, "(macro-str) all arguments must be parse-time strings");
+      goto cleanup;
+    }
+
+    size_t length = fragment->literal.node.text_length;
+    // Reserve one byte for the terminating NUL, which is not part of the
+    // stored string length. The final AST also requires a uint32_t length.
+    if (length > (SIZE_MAX - total - 1u) || length > (UINT32_MAX - total)) {
+      parser_fail(parser, "(macro-str) resulting string is too long");
+      goto cleanup;
+    }
+    total += length;
+  }
+
+  char *text = malloc(total + 1u); // +1 for `\0`.
+  if (text == NULL) {
+    parser_fail(parser, "(macro-str) unable to allocate resulting string");
+    goto cleanup;
+  }
+  size_t offset = 0;
+  for (
+    const MacroStringFragment *fragment = first;
+    fragment != NULL;
+    fragment = fragment->next
+  ) {
+    size_t length = fragment->literal.node.text_length;
+    memcpy(text + offset, fragment->literal.node.text, length);
+    offset += length;
+  }
+  text[total] = '\0';
+  result->node = (MacroNode) {
+    .kind = EXPR_STRING,
+    .text = text,
+    .text_length = total,
+    .location = node->location,
+  };
+  result->owned_text = text;
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    // Fragments may borrow source syntax or own transformation results.
+    // The literal cleanup handles both, and every fragment is then wiped.
+    while (first != NULL) {
+      MacroStringFragment *next = first->next;
+      clean_macro_literal(&first->literal);
+      wipe_memory(first, sizeof(*first));
+      free(first);
+      first = next;
+    }
+    return success;
+}
+
+// Explicitly lower a restricted expression to a runtime literal. In particular,
+// a supplied name must not turn into a runtime variable lookup by accident.
+static bool descend_macro_expression(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  const MacroNode *argument = node->first_child->next;
+  if (argument == NULL || argument->next != NULL)
+    return parser_fail(parser, "(descend) expects exactly one parse-time expression");
+
+  // The descended expression is one recursive level below the wrapper.
+  if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, result))
+    return false;
+  if (result->node.kind == EXPR_NAME)
+    return parser_fail(parser, "(descend) cannot emit a name; use (macro-stringify)");
+  result->node.location = node->location;
+  return true;
+}
+
 // Follow the binding’s original environment, including when its value is a
 // transformation that refers to an outer macro parameter.
-static bool resolve_macro_literal(
+static bool resolve_macro_literal_impl(
   Parser *parser,
   const MacroNode *node,
   const MacroBinding *bindings,
   uint32_t depth,
   const char *invalid_message,
+  bool classify_syntax,
   MacroLiteral *result
 ) {
+  // Bound recursive descent through both expression operands and bindings.
   if (depth >= PARSER_MAX_DEPTH)
     return parser_fail(parser, "Maximum literal transformation depth exceeded");
   if (node == NULL) return parser_fail(parser, invalid_message);
@@ -443,19 +828,63 @@ static bool resolve_macro_literal(
       // Resolving the operand introduces another level of recursive
       // literal resolution, so increment the depth to enforce the
       // parser’s recursion limit.
-      return resolve_macro_literal(
+      return resolve_macro_literal_impl(
         parser,
         binding->value,
         binding->value_bindings,
         depth + 1u,
         invalid_message,
+        classify_syntax,
         result
       );
   }
   if (node->kind == EXPR_LIST) {
     const MacroNode *head = macro_literal_argument(node->first_child, bindings);
-    if (head != NULL && head->kind == EXPR_NAME && is_macro_literal_form(head->text))
-      return transform_macro_literal(parser, node, head->text, bindings, depth, result);
+    if (head != NULL && head->kind == EXPR_NAME) {
+      const char *name = head->text;
+      if (strcmp(name, "descend") == 0)
+        return descend_macro_expression(parser, node, bindings, depth, result);
+      if (strcmp(name, "macro-str") == 0)
+        return concatenate_macro_strings(parser, node, bindings, depth, result);
+      if (is_macro_literal_form(name))
+        return transform_macro_literal(parser, node, name, bindings, depth, result);
+      if (strcmp(name, "and") == 0 || strcmp(name, "or") == 0)
+        return evaluate_macro_boolean_chain(
+          parser,
+          node,
+          bindings,
+          depth,
+          strcmp(name, "and") == 0,
+          result
+        );
+      if (strcmp(name, "is-defined") == 0 || strcmp(name, "is-not-defined") == 0)
+        return evaluate_macro_definition_predicate(
+          parser,
+          node,
+          bindings,
+          depth,
+          strcmp(name, "is-not-defined") == 0,
+          result
+        );
+      if (strcmp(name, "arg-type-is") == 0 || strcmp(name, "arg-type-is-not") == 0)
+        return evaluate_macro_argument_predicate(
+          parser,
+          node,
+          bindings,
+          depth,
+          strcmp(name, "arg-type-is-not") == 0,
+          result
+        );
+      ScalarComparison operation = macro_comparison_operation(name);
+      if (operation != SCALAR_COMPARISON_NONE)
+        return evaluate_macro_comparison(parser, node, operation, bindings, depth, result);
+    }
+    if (classify_syntax) {
+      // An ordinary call has no supported literal kind, even if its runtime
+      // result would be numeric or a string. Preserve its raw syntax.
+      result->node = *node;
+      return true;
+    }
     return parser_fail(parser, invalid_message);
   }
   if (node->kind == MACRO_NODE_SYNTAX_ERROR) return parser_fail(parser, node->text);
@@ -471,8 +900,28 @@ static bool resolve_macro_literal(
   return true;
 }
 
+// Ordinary restricted evaluation never accepts a runtime call as a literal.
+static bool resolve_macro_literal(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const char *invalid_message,
+  MacroLiteral *result
+) {
+  return resolve_macro_literal_impl(
+    parser,
+    node,
+    bindings,
+    depth,
+    invalid_message,
+    false,
+    result
+  );
+}
+
 // `(error "Expected " value)` is a parser operation, never a runtime call.
-// Resolve literal strings, forwarded arguments and restricted transformations.
+// Resolve literal strings, forwarded arguments and restricted expressions.
 static bool emit_macro_error(
   Parser *parser,
   const MacroNode *arguments,

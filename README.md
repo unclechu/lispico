@@ -3764,11 +3764,11 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
 AST macros with optional expansion traces, variadic parse-time `error`,
-`macro-stringify`, `macro-show`, `macro-type`, and `seq` are implemented. The
-additional **parse-time metaprogramming forms** described below (`macro-if`,
-restricted comparisons, argument-type and definition predicates)
-are **TODO: design only, not implemented yet**. Hygienic temporary names and
-variadic macro parameters remain possible later extensions.
+`macro-stringify`, `macro-show`, `macro-type`, `macro-str`, `descend`, `seq`,
+and the restricted parse-time expression evaluator are implemented.
+`macro-if` branch selection remains **TODO: design only, not implemented
+yet**. Hygienic temporary names and variadic macro parameters remain possible
+later extensions.
 
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
@@ -3790,6 +3790,8 @@ visibly distinct from ordinary runtime calls:
 | `(macro-stringify ARG)`                | Turn literal syntax into a string, preserving source spelling. |
 | `(macro-show ARG)`                     | Produce a type-aware rendering of a literal.                   |
 | `(macro-type TYPE VALUE)`              | Convert a literal at parse time using runtime `type` rules.    |
+| `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal.                      |
+| `(macro-str [STRING-EXPR…])`           | Concatenate zero or more parse-time strings.                   |
 | `(error [STRING-EXPR…])`               | Concatenate strings and stop parsing with a diagnostic.        |
 
 These are **parser operations, not native functions or evaluator special
@@ -4325,9 +4327,9 @@ source/expansion maps may be optional binary sections.
 
 ### **TODO** — General parse-time metaprogramming and AST splicing (design)
 
-**Partially implemented.** The three literal transformations and `error`
-(including string-producing transformations), as well as `seq`, are
-implemented. `macro-if` and its condition operators remain planned. These
+**Partially implemented.** The literal transformations, `macro-str`, `error`,
+`seq`, `descend`, and the restricted expression evaluator are implemented.
+`macro-if` branch selection remains planned. These
 forms extend the existing one-pass macro, include, and compile-time definition
 system. They are **parser operations**, not runtime functions. They cannot be
 invoked through `(call)` and do not remain in the final runtime expression
@@ -4335,13 +4337,12 @@ table. The existing
 `(include)`, `(define)`, `(when-defined)`, `(when-not-defined)`, `(macro)`, and
 `(expand-macro)` remain supported with their current semantics.
 
-The literal operations (`macro-stringify`, `macro-show`, and
-`macro-type`) may appear **anywhere a normal expression appears**, including
-outside macros and in included files. They inspect or transform syntax while
-parsing; they never read runtime variables or invoke the runtime evaluator.
-The restricted literal resolver used by these operations and `error` accepts
-only literal syntax and the explicitly supported transformations. The planned
-`macro-if` condition evaluator will extend this restricted grammar.
+The literal operations (`macro-stringify`, `macro-show`, `macro-type`, and
+`macro-str`) and `descend` may appear **anywhere a normal expression appears**,
+including outside macros and in included files. They inspect or transform
+syntax while parsing; they never read runtime variables or invoke the runtime
+evaluator. They and `error` use the same restricted expression evaluator.
+The planned `macro-if` will use this evaluator for its condition.
 
 #### `(seq)` as a general expression-list splice
 
@@ -4399,7 +4400,64 @@ macro’s parameter count.
 and does not change the restricted operand grammar of `error`,
 `macro-stringify`, `macro-show`, or `macro-type`.
 
-#### **TODO** — `(macro-if)` and lazy parse-time conditions
+#### `(descend)` and `(macro-str)` — emitting parse-time literals
+
+`(descend PARSE-TIME-EXPR)` evaluates exactly one restricted expression and
+emits its resulting literal into the runtime AST. No `descend` wrapper or
+restricted function call remains in the expression table. Numeric results
+retain their genuine type; boolean expressions produce `u32` values `0` or
+`1`. A bare name cannot be descended as a runtime symbol lookup; use
+`macro-stringify` to obtain its text instead.
+
+```lisp
+(descend (is-defined "DEBUG"))
+(descend (> 10 2))
+; Produces 1 (u32).
+(descend (macro-type s (> 10 2)))
+; Produces "1".
+(descend (or 1 (arg-type-is unknown u32)))
+; Produces 1 without resolving the second operand.
+```
+
+Ordinary `(== …)`, `(< …)`, `(and …)`, and other comparison/boolean calls
+remain runtime operations when used directly in ordinary expressions.
+`descend` explicitly selects the restricted parse-time interpretation.
+The existing literal functions remain directly usable for compatibility;
+their operands also use the restricted evaluator. Thus
+`(macro-type s (> 10 2))` works with or without an outer `descend`.
+Definition and argument-type predicates are only evaluated in this
+restricted context and are not registered runtime functions.
+
+`(macro-str STRING-EXPR…)` concatenates zero or more parse-time string
+expressions, like runtime `(str)` but without evaluating runtime calls.
+It returns an ordinary string literal, preserves embedded `\0` bytes,
+inserts no separators, and accepts an empty argument list (producing `""`).
+Numeric fragments must be explicitly converted or stringified. Each
+fragment is resolved once, in source order. The result is bounded by the
+expression allocation’s string-length limit, not `EVAL_ARG_CAPACITY`.
+
+```lisp
+(macro "describe" (args "arg1" "arg2")
+  (descend
+    (macro-str
+      (macro-stringify arg1)
+      " is greater than "
+      (macro-stringify arg2)
+      ": "
+      (macro-type s (> arg1 arg2)))))
+
+(println (expand-macro "describe" 1_000 20))
+; Prints: 1_000 is greater than 20: 1
+```
+
+String-producing parse-time expressions can also be used in `error`:
+
+```lisp
+(error (macro-str "Comparison: " (macro-type s (> 10 2))))
+; Parsing fails with “Comparison: 1”.
+```
+
+#### **TODO** — `(macro-if)` branch selection
 
 `(macro-if CONDITION THEN [ELSE])` evaluates its condition **while parsing**,
 then expands **only** the selected branch at the call site. `ELSE` is optional;
@@ -4440,7 +4498,8 @@ declarations, instructions, errors, and further expansions. An unchosen branch
 has no parse-time or runtime effects; ordinary lexical/structural checks
 still apply.
 
-The condition language is deliberately limited to literals and these
+The implemented restricted expression language (also intended for
+`macro-if` conditions) is deliberately limited to literals and these
 **recognized parse-time operations**:
 
 | Parse-time operation           | Meaning                                             |
@@ -4457,12 +4516,17 @@ The condition language is deliberately limited to literals and these
 | `(macro-type TYPE VALUE)`      | Explicitly convert a literal during parsing.        |
 | `(macro-stringify ARG)`        | Convert literal syntax to a string literal.         |
 | `(macro-show ARG)`             | Convert literal syntax to a type-aware string.      |
+| `(macro-str STRING-EXPR…)`     | Concatenate string expressions.                     |
+| `(descend PARSE-TIME-EXPR)`    | Emit the resulting literal.                         |
 
 Supported argument-type identifiers are `name`, `s`, `u32`, `i32`, `f32`, and
 `number`. `name` means an unquoted `EXPR_NAME`, **not** the runtime type of a
 variable. `s` means a string literal. Numeric types describe the parsed
 literal, and `number` matches any of the three numeric literal types.
 The negative predicate returns the exact opposite of the positive predicate.
+Ordinary call syntax supplied as an argument matches none of these types;
+it is not executed. A recognized restricted expression supplied as an
+argument is resolved to its resulting literal kind before testing.
 Its first operand must name a **bound macro argument**: an unknown parameter,
 or any argument-type predicate evaluated outside an active macro binding,
 causes a parse-time failure. A source name such as `true` is still a name
@@ -4477,7 +4541,9 @@ functions, arithmetic, `(call)`, or any arbitrary runtime expression in a
 condition. An unknown function or otherwise unsupported operation is a
 parse-time error **if reached**.
 
-Both `(and)` and `(or)` evaluate left to right and **short-circuit**. An
+Both `(and)` and `(or)` evaluate left to right and **short-circuit**.
+As at runtime, numeric zero is false and nonzero is true; `(and)` with no
+arguments is true and `(or)` with no arguments is false. An
 unbound macro-argument predicate in the skipped operand of
 `(and (is-defined "FEATURE") …)` is not evaluated when `FEATURE` is absent.
 The same laziness applies to nested comparisons and transformations: only
@@ -4495,7 +4561,7 @@ operands needed to determine the selected branch are evaluated.
     (seq (baz) (bzz))))
 ```
 
-#### **TODO** — Strict literal comparisons and explicit conversions
+#### Strict literal comparisons and explicit conversions
 
 The six parse-time comparisons use the same **strict type checking** as
 Lispico’s runtime comparisons. They compare two literal values of the same
@@ -4503,19 +4569,19 @@ type and return a parse-time boolean result (`u32` false/true). They never
 implicitly promote `u32`, `i32`, or `f32` or silently accept type mismatches.
 This applies to both equality and ordering:
 
-| Condition expression                           | Planned result                            |
-| ---                                            | ---                                       |
-| `(== 123 123)`                                 | True (`u32` with `u32`).                  |
-| `(== 123 123.0)`                               | **Parse-time failure** (different types). |
-| `(== 123 (macro-type u32 123.0))`              | True after explicit conversion.           |
-| `(< -1 (macro-type i32 1))`                    | True after explicit conversion.           |
-| `(== "foo" "foo")`                             | True.                                     |
-| `(< "abc" "abd")`                              | True.                                     |
-| `(== "123" 123)`                               | **Parse-time failure** (different types). |
-| `(== arg1 arg2)`                               | Compare supplied literal arguments; valid when both are bound and types match. |
-| `(== some-name some-name)`                     | True **if `some-name` is a bound macro parameter**, including when supplied a name. |
-| `(== (macro-stringify arg1) "foo")`            | True if `arg1` was supplied as the name `foo` (or the string `"foo"`). |
-| `(== unknown unknown)`                         | **Parse-time failure** if `unknown` is not a bound macro parameter. |
+| Condition expression                | Result                                                                              |
+| ---                                 | ---                                                                                 |
+| `(== 123 123)`                      | True (`u32` with `u32`).                                                            |
+| `(== 123 123.0)`                    | **Parse-time failure** (different types).                                           |
+| `(== 123 (macro-type u32 123.0))`   | True after explicit conversion.                                                     |
+| `(< -1 (macro-type i32 1))`         | True after explicit conversion.                                                     |
+| `(== "foo" "foo")`                  | True.                                                                               |
+| `(< "abc" "abd")`                   | True.                                                                               |
+| `(== "123" 123)`                    | **Parse-time failure** (different types).                                           |
+| `(== arg1 arg2)`                    | Compare supplied literal arguments; valid when both are bound and types match.      |
+| `(== some-name some-name)`          | True **if `some-name` is a bound macro parameter**, including when supplied a name. |
+| `(== (macro-stringify arg1) "foo")` | True if `arg1` was supplied as the name `foo` (or the string `"foo"`).              |
+| `(== unknown unknown)`              | **Parse-time failure** if `unknown` is not a bound macro parameter.                 |
 
 String comparisons must match runtime `(==)`, `(!=)`, `(<)`, `(<=)`, `(>)`,
 and `(>=)` **exactly**: compare the common byte prefix using `memcmp()`, then
@@ -4524,7 +4590,7 @@ embedded `\0` bytes are meaningful. For numeric comparisons, use the
 respective `u32`, `i32`, or `f32` comparison directly, matching runtime
 semantics for equal-typed operands.
 
-In a `macro-if` condition, **unquoted parameter references** such as `arg1`
+In restricted expressions, **unquoted parameter references** such as `arg1`
 and `arg2` refer to the arguments of the currently expanding macro. They are
 not free-standing, unquoted name literals. Resolve the bound argument first,
 then compare its supplied literal syntax. A missing or unbound parameter is a
@@ -4588,8 +4654,8 @@ formatting. By contrast, `(macro-stringify 1_000_000)` produces
 numeric conversions: `(macro-type i32 123)` must not collapse to an ordinary
 untyped source `123` (which would parse as `u32`) or survive as a runtime
 `(type i32 123)` call. Converted numeric literals retain their type through
-macro forwarding. The planned `arg-type-is` predicate and binary compiler will
-be able to inspect and preserve that type without reparsing numeric text.
+macro forwarding. The `arg-type-is` predicate can inspect that type without
+reparsing numeric text; the future binary compiler will need to preserve it.
 
 #### `(macro-stringify)` and source-spelling preservation
 
@@ -4740,14 +4806,17 @@ normal parser failure cleanup releases partial expressions and metadata.
 - [x] Recognize general `seq` as a parser construct; test sibling splicing,
       source ordering, nesting, include-once, and failure cleanup.
 - [ ] Recognize `macro-if` as a parser construct.
-- [ ] Implement a **restricted**, lazy expression evaluator for conditions,
-      including `and`/`or`, strict `==`/`!=`/`<`/`<=`/`>`/`>=`, and literal
-      transformations; reject unsupported runtime functions.
+- [x] Implement a **restricted**, lazy expression evaluator, including
+      `and`/`or`, strict `==`/`!=`/`<`/`<=`/`>`/`>=`, definition and argument
+      type predicates, and literal transformations.
+- [x] Implement `descend` and `macro-str`; verify genuine literal AST output,
+      composition, strict string arguments, and allocation cleanup.
+- [ ] Connect the restricted evaluator to `macro-if` branch selection.
 - [x] Share runtime `(type)` conversion semantics, range checks, truncation,
       and canonical formatting without invoking the evaluator or looking up
       runtime symbols.
-- [ ] Reuse runtime comparison semantics, including strict type checks and
-      length-aware string ordering, in parse-time conditions.
+- [x] Share scalar comparison semantics, including strict type checks and
+      length-aware string ordering, with the runtime comparisons.
 - [x] Preserve original numeric lexemes through parsing and nested macro
       forwarding; represent converted numeric literals with their genuine
       type in the expanded AST.
@@ -4758,10 +4827,12 @@ normal parser failure cleanup releases partial expressions and metadata.
       instruction collection, diagnostics, and expansion limits.
 - [x] Add literal transformation tests for preserved spelling, explicit
       conversion, nested forwarding, multi-part errors, includes, and cleanup.
-- [ ] Add passing/failing examples for bound-argument comparisons (including
-      `name` equality), unbound references, unsupported name ordering,
-      strict mismatches, explicit conversions, short-circuiting, `macro-show`,
-      multi-part `error`, includes, nested forwarding, and arbitrary splicing.
+- [x] Test bound-argument comparisons (including `name` equality), unbound
+      references, unsupported name ordering, strict mismatches, explicit
+      conversions, short-circuiting, `macro-show`, multi-part `error`,
+      includes, nested forwarding, and arbitrary `seq` splicing.
+- [ ] Test these operations together with selected and excluded `macro-if`
+      branches and arbitrary branch splicing.
 
 ## Command-line interface
 
