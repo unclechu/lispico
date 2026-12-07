@@ -34,6 +34,7 @@ typedef struct SourceDefinition {
   struct SourceDefinition *next;
   bool defined; // False masks an initial host definition.
   ParseTimeValue value;
+  uint64_t generation; // Encounter order of the most recent successful `define`.
   size_t size; // Full allocation size, including both inline strings.
   char name[];
 } SourceDefinition;
@@ -43,6 +44,7 @@ typedef struct SourceDefinition {
 typedef struct {
   const ParseTimeDefinition *host;
   SourceDefinition *source;
+  uint64_t generation; // Shared encounter counter for definitions and macro binding snapshots.
 } ParseTimeDefinitionContext;
 
 // A deferred Confetti syntax diagnostic in a conditional body. It is not a
@@ -112,6 +114,7 @@ typedef struct {
 typedef struct MacroBinding {
   const char *name; // Formal parameter name from the macro definition.
   const MacroNode *value; // Actual argument AST node supplied by the caller.
+  uint64_t generation; // Definition counter when this parameter was bound.
   const struct MacroBinding *value_bindings; // Environment in which `value` was supplied.
   struct MacroBinding *next; // Next binding of this invocation, not the outer environment.
 } MacroBinding;

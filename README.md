@@ -3764,8 +3764,8 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
 AST macros with optional expansion traces, variadic parse-time `error`,
-`macro-stringify`, `macro-show`, `macro-type`, `macro-str`, `descend`, `seq`,
-and the restricted parse-time expression evaluator are implemented.
+`macro-stringify`, `macro-show`, `macro-type`, `macro-str`, `macro-get`,
+`descend`, `seq`, and the restricted expression evaluator are implemented.
 `macro-if` branch selection remains **TODO: design only, not implemented
 yet**. Hygienic temporary names and variadic macro parameters remain possible
 later extensions.
@@ -3780,8 +3780,8 @@ visibly distinct from ordinary runtime calls:
 | ---                                    | ---                                                            |
 | `(include "PATH")`                     | Splice source expressions from a file.                         |
 | `(instruction "NAME" [ARG…])`          | Collect literal instructions; `include-once` is parser-owned.  |
-| `(define "NAME" [VALUE])`              | Create or replace a compile-time literal.                      |
-| `(undefine "NAME")`                    | Remove a source or host compile-time definition.               |
+| `(define KEY [VALUE])`                 | Create or replace a compile-time literal.                      |
+| `(undefine KEY)`                       | Remove a source or host compile-time definition.               |
 | `(when-defined "NAME" EXPR…)`          | Include expressions only when a compile-time flag exists.      |
 | `(when-not-defined "NAME" EXPR…)`      | Include expressions only when a compile-time flag is absent.   |
 | `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a parse-time syntax template.                           |
@@ -3793,6 +3793,7 @@ visibly distinct from ordinary runtime calls:
 | `(macro-type TYPE VALUE)`              | Convert a scalar or generate a name.                           |
 | `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal.                      |
 | `(macro-str [STRING-EXPR…])`           | Concatenate zero or more parse-time strings.                   |
+| `(macro-get NAME-EXPR)`                | Resolve a name value to its compile-time value.                |
 | `(error [STRING-EXPR…])`               | Concatenate strings and stop parsing with a diagnostic.        |
 
 These are **parser operations, not native functions or evaluator special
@@ -4116,12 +4117,16 @@ so `(define "limit" (macro-type i32 limit))` can read an existing `limit`.
 Values are snapshots, not deferred expressions or aliases to other entries.
 CLI definitions are processed only before the standalone `--` separator.
 
-In restricted parse-time value expressions, a bare name first refers to a
-bound macro parameter, then to a global compile-time definition. Macro
-parameters therefore shadow definitions of the same name. The original
-binding environment is preserved when a parameter is forwarded. Ordinary
-runtime name lookup is unchanged; use `(descend NAME)` to emit the value of a
-compile-time definition as an ordinary expression.
+In restricted parse-time value expressions, a newly bound macro parameter
+shadows definitions of the same name that existed at the start of its
+invocation. A later `define` of that name takes precedence over the binding,
+even if it stores the same value as before. Definitions remain global:
+changes in nested expansions or included files also take effect immediately.
+Removing the definition with `undefine` reveals the parameter again. A new
+invocation binds its parameters after all earlier definitions. Forwarding
+preserves the caller’s binding environment. Ordinary runtime name lookup
+and raw macro syntax substitution are unchanged; use `(descend NAME)` to
+emit a compile-time value as an ordinary expression.
 
 ```lisp
 (define "smth" "hello")
@@ -4130,6 +4135,18 @@ compile-time definition as an ordinary expression.
   (println (macro-str (macro-type s smth) " " (macro-type s smth2))))
 (expand-macro "greet" "hi") ; Prints “hi there”.
 ```
+
+```lisp
+(macro "test" (args "foo")
+  (define "foo" (macro-show foo))
+  (error (macro-show foo)))
+(expand-macro "test" (descend (< 1 2)))
+; Parsing fails with TYPE_STRING("TYPE_U32(1)").
+```
+
+The initializer reads the parameter before the definition is replaced.
+`arg-type-is` and `arg-type-is-not` still inspect the supplied argument,
+not the new definition that shadows it in value expressions.
 
 A bare name used as a `define` initializer must resolve to an existing
 compile-time value, including through macro parameter forwarding. An
@@ -4143,8 +4160,25 @@ regardless of whether a definition of that spelling exists. For example:
 (define "baz" (macro-type name "foo")) ; Stores the literal name foo.
 ```
 
-A resolved `name` value is not looked up again. Descending it emits a runtime
-name expression. Syntax-inspection operations such as `macro-stringify` and
+A resolved `name` value is not implicitly looked up again. Descending it
+emits a runtime name expression. Use `macro-get` to explicitly look up its
+compile-time value instead:
+
+```lisp
+(define "foo" 123)
+(define "bar" (macro-type name "foo"))
+(+ 100 (macro-get bar)) ; 223
+(macro-get (macro-type name "foo")) ; 123
+```
+
+`(macro-get NAME-EXPR)` requires exactly one expression yielding a `name`
+value. It looks up the resulting name using the same ordered resolution
+rules as other restricted value expressions. An absent target is a
+parse-time error. If the target itself stores a name, the result remains a
+name; use another `macro-get` for another indirection. The operation works
+both directly in an ordinary expression and within restricted expressions.
+
+Syntax-inspection operations such as `macro-stringify` and
 `macro-show` still accept raw name syntax. Type identifiers, operation names
 and the first operand of `arg-type-is` remain syntax positions rather than
 general value expressions.
@@ -4163,10 +4197,23 @@ values may be tested for truth in restricted boolean expressions.
 (when-defined "DEBUG" (println "Defined again"))
 ```
 
-A macro template has no effect until expanded. Generated `(define flag value)`
-and `(undefine flag)` forms may use a parameter bound to a literal string as
-the definition name. Names must be nonempty strings without embedded NUL
-bytes, a leading dash, or an `=` character. A `name` value supplied through
+A macro template has no effect until expanded. Both `define` and `undefine`
+accept a restricted parse-time expression yielding a string as their key.
+For example:
+
+```lisp
+(define "key" (macro-str "some" "-" "name"))
+(define key 123)
+(define (macro-str "b" "ar") 321)
+(macro-type s some-name) ; "123"
+(descend bar) ; 321
+(undefine (macro-str "some-" "name"))
+```
+
+Keys must be nonempty strings without embedded NUL bytes, a leading dash,
+or an `=` character. Both the key and the value are resolved before the
+entry is modified, including when a key refers to the entry being removed.
+A `name` value supplied through
 the CLI must satisfy the same symbol-key size and nonempty requirements as
 `macro-type name`. Definitions and removals create no runtime expression,
 expression allocation or program instruction. Both are allowed before
@@ -4174,11 +4221,13 @@ expression allocation or program instruction. Both are allowed before
 
 The parser stores overrides separately from the borrowed host definitions.
 Removing a source-only definition frees its owned storage; removing a host
-value masks it without modifying the host’s list. Restoring the original
-value and spelling removes the override. Replacing a value releases the old
-owned storage, after copying any needed bytes. All parser-owned definitions
-are wiped and freed on success or failure, so a new parse starts with the
-original host values. Runtime variables with matching names are unaffected.
+value masks it without modifying the host’s list. An explicit definition
+retains its encounter order even when its value matches the initial host
+value. Replacing a value releases the old owned storage, after copying any
+needed bytes; an identical redefinition can reuse the allocation. All
+parser-owned definitions are wiped and freed on success or failure, so a new
+parse starts with the original host values. Runtime variables with matching
+names are unaffected.
 
 ```lisp
 (when-defined "DEBUG"
@@ -4405,8 +4454,9 @@ source/expansion maps may be optional binary sections.
 
 ### **TODO** — General parse-time metaprogramming and AST splicing (design)
 
-**Partially implemented.** The literal transformations, `macro-str`, `error`,
-`seq`, `descend`, and the restricted expression evaluator are implemented.
+**Partially implemented.** The literal transformations, `macro-str`,
+`macro-get`, `error`, `seq`, `descend`, and the restricted expression
+evaluator are implemented.
 `macro-if` branch selection remains planned. These
 forms extend the existing one-pass macro, include, and compile-time definition
 system. They are **parser operations**, not runtime functions. They cannot be
@@ -4415,12 +4465,12 @@ table. The existing
 `(include)`, `(define)`, `(undefine)`, `(when-defined)`, `(when-not-defined)`,
 `(macro)`, and `(expand-macro)` remain supported with their current semantics.
 
-The literal operations (`macro-stringify`, `macro-show`, `macro-type`, and
-`macro-str`) and `descend` may appear **anywhere a normal expression appears**,
-including outside macros and in included files. They inspect or transform
-syntax while parsing; they never read runtime variables or invoke the runtime
-evaluator. They and `error` use the same restricted expression evaluator.
-The planned `macro-if` will use this evaluator for its condition.
+The literal operations (`macro-stringify`, `macro-show`, `macro-type`,
+`macro-str`, and `macro-get`) and `descend` may appear **anywhere a normal
+expression appears**, including outside macros and in included files. They
+inspect or transform syntax while parsing; they never read runtime variables
+or invoke the runtime evaluator. They and `error` use the same restricted
+expression evaluator. The planned `macro-if` will use it for its condition.
 
 #### `(seq)` as a general expression-list splice
 
@@ -4599,6 +4649,7 @@ The implemented restricted expression language (also intended for
 | `(macro-show ARG)`             | Convert literal syntax to a type-aware string.      |
 | `(macro-str STRING-EXPR…)`     | Concatenate string expressions.                     |
 | `(descend PARSE-TIME-EXPR)`    | Emit the resulting literal.                         |
+| `(macro-get NAME-EXPR)`        | Explicitly look up a name-valued expression.        |
 
 Supported argument-type identifiers are `name`, `s`, `u32`, `i32`, `f32`, and
 `number`. `name` means an unquoted `EXPR_NAME`, **not** the runtime type of a
@@ -4614,17 +4665,16 @@ causes a parse-time failure. A source name such as `true` is still a name
 syntactically if it has no definition or binding, even if a runtime variable
 has that spelling.
 
-The parser resolves references to bound macro arguments to the **syntax
-supplied to that macro**, not to runtime values. An argument passed from one
-macro to another retains its literal type and source spelling unless a
-parse-time transformation has changed it. Bare operands may also refer to
-compile-time definitions, with macro bindings taking precedence. A supplied
-name that references a definition resolves to its stored literal kind before
-argument-type testing. These lookups never consult runtime variables. The
-parser does not execute ordinary Lispico
-functions, arithmetic, `(call)`, or any arbitrary runtime expression in a
-condition. An unknown function or otherwise unsupported operation is a
-parse-time error **if reached**.
+The parser resolves references to bound macro arguments to the **syntax supplied
+to that macro**, not to runtime values. An argument passed from one macro to
+another retains its literal type and source spelling unless a parse-time
+transformation has changed it. Bare operands may also refer to compile-time
+definitions, subject to the encounter-order shadowing rules described above. A
+supplied name that references a definition resolves to its stored literal kind
+before argument-type testing. These lookups never consult runtime variables. The
+parser does not execute ordinary Lispico functions, arithmetic, `(call)`, or any
+arbitrary runtime expression in a condition. An unknown function or otherwise
+unsupported operation is a parse-time error **if reached**.
 
 Both `(and)` and `(or)` evaluate left to right and **short-circuit**.
 As at runtime, numeric zero is false and nonzero is true; `(and)` with no
@@ -4918,6 +4968,13 @@ normal parser failure cleanup releases partial expressions and metadata.
       type predicates, and literal transformations.
 - [x] Implement `descend` and `macro-str`; verify genuine literal AST output,
       composition, strict string arguments, and allocation cleanup.
+- [x] Support computed definition keys, ordered parameter shadowing, and
+      explicit name indirection with `macro-get`.
+- [ ] Implement `macro-assert` for parse-time assertions.
+- [ ] Design and implement `macro-defer` for cleanup after macro expansion.
+- [ ] Add `macro-env-var-has` and `macro-env-var-read` for parse-time access
+      to environment variables (including an optional default for reads).
+- [ ] Design and implement restricted parse-time arithmetic.
 - [ ] Connect the restricted evaluator to `macro-if` branch selection.
 - [x] Share runtime `(type)` conversion semantics, range checks, truncation,
       and canonical formatting without invoking the evaluator or looking up

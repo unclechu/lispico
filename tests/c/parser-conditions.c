@@ -131,15 +131,15 @@ int main(void) {
   check_result(&interpreter,
     "(macro \"delayed\" (args) (define \"NOT_YET\")) "
     "(when-not-defined \"NOT_YET\" 42)", NULL, 42, 0);
-  check_failure(&interpreter, "(define)", NULL, "literal string name");
-  check_failure(&interpreter, "(define NAME)", NULL, "literal string name");
-  check_failure(&interpreter, "(define 42)", NULL, "literal string name");
-  check_failure(&interpreter, "(define \"A\" \"B\" \"C\")", NULL, "literal string name");
+  check_failure(&interpreter, "(define)", NULL, "parse-time string name");
+  check_failure(&interpreter, "(define NAME)", NULL, "parse-time string name");
+  check_failure(&interpreter, "(define 42)", NULL, "parse-time string name");
+  check_failure(&interpreter, "(define \"A\" \"B\" \"C\")", NULL, "parse-time string name");
   check_failure(&interpreter, "(define \"\")", NULL, "nonempty");
   check_failure(&interpreter, "(define \"A\\0B\")", NULL, "null bytes");
   check_failure(&interpreter, "(define \"-A\")", NULL, "dash");
   check_failure(&interpreter, "(define \"A=B\")", NULL, "cannot contain");
-  check_failure(&interpreter, "(define \"FAILED\") (define)", NULL, "literal string");
+  check_failure(&interpreter, "(define \"FAILED\") (define)", NULL, "parse-time string name");
   check_result(&interpreter, "(when-not-defined \"FAILED\" 42)", NULL, 42, 0);
 
   // With no matching body, no expression nodes are allocated at all.

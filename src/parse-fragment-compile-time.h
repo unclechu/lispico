@@ -42,19 +42,24 @@ static const ParseTimeValue* find_host_definition(
   return value;
 }
 
-// A source override may replace the host value or explicitly mask its presence.
-// A numeric zero or an empty string still constitutes a defined value.
-static const ParseTimeValue* find_parse_time_definition(const Parser *parser, const char *name) {
-  const ParseTimeDefinitionContext *context = parser->definitions;
+// Find the source entry, including an explicit mask of a host definition.
+static const SourceDefinition* find_source_definition(const Parser *parser, const char *name) {
   for (
-    const SourceDefinition *definition = context->source;
+    const SourceDefinition *definition = parser->definitions->source;
     definition != NULL;
     definition = definition->next
   ) {
-    if (strcmp(definition->name, name) == 0)
-      return definition->defined ? &definition->value : NULL;
+    if (strcmp(definition->name, name) == 0) return definition;
   }
-  return find_host_definition(context, name);
+  return NULL;
+}
+
+// A source override may replace the host value or explicitly mask its presence.
+// A numeric zero or an empty string still constitutes a defined value.
+static const ParseTimeValue* find_parse_time_definition(const Parser *parser, const char *name) {
+  const SourceDefinition *definition = find_source_definition(parser, name);
+  if (definition != NULL) return definition->defined ? &definition->value : NULL;
+  return find_host_definition(parser->definitions, name);
 }
 
 static bool flag_is_defined(const Parser *parser, const char *name) {
@@ -86,7 +91,7 @@ static bool same_parse_time_value(const ParseTimeValue *a, const ParseTimeValue 
   );
 }
 
-// A NULL value means `undefine`. Store only differences from the initial host
+// A NULL value means `undefine`. Preserve the encounter order of explicit
 // definitions, and copy new text before releasing any previous value it borrows.
 static bool set_parse_time_definition(
   Parser *parser,
@@ -110,9 +115,15 @@ static bool set_parse_time_definition(
   SourceDefinition *previous = *link;
   const ParseTimeValue *host = find_host_definition(context, name);
 
-  // Restoring the original host value removes the override. Removing a name
-  // absent from the host likewise needs no mask or new allocation.
-  if (same_parse_time_value(value, host)) {
+  // Every successful `define` establishes a new binding order, even when
+  // the value is identical to the previous or initial host value. Otherwise
+  // redefining a name with the same value could fail to shadow a parameter.
+  if (value != NULL && context->generation >= UINT64_MAX)
+    return parser_fail(parser, "Compile-time definition order exhausted");
+
+  // An absent host name needs no tombstone. Removing a source definition
+  // also reveals any macro parameter it previously shadowed.
+  if (value == NULL && host == NULL) {
     if (previous != NULL) {
       *link = previous->next;
       free_source_definition(previous);
@@ -123,7 +134,15 @@ static bool set_parse_time_definition(
   if (
     previous != NULL &&
     same_parse_time_value(value, previous->defined ? &previous->value : NULL)
-  ) return true;
+  ) {
+    // Identical definitions need no new allocation, but still take precedence
+    // over any parameter bound before this declaration.
+    if (value != NULL) {
+      context->generation++;
+      previous->generation = context->generation;
+    }
+    return true;
+  }
 
   // Reserve the fixed node, the name plus its NUL (+1), and, if present,
   // the literal spelling plus its NUL (+1). Guard each addition separately.
@@ -156,6 +175,10 @@ static bool set_parse_time_definition(
 
   // Commit only after the new allocation and all copies succeeded. This also
   // permits `(define "x" x)` without reading memory released by redefinition.
+  if (value != NULL) {
+    context->generation++;
+    definition->generation = context->generation;
+  }
   *link = definition;
   if (previous != NULL) free_source_definition(previous);
   return true;
