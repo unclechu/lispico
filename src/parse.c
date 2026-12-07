@@ -414,6 +414,7 @@ typedef enum {
   PARSE_TIME_MACRO,
   PARSE_TIME_EXPAND_MACRO,
   PARSE_TIME_ERROR,
+  PARSE_TIME_MACRO_ASSERT,
   PARSE_TIME_SEQ,
   PARSE_TIME_LITERAL_FUNCTION,
 } ParseTimeForm;
@@ -435,6 +436,10 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     return PARSE_TIME_SEQ;
   if (length == (sizeof("error") - 1u) && memcmp(name, "error", length) == 0)
     return PARSE_TIME_ERROR;
+  if (
+    length == (sizeof("macro-assert") - 1u) &&
+    memcmp(name, "macro-assert", length) == 0
+  ) return PARSE_TIME_MACRO_ASSERT;
   if (
     (length == (sizeof("macro-stringify") - 1u) && memcmp(name, "macro-stringify", length) == 0) ||
     (length == (sizeof("macro-show") - 1u) && memcmp(name, "macro-show", length) == 0) ||
@@ -1132,7 +1137,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   uint32_t line = (uint32_t)parser->line;
   uint32_t column = (uint32_t)parser->column;
 
-  // Instructions and flag definitions do not count as source expressions.
+  // Instructions, flag definitions and diagnostic forms do not count as source expressions.
   // Ordinary expressions and includes prevent a later include-once declaration
   // in this source file.
   switch (detect_parse_time_form(parser)) {
@@ -1142,6 +1147,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
       parser->has_source_expressions = true;
       return parse_literal_form(parser, result);
     case PARSE_TIME_ERROR:
+    case PARSE_TIME_MACRO_ASSERT:
       return parse_literal_form(parser, result);
     case PARSE_TIME_MACRO:
       return parse_macro_definition(parser, result);

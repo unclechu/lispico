@@ -326,9 +326,10 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     return false;
 }
 
-// Parse literal functions, `descend`, `error` and definitions as raw syntax. Restricted
-// operands must not emit ordinary calls or apply parse-time effects before
-// the shared resolver has decided whether they are supported or reached.
+// Parse literal functions, `descend`, diagnostic forms and definitions as raw
+// syntax. Restricted operands must not emit ordinary calls or apply parse-time
+// effects before the shared resolver has decided whether they are supported
+// or reached.
 static bool parse_literal_form(Parser *parser, ParsedExpressions *result) {
   Parser site = *parser;
   MacroNode *node = NULL;

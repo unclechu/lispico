@@ -538,6 +538,44 @@ static bool resolve_condition_operand(
   );
 }
 
+// Resolve a condition once and apply the same numeric truth rules as runtime
+// assertions and boolean operators. No runtime variable lookup is involved.
+static bool resolve_macro_condition(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const char *invalid_message,
+  bool *truth
+) {
+  MacroLiteral operand = {0};
+  bool success = false;
+  if (!resolve_condition_operand(parser, node, bindings, depth, &operand))
+    goto cleanup;
+
+  Value value = macro_scalar_value(&operand.node);
+  switch (value.type) {
+    case TYPE_U32:
+      *truth = value.as.u32 != 0;
+      break;
+    case TYPE_I32:
+      *truth = value.as.i32 != 0;
+      break;
+    case TYPE_F32:
+      *truth = value.as.f32 != 0.0f;
+      break;
+    default:
+      parser_fail(parser, invalid_message);
+      goto cleanup;
+  }
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&operand);
+    return success;
+}
+
 // Each reached operand is resolved once. The empty forms use the same
 // identities as the runtime forms: `(and)` is true and `(or)` is false.
 static bool evaluate_macro_boolean_chain(
@@ -554,30 +592,15 @@ static bool evaluate_macro_boolean_chain(
     argument != NULL;
     argument = argument->next
   ) {
-    MacroLiteral operand = {0};
     // Enter the operand’s restricted expression, counting the recursive step.
-    bool success = resolve_condition_operand(parser, argument, bindings, depth + 1u, &operand);
-    if (!success) {
-      clean_macro_literal(&operand);
-      return false;
-    }
-
-    Value value = macro_scalar_value(&operand.node);
-    switch (value.type) {
-      case TYPE_U32:
-        truth = value.as.u32 != 0;
-        break;
-      case TYPE_I32:
-        truth = value.as.i32 != 0;
-        break;
-      case TYPE_F32:
-        truth = value.as.f32 != 0.0f;
-        break;
-      default:
-        clean_macro_literal(&operand);
-        return parser_fail(parser, "Parse-time condition must be a numeric value");
-    }
-    clean_macro_literal(&operand);
+    if (!resolve_macro_condition(
+      parser,
+      argument,
+      bindings,
+      depth + 1u,
+      "Parse-time condition must be a numeric value",
+      &truth
+    )) return false;
 
     // Do not resolve, validate semantically, or execute any later operand.
     if (conjunction ? !truth : truth) break;
@@ -919,9 +942,9 @@ static bool resolve_definition_value(
   return success;
 }
 
-// Resolve a name-valued expression, then look up that name explicitly. For
-// example, `(macro-get target)` retrieves `foo` when `target` stores the name
-// `foo`. The resulting value is a snapshot, not another implicit indirection.
+// Resolve a name or string-valued expression, then look up its text as a key.
+// E.g. `(macro-get "foo")` looks up `foo` directly, while `(macro-get target)`
+// resolves `target` first. The result is a snapshot, not another indirection.
 static bool get_macro_value(
   Parser *parser,
   const MacroNode *node,
@@ -931,22 +954,36 @@ static bool get_macro_value(
 ) {
   const MacroNode *argument = node->first_child->next;
   if (argument == NULL || argument->next != NULL)
-    return parser_fail(parser, "(macro-get) expects exactly one parse-time name expression");
+    return parser_fail(parser, "(macro-get) expects exactly one parse-time expression");
 
-  MacroLiteral name = {0};
+  MacroLiteral key = {0};
   bool success = false;
 
   // Resolving the operand and the resulting reference each descends one
   // recursive level from this operation, subject to the same depth limit.
-  if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &name))
+  if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &key))
     goto cleanup;
-  if (name.node.kind != EXPR_NAME) {
-    parser_fail(parser, "(macro-get) expects a name value");
+  if (key.node.kind != EXPR_NAME && key.node.kind != EXPR_STRING) {
+    parser_fail(parser, "(macro-get) expects a name or string value");
     goto cleanup;
   }
+
+  // The lookup uses NUL-terminated keys. Reject empty keys and embedded NULs
+  // so that e.g. `"foo\0bar"` cannot accidentally look up `"foo"`.
+  if (key.node.text_length == 0 || memchr(key.node.text, '\0', key.node.text_length) != NULL) {
+    parser_fail(parser, "(macro-get) key must be nonempty and contain no NUL bytes");
+    goto cleanup;
+  }
+
+  // Reuse the resolved key’s NUL-terminated text for the ordered lookup.
+  // This temporary reference is not emitted as a runtime name, so the key
+  // need not fit the runtime symbol name limit.
+  MacroNode reference = key.node;
+  reference.kind = EXPR_NAME;
+  reference.location = node->location;
   if (
-    find_macro_binding(bindings, name.node.text) == NULL &&
-    find_parse_time_definition(parser, name.node.text) == NULL
+    find_macro_binding(bindings, reference.text) == NULL &&
+    find_parse_time_definition(parser, reference.text) == NULL
   ) {
     parser_fail(parser, "(macro-get) references an undefined compile-time name");
     goto cleanup;
@@ -954,7 +991,7 @@ static bool get_macro_value(
 
   success = resolve_macro_literal(
     parser,
-    &name.node,
+    &reference,
     bindings,
     depth + 1u,
     "(macro-get) expects a parse-time value",
@@ -964,7 +1001,7 @@ static bool get_macro_value(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&name);
+    clean_macro_literal(&key);
     return success;
 }
 
@@ -1107,19 +1144,51 @@ static bool resolve_macro_literal(
   );
 }
 
-// `(error "Expected " value)` is a parser operation, never a runtime call.
-// Resolve literal strings, forwarded arguments and restricted expressions.
-static bool emit_macro_error(
+// Both diagnostic forms consume their restricted expressions during parsing.
+// A successful assertion emits nothing; `error` always stops parsing.
+static bool emit_macro_diagnostic(
   Parser *parser,
   const MacroNode *arguments,
-  const MacroBinding *bindings
+  const MacroBinding *bindings,
+  bool assertion
 ) {
-  if (arguments == NULL)
-    return parser_fail(parser, "Parse-time error");
+  bool should_fail = true;
+  if (assertion) {
+    if (arguments == NULL)
+      return parser_fail(parser, "(macro-assert) expects at least 1 argument");
 
+    // The first argument is the condition, not a message fragment. Resolve
+    // it at the root of the restricted evaluator (depth zero).
+    bool truth;
+    if (!resolve_macro_condition(
+      parser,
+      arguments,
+      bindings,
+      0,
+      "(macro-assert) condition must be a numeric value",
+      &truth
+    )) return false;
+    should_fail = !truth;
+    arguments = arguments->next;
+  } else if (arguments == NULL) return parser_fail(parser, "Parse-time error");
+
+  const char *invalid =
+    assertion
+      ? "(macro-assert) message must be a parse-time string"
+      : "(error) arguments must be parse-time strings";
   char message[ERR_MSG_SIZE] = {'\0'};
   size_t used = 0;
   bool terminated = false;
+  bool has_message = false;
+  bool success = false;
+
+  if (assertion && should_fail) {
+    // Match runtime `assert`: a default failure message, with a colon and
+    // space appended only when at least one fragment is nonempty.
+    const char prefix[] = "(macro-assert) assertion failed";
+    memcpy(message, prefix, sizeof(prefix)); // Includes `\0`.
+    used = sizeof(prefix) - 1u; // -1 to exclude `\0` from the message length.
+  }
 
   for (
     const MacroNode *argument = arguments;
@@ -1127,41 +1196,50 @@ static bool emit_macro_error(
     argument = argument->next
   ) {
     MacroLiteral literal = {0};
-    const char invalid[] = "(error) arguments must be parse-time strings";
     if (!resolve_macro_literal(parser, argument, bindings, 0, invalid, &literal)) {
       clean_macro_literal(&literal);
-      wipe_memory(message, sizeof(message));
-      return false;
+      goto cleanup;
     }
     const MacroNode *value = &literal.node;
     if (value->kind != EXPR_STRING) {
       clean_macro_literal(&literal);
-      wipe_memory(message, sizeof(message));
-      return parser_fail(parser, invalid);
+      parser_fail(parser, invalid);
+      goto cleanup;
     }
 
-    // Like runtime `fail`, diagnostics are bounded C strings. Validate all
-    // fragments, even after truncation or an embedded NUL ends the message.
-    if (terminated) {
+    // Like runtime `assert` and `fail`, validate every fragment, including
+    // successful assertions and fragments after truncation or an embedded NUL.
+    if (!should_fail || terminated || value->text_length == 0) {
       clean_macro_literal(&literal);
       continue;
     }
+    if (assertion && !has_message) {
+      const char separator[] = ": ";
+      memcpy(message + used, separator, sizeof(separator)); // Includes `\0`.
+      used += sizeof(separator) - 1u; // -1 to exclude `\0` from the length.
+      has_message = true;
+    }
+
     const char *nul = memchr(value->text, '\0', value->text_length);
     size_t available = nul == NULL ? value->text_length : (size_t)(nul - value->text);
-    size_t capacity = sizeof(message) - used - 1u; // -1 to reserve `\0`
+    size_t capacity = sizeof(message) - used - 1u; // -1 to reserve `\0`.
     size_t length = available < capacity ? available : capacity;
     memcpy(message + used, value->text, length);
     used += length;
     message[used] = '\0';
     terminated =
       nul != NULL ||
-      used == (sizeof(message) - 1u); // -1 to exclude `\0`
+      used == (sizeof(message) - 1u); // -1 to exclude `\0`.
     clean_macro_literal(&literal);
   }
 
-  parser_fail(parser, message);
-  wipe_memory(message, sizeof(message));
-  return false;
+  if (should_fail) parser_fail(parser, message);
+  else success = true;
+  goto cleanup;
+
+  cleanup:
+    wipe_memory(message, sizeof(message));
+    return success;
 }
 
 // Process an instruction AST such as `(instruction "custom" n)` produced by
@@ -1807,8 +1885,16 @@ static bool emit_macro_node(
     if (
       resolved_head != NULL &&
       resolved_head->kind == EXPR_NAME &&
-      strcmp(resolved_head->text, "error") == 0
-    ) return emit_macro_error(parser, head->next, bindings);
+      (
+        strcmp(resolved_head->text, "error") == 0 ||
+        strcmp(resolved_head->text, "macro-assert") == 0
+      )
+    ) return emit_macro_diagnostic(
+      parser,
+      head->next,
+      bindings,
+      strcmp(resolved_head->text, "macro-assert") == 0
+    );
 
     if (
       resolved_head != NULL &&

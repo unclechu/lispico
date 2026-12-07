@@ -1,0 +1,7 @@
+(define "limit" 42)
+(define "key" (macro-str "lim" "it"))
+(macro-assert (== (macro-get key) 42) "Unexpected limit")
+(macro "require-positive" (args "n")
+  (macro-assert (> n 0) "Expected a positive value, got " (macro-show n))
+  n)
+(println (type s (expand-macro "require-positive" (macro-get "limit"))))

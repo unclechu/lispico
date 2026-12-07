@@ -3765,7 +3765,8 @@ Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
 AST macros with optional expansion traces, variadic parse-time `error`,
 `macro-stringify`, `macro-show`, `macro-type`, `macro-str`, `macro-get`,
-`descend`, `seq`, and the restricted expression evaluator are implemented.
+`descend`, `seq`, `macro-assert`, and the restricted expression evaluator are
+implemented.
 `macro-if` branch selection remains **TODO: design only, not implemented
 yet**. Hygienic temporary names and variadic macro parameters remain possible
 later extensions.
@@ -3793,8 +3794,9 @@ visibly distinct from ordinary runtime calls:
 | `(macro-type TYPE VALUE)`              | Convert a scalar or generate a name.                           |
 | `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal.                      |
 | `(macro-str [STRING-EXPR…])`           | Concatenate zero or more parse-time strings.                   |
-| `(macro-get NAME-EXPR)`                | Resolve a name value to its compile-time value.                |
+| `(macro-get KEY-EXPR)`                 | Look up a compile-time value by name or string.                |
 | `(error [STRING-EXPR…])`               | Concatenate strings and stop parsing with a diagnostic.        |
+| `(macro-assert COND [STRING-EXPR…])`   | Require a true parse-time condition.                           |
 
 These are **parser operations, not native functions or evaluator special
 forms**. They do not execute at runtime and cannot be invoked through
@@ -4171,12 +4173,21 @@ compile-time value instead:
 (macro-get (macro-type name "foo")) ; 123
 ```
 
-`(macro-get NAME-EXPR)` requires exactly one expression yielding a `name`
-value. It looks up the resulting name using the same ordered resolution
-rules as other restricted value expressions. An absent target is a
-parse-time error. If the target itself stores a name, the result remains a
-name; use another `macro-get` for another indirection. The operation works
-both directly in an ordinary expression and within restricted expressions.
+`(macro-get KEY-EXPR)` requires exactly one expression yielding a `name` or
+string value. It looks up the resulting key using the same ordered resolution
+rules as other restricted value expressions. The key must be nonempty and
+contain no embedded NUL bytes. An absent target is a parse-time error. If the
+target itself stores a name or string, the result remains that literal; use
+another `macro-get` for another indirection. String keys are not subject to
+the runtime symbol-name length limit. The operation works both directly in
+an ordinary expression and within restricted expressions.
+
+```lisp
+(define "key" "foo")
+(macro-get "foo") ; 123
+(macro-get key) ; 123
+(macro-get (macro-str "f" "oo")) ; 123
+```
 
 Syntax-inspection operations such as `macro-stringify` and
 `macro-show` still accept raw name syntax. Type identifiers, operation names
@@ -4455,22 +4466,22 @@ source/expansion maps may be optional binary sections.
 ### **TODO** — General parse-time metaprogramming and AST splicing (design)
 
 **Partially implemented.** The literal transformations, `macro-str`,
-`macro-get`, `error`, `seq`, `descend`, and the restricted expression
-evaluator are implemented.
-`macro-if` branch selection remains planned. These
-forms extend the existing one-pass macro, include, and compile-time definition
-system. They are **parser operations**, not runtime functions. They cannot be
-invoked through `(call)` and do not remain in the final runtime expression
-table. The existing
-`(include)`, `(define)`, `(undefine)`, `(when-defined)`, `(when-not-defined)`,
-`(macro)`, and `(expand-macro)` remain supported with their current semantics.
+`macro-get`, `error`, `macro-assert`, `seq`, `descend`, and the restricted
+expression evaluator are implemented. `macro-if` branch selection remains
+planned. These forms extend the existing one-pass macro, include, and
+compile-time definition system. They are **parser operations**, not runtime
+functions. They cannot be invoked through `(call)` and do not remain in the
+final runtime expression table. The existing `(include)`, `(define)`,
+`(undefine)`, `(when-defined)`, `(when-not-defined)`, `(macro)`, and
+`(expand-macro)` remain supported with their current semantics.
 
 The literal operations (`macro-stringify`, `macro-show`, `macro-type`,
 `macro-str`, and `macro-get`) and `descend` may appear **anywhere a normal
 expression appears**, including outside macros and in included files. They
 inspect or transform syntax while parsing; they never read runtime variables
-or invoke the runtime evaluator. They and `error` use the same restricted
-expression evaluator. The planned `macro-if` will use it for its condition.
+or invoke the runtime evaluator. They, `error`, and `macro-assert` use the
+same restricted expression evaluator. The planned `macro-if` will use it
+for its condition.
 
 #### `(seq)` as a general expression-list splice
 
@@ -4649,7 +4660,7 @@ The implemented restricted expression language (also intended for
 | `(macro-show ARG)`             | Convert literal syntax to a type-aware string.      |
 | `(macro-str STRING-EXPR…)`     | Concatenate string expressions.                     |
 | `(descend PARSE-TIME-EXPR)`    | Emit the resulting literal.                         |
-| `(macro-get NAME-EXPR)`        | Explicitly look up a name-valued expression.        |
+| `(macro-get KEY-EXPR)`         | Explicitly look up a name or string key.            |
 
 Supported argument-type identifiers are `name`, `s`, `u32`, `i32`, `f32`, and
 `number`. `name` means an unquoted `EXPR_NAME`, **not** the runtime type of a
@@ -4953,6 +4964,37 @@ normal parser failure cleanup releases partial expressions and metadata.
 
 ```
 
+#### `(macro-assert)` for parse-time assertions
+
+`(macro-assert COND [STRING-EXPR…])` requires one numeric parse-time
+condition and accepts zero or more parse-time string expressions as an
+optional diagnostic message. Like runtime `assert`, numeric zero is false
+and nonzero is true, for all three numeric types. The condition and each
+message fragment are resolved once, in encounter order. All fragments
+must be strings even when the condition succeeds; only `and` and `or`
+short-circuit their own operands. Arbitrary runtime expressions are never
+evaluated.
+
+```lisp
+(define "LIMIT" 100)
+(macro-assert (> LIMIT 0))
+(macro-assert (== (macro-get "LIMIT") 100) "Unexpected limit")
+(macro-assert (< LIMIT 10) "Expected less than 10, got " (macro-type s LIMIT))
+; (macro-assert) assertion failed: Expected less than 10, got 100
+```
+
+A successful assertion emits no runtime expressions or metadata. It does
+not itself prevent a subsequent `include-once` declaration. A false
+condition stops parsing with `(macro-assert) assertion failed`, followed by
+`: ` and the concatenated message if any fragment is nonempty. Like
+`error`, the diagnostic is limited by `ERR_MSG_SIZE`, the first embedded
+NUL ends the visible message, and all fragments are still validated.
+Assertions preserve include and expansion traces and participate in normal
+parse-failure cleanup. They are not literal-producing functions and cannot
+be used as restricted value operands or invoked through runtime `call`.
+Unexpanded macros and unselected parse-time branches do not trigger them.
+An ordinary runtime `if` does not suppress a parse-time assertion.
+
 #### **TODO** — Implementation and regression coverage
 
 - [x] Implement variadic `error` with literal strings and substituted string
@@ -4969,8 +5011,8 @@ normal parser failure cleanup releases partial expressions and metadata.
 - [x] Implement `descend` and `macro-str`; verify genuine literal AST output,
       composition, strict string arguments, and allocation cleanup.
 - [x] Support computed definition keys, ordered parameter shadowing, and
-      explicit name indirection with `macro-get`.
-- [ ] Implement `macro-assert` for parse-time assertions.
+      explicit name or string indirection with `macro-get`.
+- [x] Implement `macro-assert` for parse-time assertions.
 - [ ] Design and implement `macro-defer` for cleanup after macro expansion.
 - [ ] Add `macro-env-var-has` and `macro-env-var-read` for parse-time access
       to environment variables (including an optional default for reads).
