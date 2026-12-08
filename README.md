@@ -5173,7 +5173,9 @@ Options:
       --no-print-result          Suppress final-result printing
   -DNAME, -D NAME                Define a compile-time flag (repeatable)
   -DNAME=TYPE:VALUE              Define a compile-time value (last wins)
+  -D NAME=TYPE:VALUE             Define a compile-time value (last wins)
       --define NAME              Long form of -D (also --define=NAME)
+      --define NAME=TYPE:VALUE   Long form of -D (also --define=NAME=TYPE:VALUE)
       --no-source-map            Use expression indices instead of line and column
       --source-context-before N  Show N preceding source lines (default: 3)
       --source-context-before=N  Alternative form of --source-context-before
@@ -5187,6 +5189,12 @@ Options:
       --arr-set NAME IDX VAL     Set an element of a previously defined array
       --freeze NAME              Freeze a previously defined variable or array
   -h, --help                     Display this help and exit
+
+Types: u32, i32, f32, s. Numeric true/false become typed 1/0.
+Array values are separate arguments; --freeze prevents later --arr-set.
+Short flags may be grouped, for example “-ps FILE”; “-s” must be last.
+Only arguments after “--” are forwarded in the script’s “args” array.
+The original “argc”/“argv” remain unchanged.
 ```
 
 `-D` / `--define` flags select parse-time conditional branches without
