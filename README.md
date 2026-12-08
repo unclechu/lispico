@@ -3765,8 +3765,9 @@ Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
 AST macros with optional expansion traces, variadic parse-time `error`,
 `macro-stringify`, `macro-show`, `macro-type`, `macro-str`, `macro-get`,
-`descend`, `seq`, `macro-assert`, the macro predicates, and the restricted
-expression evaluator are implemented. `macro-if` branch selection remains
+`descend`, `seq`, `macro-assert`, `macro-defer`, the macro predicates, and
+the restricted expression evaluator are implemented. `macro-if` branch
+selection remains
 **TODO: design only, not implemented yet**. Hygienic temporary names and
 variadic macro parameters remain possible later extensions.
 
@@ -3790,6 +3791,7 @@ visibly distinct from ordinary runtime calls:
 | **TODO** `(macro-if COND THEN [ELSE])` | Select a branch during parsing.           |
 | `(error [STRING-EXPR…])`               | Stop parsing with a diagnostic.           |
 | `(macro-assert COND [STRING-EXPR…])`   | Require a true condition.                 |
+| `(macro-defer EXPR…)`                  | Splice expressions after macro expansion. |
 | `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal. |
 
 The macro functions and internal parse-time functions are listed separately
@@ -4465,9 +4467,9 @@ source/expansion maps may be optional binary sections.
 ### **TODO** — General parse-time metaprogramming and AST splicing (design)
 
 **Partially implemented.** The literal transformations, `macro-str`,
-`macro-get`, `error`, `macro-assert`, `seq`, `descend`, and the restricted
-expression evaluator are implemented. `macro-if` branch selection remains
-planned. These forms extend the existing one-pass macro, include, and
+`macro-get`, `error`, `macro-assert`, `macro-defer`, `seq`, `descend`, and the
+restricted expression evaluator are implemented. `macro-if` branch selection
+remains planned. These forms extend the existing one-pass macro, include, and
 compile-time definition system. They are **parser operations**, not runtime
 functions. They cannot be invoked through `(call)` and do not remain in the
 final runtime expression table. The existing `(include)`, `(define)`,
@@ -5140,6 +5142,46 @@ be used as restricted value operands or invoked through runtime `call`.
 Unexpanded macros and unselected parse-time branches do not trigger them.
 An ordinary runtime `if` does not suppress a parse-time assertion.
 
+#### `macro-defer` for deferred macro expansion
+
+`(macro-defer EXPR…)` registers zero or more expressions with the current macro
+expansion invocation. Registration emits nothing and does not resolve or
+expand its operands. The source must still satisfy the frontend’s syntax
+rules. An empty registration is a no-op inside an active expansion.
+
+After the ordinary macro body has expanded, deferred blocks run in reverse
+registration order (LIFO), like runtime `defer`. Each block processes its
+expressions in their original source order, like `seq`. Any emitted runtime
+expressions are appended as siblings to the invocation’s output, even if
+the registration appeared inside an ordinary `do` or argument list.
+
+```lisp
+(macro "calculate" (args "a" "b")
+  (define "temporary" (+ a b))
+  (macro-defer (undefine "temporary"))
+  (descend (* temporary 2)))
+
+(expand-macro "calculate" 10 20)
+(macro-assert (macro-not-defined "temporary"))
+; Emits the literal 60 and removes the temporary definition.
+```
+
+Definitions remain global: removing a temporary definition does not restore
+an earlier value. Deferred expressions resolve parameters and definitions
+when they run, including changes made after registration. Each invocation
+has its own stack; nested invocations finish their own defers before
+returning to their caller. A registration encountered through argument
+substitution or an included file belongs to the currently expanding macro.
+Deferred syntax retains its source locations and binding environment; any
+generated includes use the invocation’s expansion context.
+
+Registration outside an active macro or while its own stack is being drained
+is a parse-time error. A deferred expression may expand a nested macro with
+its own defers. Unselected branches do not register defers. If the body or a
+deferred expression fails, parsing stops immediately, remaining defers are
+not expanded, and all owned temporary storage is wiped and freed. No runtime
+defer entries or runtime scopes are created by registration.
+
 #### **TODO** — Implementation and regression coverage
 
 - [x] Implement variadic `error` with literal strings and substituted string
@@ -5160,7 +5202,8 @@ An ordinary runtime `if` does not suppress a parse-time assertion.
 - [x] Implement `macro-assert` for parse-time assertions.
 - [x] Resolve all macro function operands dynamically, emit definition
       predicates directly, and provide overridable initial booleans.
-- [ ] Design and implement `macro-defer` for cleanup after macro expansion.
+- [x] Implement `macro-defer` with invocation-local LIFO ordering, late
+      resolution, appended expressions, and failure cleanup.
 - [x] Add `macro-env-var-has` and `macro-env-var-read` for parse-time access
       to environment variables (including an optional default for reads).
 - [x] Restricted parse-time arithmetic and initial numeric constants.

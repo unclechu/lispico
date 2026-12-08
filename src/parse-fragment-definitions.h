@@ -119,6 +119,8 @@ typedef struct MacroBinding {
   struct MacroBinding *next; // Next binding of this invocation, not the outer environment.
 } MacroBinding;
 
+typedef struct MacroDeferScope MacroDeferScope;
+
 // One active expansion on the parser’s expansion stack. If `outer` expands
 // `(expand-macro "inner" x)`, inner’s frame points back to outer’s frame.
 // This stack detects recursion through macro bodies and bounds expansion depth.
@@ -129,7 +131,25 @@ typedef struct MacroExpansionFrame {
   const MacroDefinition *macro; // Definition being expanded, or NULL for an argument frame.
   const struct MacroExpansionFrame *previous; // Next outer active frame.
   const MacroExpansionTrace *trace; // Registry-owned provenance, if source mapping is enabled.
+  MacroDeferScope *defer_scope; // Actual invocation, even during argument substitution.
 } MacroExpansionFrame;
+
+// One LIFO registration owns a copy of the deferred syntax, but borrows the
+// bindings of the invocation or its callers. These outlive deferred expansion.
+// The frame snapshot preserves recursion checks and provenance of substituted
+// argument syntax without retaining a pointer to a temporary argument frame.
+// Its previous frame belongs to the caller, which is still on the C stack.
+typedef struct MacroDeferredRegistration {
+  MacroNode *body;
+  const MacroBinding *bindings;
+  MacroExpansionFrame frame;
+  struct MacroDeferredRegistration *next;
+} MacroDeferredRegistration;
+
+struct MacroDeferScope {
+  MacroDeferredRegistration *first;
+  bool exiting;
+};
 
 typedef struct {
   Interpreter *interpreter;

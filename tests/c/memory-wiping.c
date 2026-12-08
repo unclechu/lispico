@@ -290,6 +290,9 @@ static void check_saved_locals(Interpreter *interpreter, bool fail) {
 }
 
 static const char metadata_source[] =
+  "(macro \"cleanup\" (args \"key\") (macro-defer (undefine key)) "
+  "(macro-defer (macro-assert (== (macro-get key) \"owned\"))) "
+  "(define key (macro-str \"own\" \"ed\"))) (expand-macro \"cleanup\" \"TEMPORARY\") "
   "(macro-assert (== (macro-str-char (macro-str \"a\" \"b\") (+ 0 1)) 98)) "
   "(macro-assert (xor (not 0) 0)) "
   "(undefine \"HOST\") (define \"HOST\") (undefine \"HOST\") "
@@ -461,6 +464,18 @@ int main(void) {
     const char *source;
     const char *expected;
   } error_sources[] = {
+    {
+      "(macro \"abort\" (args) (macro-defer (macro-str \"owned\" \" string\")) "
+      "(macro-defer (undefine \"TEMP\")) (define \"TEMP\" \"owned\") (error \"body failure\")) "
+      "(expand-macro \"abort\")",
+      "body failure"
+    },
+    {
+      "(macro \"abort\" (args \"x\") (macro-defer (error \"older\")) "
+      "(macro-defer x (error \"deferred failure\") (error \"later\")) 42) "
+      "(expand-macro \"abort\" (macro-str \"owned\" \" string\"))",
+      "deferred failure"
+    },
     {
       "(macro-str-char (macro-str \"owned\" \" string\") 99)",
       "string index is out of bounds"

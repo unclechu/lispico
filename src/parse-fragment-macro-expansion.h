@@ -1838,6 +1838,89 @@ static bool emit_macro_splice(
   return success;
 }
 
+// Release one registration, including any partially cloned syntax. Bindings
+// and expansion traces remain owned by the invocation and source registry.
+static void free_macro_defer(MacroDeferredRegistration *registration) {
+  free_macro_nodes(registration->body);
+  wipe_memory(registration, sizeof(*registration));
+  free(registration);
+}
+
+static void clear_macro_defers(MacroDeferScope *scope) {
+  while (scope->first != NULL) {
+    MacroDeferredRegistration *registration = scope->first;
+    scope->first = registration->next;
+    free_macro_defer(registration);
+  }
+}
+
+// Register a delayed splice such as `(macro-defer (undefine key))`. Copy raw
+// syntax without substituting parameters: the value of `key` may change before
+// the invocation exits. In particular, syntax from an included file may be
+// freed before this registration runs.
+static bool register_macro_defer(
+  Parser *parser,
+  const MacroNode *body,
+  const MacroBinding *bindings,
+  const MacroExpansionFrame *active
+) {
+  if (active == NULL || active->defer_scope == NULL)
+    return parser_fail(parser, "(macro-defer) requires an active macro expansion");
+  MacroDeferScope *scope = active->defer_scope;
+  if (scope->exiting)
+    return parser_fail(parser, "(macro-defer) cannot register while the macro is exiting");
+  if (body == NULL) return true;
+
+  MacroDeferredRegistration *registration = malloc(sizeof(*registration));
+  if (registration == NULL)
+    return parser_fail(parser, "Unable to allocate macro defer registration");
+  *registration = (MacroDeferredRegistration) {
+    .bindings = bindings,
+    .frame = *active,
+  };
+
+  // Clone siblings in source order. The cloning helper copies one subtree
+  // at a time; NULL bindings deliberately prevent early substitution.
+  MacroNode **tail = &registration->body;
+  for (const MacroNode *child = body; child != NULL; child = child->next) {
+    if (!clone_macro_syntax(parser, child, NULL, NULL, tail)) {
+      free_macro_defer(registration);
+      return false;
+    }
+    tail = &(*tail)->next;
+  }
+
+  // Publish only the fully constructed registration. Each block is one LIFO
+  // entry, rather than reversing its individual expressions.
+  registration->next = scope->first;
+  scope->first = registration;
+  return true;
+}
+
+// Run deferred blocks after the body, while its bindings are still alive.
+// If a block fails, stop immediately; the caller frees this registration and
+// all remaining ones without expanding any further syntax.
+static bool emit_macro_defers(
+  Parser *parser,
+  MacroDeferScope *scope,
+  ParsedExpressions *result
+) {
+  scope->exiting = true;
+  while (scope->first != NULL) {
+    MacroDeferredRegistration *registration = scope->first;
+    if (!emit_macro_splice(
+      parser,
+      registration->body,
+      registration->bindings,
+      &registration->frame,
+      result
+    )) return false;
+    scope->first = registration->next;
+    free_macro_defer(registration);
+  }
+  return true;
+}
+
 // Preserve expansion sites while unwinding parser errors. The innermost site
 // is appended first; source registry buffers remain owned by the host.
 // For a failing inner expansion called from an outer macro, append the
@@ -1921,6 +2004,7 @@ static bool expand_macro(
   // Each binding borrows its argument and the caller’s environment. For
   // `(expand-macro "inner" x)` in an outer template, `x` may be resolved later
   // using `caller_bindings` rather than inner’s newly constructed bindings.
+  MacroDeferScope defer_scope = {0};
   MacroBinding *bindings = NULL;
   const MacroParameter *parameter = definition->parameters;
   const MacroNode *argument = arguments;
@@ -1968,6 +2052,7 @@ static bool expand_macro(
     .macro = definition,
     .previous = active,
     .trace = trace,
+    .defer_scope = &defer_scope,
   };
   *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
   // Emit every body expression in order and splice its result into the output.
@@ -1981,6 +2066,10 @@ static bool expand_macro(
     body = body->next;
   }
 
+  // Deferred splices append to this invocation’s output, not to the list in
+  // which they were registered. Late lookup uses the still-active bindings.
+  if (!emit_macro_defers(parser, &defer_scope, result)) goto fail;
+
   // Only free the temporary bindings here; the definition and argument trees
   // still belong to their original owners.
   while (bindings != NULL) {
@@ -1992,6 +2081,8 @@ static bool expand_macro(
   return true;
 
   fail:
+    // Fatal parse errors discard pending operations before releasing bindings.
+    clear_macro_defers(&defer_scope);
     record_macro_parse_trace(parser, call_location);
     while (bindings != NULL) {
       MacroBinding *next = bindings->next;
@@ -2128,6 +2219,7 @@ static bool emit_macro_node(
         .macro = NULL,
         .previous = active != NULL ? active->previous : NULL,
         .trace = active != NULL ? active->trace : NULL,
+        .defer_scope = active != NULL ? active->defer_scope : NULL,
       };
       return emit_macro_node(
         parser,
@@ -2152,6 +2244,12 @@ static bool emit_macro_node(
       resolved_head->kind == EXPR_NAME &&
       strcmp(resolved_head->text, "seq") == 0
     ) return emit_macro_splice(parser, head->next, bindings, active, result);
+
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "macro-defer") == 0
+    ) return register_macro_defer(parser, head->next, bindings, active);
 
     if (
       resolved_head != NULL &&
