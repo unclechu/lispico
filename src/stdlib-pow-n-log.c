@@ -2,17 +2,14 @@
 
 #include "stdlib-pow-n-log.h"
 #include "stdlib-validation-utils.h"
-#include "symbol-error.h"
-#include "wipe-memory.h"
-#include "evaluate.h"
+#include "numeric-operations.h"
 
 // (pow) — Raise a numeric value to a power, preserving its type
-Datum std_pow(Interpreter *interpreter, const Datum *args, size_t argc) {
+Datum calculate_pow(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
   Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
   const char fn_name[] = "pow";
 
-  if (!validate_two_same_type_variables_inputs(interpreter, fn_name, &fail_msg, args, argc))
+  if (!check_two_same_type_variables_inputs(fn_name, fail_msg, args, argc))
     return return_value;
 
   Value value = { .type = args[0].as.value.type };
@@ -106,7 +103,7 @@ Datum std_pow(Interpreter *interpreter, const Datum *args, size_t argc) {
     }
 
     default:
-      report_unexpected_value_type(interpreter, fn_name, &fail_msg, value.type);
+      describe_unexpected_value_type(fn_name, fail_msg, value.type);
       return return_value;
   }
 
@@ -114,39 +111,44 @@ Datum std_pow(Interpreter *interpreter, const Datum *args, size_t argc) {
   return return_value;
 
   negative_exponent:
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) integer exponent must be non-negative", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) integer exponent must be non-negative", fn_name);
     goto fail;
 
   out_of_range:
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) result exceeds the numeric type range", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) result exceeds the numeric type range", fn_name);
     goto fail;
 
   invalid_value:
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid floating-point input or result", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) invalid floating-point input or result", fn_name);
     goto fail;
 
   fail:
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
 // (sqrt) — Square root
-Datum std_sqrt(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_f32_math(interpreter, args, argc, "sqrt", sqrtf);
+Datum calculate_sqrt(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_f32_math(fail_msg, args, argc, "sqrt", sqrtf);
 }
 
 // (log) — Natural logarithm
-Datum std_log(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_f32_math(interpreter, args, argc, "log", logf);
+Datum calculate_log(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_f32_math(fail_msg, args, argc, "log", logf);
 }
 
 // (log10) — Base-10 logarithm
-Datum std_log10(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_f32_math(interpreter, args, argc, "log10", log10f);
+Datum calculate_log10(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_f32_math(fail_msg, args, argc, "log10", log10f);
 }
 
 // (exp) — Exponential function
-Datum std_exp(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_f32_math(interpreter, args, argc, "exp", expf);
+Datum calculate_exp(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_f32_math(fail_msg, args, argc, "exp", expf);
 }
+
+// Runtime adapters report the shared diagnostic in the evaluation context.
+DEFINE_NUMERIC_RUNTIME_WRAPPER(pow)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(sqrt)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(log)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(log10)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(exp)

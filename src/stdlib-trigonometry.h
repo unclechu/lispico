@@ -2,6 +2,7 @@
 
 #include "stdlib-macros.h"
 #include "symbol.h"
+#include "numeric-constants.h"
 
 ADD_STDLIB_FN_TYPE_DEF(std_sin);
 ADD_STDLIB_FN_TYPE_DEF(std_cos);
@@ -22,6 +23,4 @@ ADD_STDLIB_FN_TYPE_DEF(std_hypot);
   ADD_FN_SYMBOL("atan2", std_atan2); \
   ADD_FN_SYMBOL("hypot", std_hypot); \
   \
-  /* Mathematical constants */ \
-  ADD_VAR_SYMBOL("pi", TYPE_F32, f32, 3.14159265358979323846f); \
-  ADD_VAR_SYMBOL("e", TYPE_F32, f32, 2.71828182845904523536f);
+  MATHEMATICAL_CONSTANTS(ADD_VAR_SYMBOL)

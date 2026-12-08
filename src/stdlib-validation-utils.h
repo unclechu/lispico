@@ -59,3 +59,45 @@ Datum std_unary_f32_math(
   const char *fn_name,
   float (*operation)(float)
 );
+
+// Shared validation without interpreter state or reporting side effects.
+bool check_argc(
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  size_t wanted_argc,
+  size_t argc
+);
+
+void describe_unexpected_value_type(
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  ValueType type
+);
+
+bool check_two_same_type_variables_inputs(
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  const Datum *args,
+  size_t argc
+);
+
+bool check_nonzero_divisor(
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  const Datum *args
+);
+
+bool check_unary_numeric_input(
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  const Datum *args,
+  size_t argc
+);
+
+Datum calculate_unary_f32_math(
+  char (*fail_msg)[ERR_MSG_SIZE],
+  const Datum *args,
+  size_t argc,
+  const char *fn_name,
+  float (*operation)(float)
+);

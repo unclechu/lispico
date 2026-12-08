@@ -2,17 +2,14 @@
 
 #include "stdlib-numeric-fns.h"
 #include "stdlib-validation-utils.h"
-#include "symbol-error.h"
-#include "wipe-memory.h"
-#include "evaluate.h"
+#include "numeric-operations.h"
 
 // (abs) — Absolute value of a numeric value
-Datum std_abs(Interpreter *interpreter, const Datum *args, size_t argc) {
+Datum calculate_abs(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
   Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
   const char fn_name[] = "abs";
 
-  if (!validate_unary_numeric_input(interpreter, fn_name, &fail_msg, args, argc))
+  if (!check_unary_numeric_input(fn_name, fail_msg, args, argc))
     return return_value;
 
   Value value = args[0].as.value;
@@ -22,7 +19,7 @@ Datum std_abs(Interpreter *interpreter, const Datum *args, size_t argc) {
 
     case TYPE_I32:
       if (value.as.i32 == INT32_MIN) {
-        snprintf(fail_msg, sizeof(fail_msg), "(%s) result exceeds i32 range", fn_name);
+        snprintf(*fail_msg, sizeof(*fail_msg), "(%s) result exceeds i32 range", fn_name);
         goto fail;
       }
       if (value.as.i32 < 0) value.as.i32 = -value.as.i32;
@@ -34,7 +31,7 @@ Datum std_abs(Interpreter *interpreter, const Datum *args, size_t argc) {
       break;
 
     default:
-      report_unexpected_value_type(interpreter, fn_name, &fail_msg, value.type);
+      describe_unexpected_value_type(fn_name, fail_msg, value.type);
       return return_value;
   }
 
@@ -42,28 +39,25 @@ Datum std_abs(Interpreter *interpreter, const Datum *args, size_t argc) {
   return return_value;
 
   invalid_value:
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects a finite numeric value", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects a finite numeric value", fn_name);
     goto fail;
 
   fail:
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
 // Select the minimum or maximum of one or more numeric values.
-static Datum std_minmax_generic(
-  Interpreter *interpreter,
+static Datum calculate_minmax_generic(
+  char (*fail_msg)[ERR_MSG_SIZE],
   const Datum *args,
   size_t argc,
   const char *fn_name,
   bool is_min
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
 
   if (argc == 0) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects at least 1 argument", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects at least 1 argument", fn_name);
     goto fail;
   }
 
@@ -91,8 +85,8 @@ static Datum std_minmax_generic(
 
     if (current.type != selected.type) {
       snprintf(
-        fail_msg,
-        sizeof(fail_msg),
+        *fail_msg,
+        sizeof(*fail_msg),
         "(%s) expects all arguments to be of the same type",
         fn_name
       );
@@ -126,50 +120,47 @@ static Datum std_minmax_generic(
 
   invalid_value:
     snprintf(
-      fail_msg,
-      sizeof(fail_msg),
+      *fail_msg,
+      sizeof(*fail_msg),
       "(%s) expects finite numeric values (u32, i32, or f32)",
       fn_name
     );
     goto fail;
 
   fail:
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
 // (min) — Return the smallest of one or more values
-Datum std_min(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_minmax_generic(interpreter, args, argc, "min", true);
+Datum calculate_min(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_minmax_generic(fail_msg, args, argc, "min", true);
 }
 
 // (max) — Return the largest of one or more values
-Datum std_max(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_minmax_generic(interpreter, args, argc, "max", false);
+Datum calculate_max(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_minmax_generic(fail_msg, args, argc, "max", false);
 }
 
 // (clamp VALUE MIN MAX) — Restrict a numeric value to an inclusive range
-Datum std_clamp(Interpreter *interpreter, const Datum *args, size_t argc) {
+Datum calculate_clamp(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
   Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
   const char fn_name[] = "clamp";
 
-  if (!validate_argc(interpreter, fn_name, &fail_msg, 3, argc)) return return_value;
+  if (!check_argc(fn_name, fail_msg, 3, argc)) return return_value;
 
   if (
     args[0].kind != SYM_VARIABLE ||
     args[1].kind != SYM_VARIABLE ||
     args[2].kind != SYM_VARIABLE
   ) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects three numeric values", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects three numeric values", fn_name);
     goto fail;
   }
 
   ValueType type = args[0].as.value.type;
 
   if (type != args[1].as.value.type || type != args[2].as.value.type) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects all arguments of the same type", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects all arguments of the same type", fn_name);
     goto fail;
   }
 
@@ -209,7 +200,7 @@ Datum std_clamp(Interpreter *interpreter, const Datum *args, size_t argc) {
     }
 
     default:
-      report_unexpected_value_type(interpreter, fn_name, &fail_msg, type);
+      describe_unexpected_value_type(fn_name, fail_msg, type);
       return return_value;
   }
 
@@ -217,15 +208,19 @@ Datum std_clamp(Interpreter *interpreter, const Datum *args, size_t argc) {
   return return_value;
 
   invalid_value:
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects finite numeric values", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects finite numeric values", fn_name);
     goto fail;
 
   invalid_range:
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) minimum exceeds maximum", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) minimum exceeds maximum", fn_name);
     goto fail;
 
   fail:
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
+
+// Runtime adapters report the shared diagnostic in the evaluation context.
+DEFINE_NUMERIC_RUNTIME_WRAPPER(abs)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(min)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(max)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(clamp)

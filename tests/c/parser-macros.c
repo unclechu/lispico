@@ -628,7 +628,7 @@ int main(void) {
     );
     check_parse_failure(
       &interpreter,
-      "(macro-assert (+ 1 2))",
+      "(macro-assert (str-len \"abc\"))",
       "Unsupported parse-time expression",
       mapped
     );
@@ -751,7 +751,7 @@ int main(void) {
     );
     check_parse_failure(
       &interpreter,
-      "\"partial\" (define \"X\" (+ 1 2))",
+      "\"partial\" (define \"X\" (str-len \"abc\"))",
       "(define) expects a parse-time literal value",
       mapped
     );
@@ -1199,7 +1199,7 @@ int main(void) {
       "(assert (descend (and 2 -1 0.5)))\n"
       "(assert (== (descend (and 1 0 (error \"unreachable\"))) 0))\n"
       "(assert (descend (or 0 -1 (macro-type-is unknown u32))))\n"
-      "(assert (descend (or 1 (== 1 1.0) (+ 1 2))))\n"
+      "(assert (descend (or 1 (== 1 1.0) (str-len \"abc\"))))\n"
       "(assert (== (descend (and 0 (macro-type u32 -1))) 0))\n"
       "(assert (descend (or 1 (define \"UNREACHABLE\"))))\n"
       "(assert (descend (macro-not-defined \"UNREACHABLE\")))\n"
@@ -1297,7 +1297,7 @@ int main(void) {
       "(assert (expand-macro \"kind\" -1 i32))\n"
       "(assert (expand-macro \"kind\" 0.5 f32))\n"
       "(assert (expand-macro \"not-kind\" foo u32))\n"
-      "(assert (expand-macro \"not-kind\" (+ 1 2) u32))\n"
+      "(assert (expand-macro \"not-kind\" (str-len \"abc\") u32))\n"
       "(assert (expand-macro \"kind\" (descend (== 1 1)) u32))\n"
       "(assert (expand-macro \"forward-kind\" 1000))\n"
       "(macro \"equal\" (args \"a\" \"b\") (descend (== a b)))\n"
@@ -1448,7 +1448,7 @@ int main(void) {
     );
     check_parse_failure(
       &interpreter,
-      "(instruction \"partial\" \"data\") \"partial\" (descend (+ 1 2))",
+      "(instruction \"partial\" \"data\") \"partial\" (descend (str-len \"abc\"))",
       "Unsupported parse-time expression",
       mapped
     );
@@ -1484,7 +1484,7 @@ int main(void) {
     );
     check_parse_failure(
       &interpreter,
-      "(instruction \"partial\" \"data\") \"partial\" (descend (or 0 (+ 1 2)))",
+      "(instruction \"partial\" \"data\") \"partial\" (descend (or 0 (str-len \"abc\")))",
       "Unsupported parse-time expression",
       mapped
     );
@@ -1611,7 +1611,7 @@ int main(void) {
       "(macro \"invoke-literal\" (args \"op\" \"arg\") (op arg))\n"
       "(assert (== (expand-macro \"invoke-literal\" macro-show foo) \"TYPE_NAME(foo)\"))\n"
       "(when-defined \"OFF\" (macro-type u32 -1))\n"
-      "(macro \"unused-literal\" (args) (macro-show (+ 1 2)))\n"
+      "(macro \"unused-literal\" (args) (macro-show (str-len \"abc\")))\n"
       "(assert (== (macro-type u32 123) (type u32 123)))\n"
       "(assert (== (macro-type i32 123) (type i32 123)))\n"
       "(assert (== (macro-type f32 123) (type f32 123)))\n"
@@ -1646,9 +1646,19 @@ int main(void) {
     check_parse_failure(&interpreter, "(macro-type u32 4294967296.0)", "out of range", mapped);
     check_parse_failure(&interpreter, "(macro-type i32 \"bad\")", "invalid numeric string", mapped);
     check_parse_failure(&interpreter, "(macro-type f32 \"1e999\")", "out of range", mapped);
-    check_parse_failure(&interpreter, "(macro-stringify (+ 1 2))", "expects a literal", mapped);
+    check_parse_failure(
+      &interpreter,
+      "(macro-stringify (str-len \"abc\"))",
+      "expects a literal",
+      mapped
+    );
     check_parse_failure(&interpreter, "(macro-show (str \"x\"))", "expects a literal", mapped);
-    check_parse_failure(&interpreter, "(macro-type i32 (+ 1 2))", "expects a scalar literal", mapped);
+    check_parse_failure(
+      &interpreter,
+      "(macro-type i32 (str-len \"abc\"))",
+      "expects a scalar literal",
+      mapped
+    );
     check_parse_failure(&interpreter, "(macro-show (error \"must not execute\"))", "expects a literal", mapped);
     check_parse_failure(&interpreter, "(error (macro-type i32 1))", "arguments must be parse-time strings", mapped);
     check_parse_failure(&interpreter, "(error \"a\\0b\" (macro-type u32 -1))", "out of range", mapped);

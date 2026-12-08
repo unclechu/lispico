@@ -2,6 +2,7 @@
 #pragma once
 
 #include "parse-fragment-definitions.h"
+#include "numeric-constants.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -29,35 +30,72 @@ static const ParseTimeValue default_parse_time_value = {
 // separate identifier outside the current runtime type enumeration.
 #define PARSE_TIME_TYPE_NAME 100u
 
+// Keep the binary value, not a decimal spelling. In particular, subnormal
+// constants and non-finite arithmetic results need not pass the source lexer.
+static ParseTimeValue parse_time_numeric_value(Value value) {
+  ParseTimeValue result = {0};
+  switch (value.type) {
+    case TYPE_U32:
+      result.kind = EXPR_U32;
+      result.data = value.as.u32;
+      break;
+    case TYPE_I32:
+      result.kind = EXPR_I32;
+      memcpy(&result.data, &value.as.i32, sizeof(result.data));
+      break;
+    case TYPE_F32:
+      result.kind = EXPR_F32;
+      memcpy(&result.data, &value.as.f32, sizeof(result.data));
+      break;
+    default: break;
+  }
+  return result;
+}
+
 // These initial definitions precede every explicit host or source definition.
 // They have generation zero, like host entries, but explicit host entries
 // win when both supply the same name. Immutable storage avoids modifying or
 // allocating a caller’s definition list.
-static const ParseTimeValue* find_builtin_parse_time_definition(const char *name) {
+static const ParseTimeValue* find_builtin_parse_time_definition(
+  const char *name,
+  ParseTimeValue *numeric
+) {
+  #define NUMERIC_CONSTANT_ENTRY(key, type_id, member, val) \
+    { .name = key, .value = { .type = type_id, .as.member = val } },
   static const struct {
     const char *name;
-    ParseTimeValue value;
+    Value value;
   } definitions[] = {
-    { .name = "u32", .value = { .kind = EXPR_U32, .data = TYPE_U32 } },
-    { .name = "i32", .value = { .kind = EXPR_U32, .data = TYPE_I32 } },
-    { .name = "f32", .value = { .kind = EXPR_U32, .data = TYPE_F32 } },
-    { .name = "s", .value = { .kind = EXPR_U32, .data = TYPE_STRING } },
-    { .name = "name", .value = { .kind = EXPR_U32, .data = PARSE_TIME_TYPE_NAME } },
-    { .name = "true", .value = { .kind = EXPR_U32, .data = 1u } },
-    { .name = "false", .value = { .kind = EXPR_U32, .data = 0u } },
+    NUMERIC_CONSTANT_ENTRY("u32", TYPE_U32, u32, TYPE_U32)
+    NUMERIC_CONSTANT_ENTRY("i32", TYPE_U32, u32, TYPE_I32)
+    NUMERIC_CONSTANT_ENTRY("f32", TYPE_U32, u32, TYPE_F32)
+    NUMERIC_CONSTANT_ENTRY("s", TYPE_U32, u32, TYPE_STRING)
+    NUMERIC_CONSTANT_ENTRY("name", TYPE_U32, u32, PARSE_TIME_TYPE_NAME)
+    NUMERIC_CONSTANT_ENTRY("true", TYPE_U32, u32, 1u)
+    NUMERIC_CONSTANT_ENTRY("false", TYPE_U32, u32, 0u)
+    NUMERIC_BOUNDARY_CONSTANTS(NUMERIC_CONSTANT_ENTRY)
+    MATHEMATICAL_CONSTANTS(NUMERIC_CONSTANT_ENTRY)
   };
+  #undef NUMERIC_CONSTANT_ENTRY
+
+  // The caller supplies scratch storage for the bit representation of a
+  // typed C constant. No shared mutable state or allocation is necessary.
   for (size_t i = 0; i < (sizeof(definitions) / sizeof(definitions[0])); i++) {
-    if (strcmp(definitions[i].name, name) == 0) return &definitions[i].value;
+    if (strcmp(definitions[i].name, name) == 0) {
+      *numeric = parse_time_numeric_value(definitions[i].value);
+      return numeric;
+    }
   }
   return NULL;
 }
 
 static const ParseTimeValue* find_initial_definition(
   const ParseTimeDefinitionContext *context,
-  const char *name
+  const char *name,
+  ParseTimeValue *numeric
 ) {
   // Like repeated `-D` options, later host entries override earlier ones.
-  const ParseTimeValue *value = find_builtin_parse_time_definition(name);
+  const ParseTimeValue *value = find_builtin_parse_time_definition(name, numeric);
   for (
     const ParseTimeDefinition *definition = context->host;
     definition != NULL;
@@ -83,14 +121,19 @@ static const SourceDefinition* find_source_definition(const Parser *parser, cons
 
 // A source override may replace an initial value or explicitly mask its presence.
 // A numeric zero or an empty string still constitutes a defined value.
-static const ParseTimeValue* find_parse_time_definition(const Parser *parser, const char *name) {
+static const ParseTimeValue* find_parse_time_definition(
+  const Parser *parser,
+  const char *name,
+  ParseTimeValue *numeric
+) {
   const SourceDefinition *definition = find_source_definition(parser, name);
   if (definition != NULL) return definition->defined ? &definition->value : NULL;
-  return find_initial_definition(parser->definitions, name);
+  return find_initial_definition(parser->definitions, name, numeric);
 }
 
 static bool flag_is_defined(const Parser *parser, const char *name) {
-  return find_parse_time_definition(parser, name) != NULL;
+  ParseTimeValue numeric = {0};
+  return find_parse_time_definition(parser, name, &numeric) != NULL;
 }
 
 static void free_source_definition(SourceDefinition *definition) {
@@ -140,7 +183,8 @@ static bool set_parse_time_definition(
   while (*link != NULL && strcmp((*link)->name, name) != 0)
     link = &(*link)->next;
   SourceDefinition *previous = *link;
-  const ParseTimeValue *initial = find_initial_definition(context, name);
+  ParseTimeValue numeric = {0};
+  const ParseTimeValue *initial = find_initial_definition(context, name, &numeric);
 
   // Every successful `define` establishes a new binding order, even when
   // the value is identical to the previous or initial value. Otherwise

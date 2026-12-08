@@ -15,6 +15,7 @@
 #include "symbol-print.h"
 #include "value-conversion.h"
 #include "stdlib-comparisons.h"
+#include "numeric-operations.h"
 
 // A hack to deal with the warnings for `static` signatures without definition.
 #ifdef PARSE_IMPLEMENTATION
@@ -531,7 +532,7 @@ static bool resolve_condition_operand(
     node != NULL &&
     node->kind == EXPR_NAME &&
     find_macro_binding(bindings, node->text) == NULL &&
-    find_parse_time_definition(parser, node->text) == NULL
+    !flag_is_defined(parser, node->text)
   ) return parser_fail(parser, "Unbound macro parameter or undefined compile-time name");
 
   return resolve_macro_literal(
@@ -1065,6 +1066,77 @@ static bool resolve_definition_value(
   return success;
 }
 
+// Resolve every arithmetic operand from left to right, then use the same
+// calculation and validation as runtime. Temporary argument storage is sized
+// from the source rather than limited by `EVAL_ARG_CAPACITY`.
+static bool evaluate_macro_numeric_function(
+  Parser *parser,
+  const MacroNode *node,
+  NumericFunction function,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  size_t argc = 0;
+  const MacroNode *first = node->first_child->next;
+  for (const MacroNode *argument = first; argument != NULL; argument = argument->next) {
+    if (argc >= (SIZE_MAX / sizeof(Datum)))
+      return parser_fail(parser, "Parse-time arithmetic argument storage exceeds allocation limit");
+    argc++;
+  }
+
+  Datum *args = NULL;
+  if (argc != 0) {
+    args = calloc(argc, sizeof(*args));
+    if (args == NULL)
+      return parser_fail(parser, "Unable to allocate parse-time arithmetic arguments");
+  }
+
+  MacroLiteral operand = {0};
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  bool success = false;
+  size_t index = 0;
+  for (const MacroNode *argument = first; argument != NULL; argument = argument->next) {
+    // Resolve the operand one level deeper. Even a variadic operation
+    // resolves all its operands before the shared calculation runs.
+    if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &operand))
+      goto cleanup;
+
+    Value value = macro_scalar_value(&operand.node);
+    // A name has no runtime ValueType, so macro_scalar_value represents it
+    // as TYPE_VOID for rejection by numeric validation. A string’s type is
+    // enough for that validation; never retain its borrowed backing storage.
+    args[index].kind = SYM_VARIABLE;
+    if (value.type == TYPE_STRING)
+      args[index].as.value.type = TYPE_STRING;
+    else
+      args[index].as.value = value;
+    index++;
+    clean_macro_literal(&operand);
+  }
+
+  Datum calculated = function(args, argc, &fail_msg);
+  if (calculated.kind != SYM_VARIABLE) {
+    parser_fail(parser, fail_msg);
+    goto cleanup;
+  }
+
+  // Materialize the exact bits and generate canonical numeric spelling.
+  // No decimal round trip is needed, even for infinity or NaN.
+  ParseTimeValue value = parse_time_numeric_value(calculated.as.value);
+  success = resolve_definition_value(parser, node, &value, result);
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&operand);
+    if (args != NULL) {
+      wipe_memory(args, argc * sizeof(*args));
+      free(args);
+    }
+    wipe_memory(fail_msg, sizeof(fail_msg));
+    return success;
+}
+
 // Resolve a name or string-valued expression, then look up its text as a key.
 // E.g. `(macro-get "foo")` looks up `foo` directly, while `(macro-get target)`
 // resolves `target` first. The result is a snapshot, not another indirection.
@@ -1106,7 +1178,7 @@ static bool get_macro_value(
   reference.location = node->location;
   if (
     find_macro_binding(bindings, reference.text) == NULL &&
-    find_parse_time_definition(parser, reference.text) == NULL
+    !flag_is_defined(parser, reference.text)
   ) {
     parser_fail(parser, "(macro-get) references an undefined compile-time name");
     goto cleanup;
@@ -1175,7 +1247,8 @@ static bool resolve_macro_literal_impl(
     // initializer must resolve to an existing value, including when forwarded
     // through one or more macro parameters.
     // Use `(macro-type name "foo")` to construct a literal name instead.
-    const ParseTimeValue *value = find_parse_time_definition(parser, node->text);
+    ParseTimeValue numeric = {0};
+    const ParseTimeValue *value = find_parse_time_definition(parser, node->text, &numeric);
     if (value != NULL) return resolve_definition_value(parser, node, value, result);
     if (mode == MACRO_LITERAL_DEFINITION_VALUE)
       return parser_fail(parser, "(define) references an undefined compile-time name");
@@ -1232,6 +1305,9 @@ static bool resolve_macro_literal_impl(
       ScalarComparison operation = macro_comparison_operation(name);
       if (operation != SCALAR_COMPARISON_NONE)
         return evaluate_macro_comparison(parser, node, operation, bindings, depth, result);
+      NumericFunction numeric = find_numeric_function(name);
+      if (numeric != NULL)
+        return evaluate_macro_numeric_function(parser, node, numeric, bindings, depth, result);
     }
     if (mode == MACRO_LITERAL_CLASSIFY_SYNTAX) {
       // An ordinary call has no supported literal kind, even if its runtime

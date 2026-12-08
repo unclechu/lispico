@@ -15,8 +15,7 @@ bool validate_symbol_mutable(
 }
 
 // Validate exact amount of arguments
-bool validate_argc(
-  Interpreter *interpreter,
+bool check_argc(
   const char *fn_name,
   char (*fail_msg)[ERR_MSG_SIZE],
   size_t wanted_argc,
@@ -43,14 +42,12 @@ bool validate_argc(
       argc
     );
   }
-  report_evaluation_failure(interpreter, *fail_msg);
-  wipe_memory(*fail_msg, sizeof(*fail_msg));
+
   return false;
 }
 
-// Report receiving unexpected value type
-void report_unexpected_value_type(
-  Interpreter *interpreter,
+// Describe an unexpected value type
+void describe_unexpected_value_type(
   const char *fn_name,
   char (*fail_msg)[ERR_MSG_SIZE],
   ValueType type
@@ -62,24 +59,19 @@ void report_unexpected_value_type(
     fn_name,
     show_ValueType(type)
   );
-  report_evaluation_failure(interpreter, *fail_msg);
-  wipe_memory(*fail_msg, sizeof(*fail_msg));
 }
 
-// Validate arithmetic inputs and report failure if validation fails
-bool validate_two_same_type_variables_inputs(
-  Interpreter *interpreter,
+// Validate arithmetic inputs without reporting to the runtime evaluator
+bool check_two_same_type_variables_inputs(
   const char *fn_name,
   char (*fail_msg)[ERR_MSG_SIZE],
   const Datum *args,
   size_t argc
 ) {
-  if (!validate_argc(interpreter, fn_name, fail_msg, 2, argc)) {
+  if (!check_argc(fn_name, fail_msg, 2, argc)) {
     return false;
   } else if (args[0].kind != SYM_VARIABLE || args[1].kind != SYM_VARIABLE) {
     snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects two values, not arrays", fn_name);
-    report_evaluation_failure(interpreter, *fail_msg);
-    wipe_memory(*fail_msg, sizeof(*fail_msg));
     return false;
   } else if (args[0].as.value.type != args[1].as.value.type) {
     snprintf(
@@ -90,17 +82,14 @@ bool validate_two_same_type_variables_inputs(
       show_ValueType(args[0].as.value.type),
       show_ValueType(args[1].as.value.type)
     );
-    report_evaluation_failure(interpreter, *fail_msg);
-    wipe_memory(*fail_msg, sizeof(*fail_msg));
     return false;
   } else {
     return true;
   }
 }
 
-// Assuming both arguments are already validated with `validate_two_same_type_variables_inputs`
-bool validate_nonzero_divisor(
-  Interpreter *interpreter,
+// Assuming both arguments are already validated with `check_two_same_type_variables_inputs`
+bool check_nonzero_divisor(
   const char *fn_name,
   char (*fail_msg)[ERR_MSG_SIZE],
   const Datum *args
@@ -118,20 +107,17 @@ bool validate_nonzero_divisor(
   if (!is_zero) return true;
 
   snprintf(*fail_msg, sizeof(*fail_msg), "(%s) division by zero", fn_name);
-  report_evaluation_failure(interpreter, *fail_msg);
-  wipe_memory(*fail_msg, sizeof(*fail_msg));
   return false;
 }
 
-// Validate unary numeric input and report failure if validation fails
-bool validate_unary_numeric_input(
-  Interpreter *interpreter,
+// Validate unary numeric input without reporting to the runtime evaluator
+bool check_unary_numeric_input(
   const char *fn_name,
   char (*fail_msg)[ERR_MSG_SIZE],
   const Datum *args,
   size_t argc
 ) {
-  if (!validate_argc(interpreter, fn_name, fail_msg, 1, argc)) {
+  if (!check_argc(fn_name, fail_msg, 1, argc)) {
     return false;
   } else if (args[0].kind != SYM_VARIABLE) {
     snprintf(
@@ -140,8 +126,6 @@ bool validate_unary_numeric_input(
       "(%s) expects a numeric value, not an array",
       fn_name
     );
-    report_evaluation_failure(interpreter, *fail_msg);
-    wipe_memory(*fail_msg, sizeof(*fail_msg));
     return false;
   } else {
     switch (args[0].as.value.type) {
@@ -150,28 +134,90 @@ bool validate_unary_numeric_input(
       case TYPE_F32:
         return true;
       default:
-        report_unexpected_value_type(interpreter, fn_name, fail_msg, args[0].as.value.type);
+        describe_unexpected_value_type(fn_name, fail_msg, args[0].as.value.type);
         return false;
     }
   }
 }
 
-// Apply a unary f32 mathematical function and reject non-finite values
-Datum std_unary_f32_math(
+// Runtime validation adapters retain the original reporting and wiping rules.
+bool validate_argc(
   Interpreter *interpreter,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  size_t wanted_argc,
+  size_t argc
+) {
+  if (check_argc(fn_name, fail_msg, wanted_argc, argc)) return true;
+  report_evaluation_failure(interpreter, *fail_msg);
+  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  return false;
+}
+
+void report_unexpected_value_type(
+  Interpreter *interpreter,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  ValueType type
+) {
+  describe_unexpected_value_type(fn_name, fail_msg, type);
+  report_evaluation_failure(interpreter, *fail_msg);
+  wipe_memory(*fail_msg, sizeof(*fail_msg));
+}
+
+bool validate_two_same_type_variables_inputs(
+  Interpreter *interpreter,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  const Datum *args,
+  size_t argc
+) {
+  if (check_two_same_type_variables_inputs(fn_name, fail_msg, args, argc)) return true;
+  report_evaluation_failure(interpreter, *fail_msg);
+  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  return false;
+}
+
+bool validate_nonzero_divisor(
+  Interpreter *interpreter,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  const Datum *args
+) {
+  if (check_nonzero_divisor(fn_name, fail_msg, args)) return true;
+  report_evaluation_failure(interpreter, *fail_msg);
+  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  return false;
+}
+
+bool validate_unary_numeric_input(
+  Interpreter *interpreter,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE],
+  const Datum *args,
+  size_t argc
+) {
+  if (check_unary_numeric_input(fn_name, fail_msg, args, argc)) return true;
+  report_evaluation_failure(interpreter, *fail_msg);
+  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  return false;
+}
+
+// Apply a unary f32 mathematical function and reject non-finite values
+Datum calculate_unary_f32_math(
+  char (*fail_msg)[ERR_MSG_SIZE],
   const Datum *args,
   size_t argc,
   const char *fn_name,
   float (*operation)(float)
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
 
-  if (!validate_unary_numeric_input(interpreter, fn_name, &fail_msg, args, argc))
+  if (!check_unary_numeric_input(fn_name, fail_msg, args, argc))
     return return_value;
 
   if (args[0].as.value.type != TYPE_F32) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects an f32 value", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects an f32 value", fn_name);
     goto fail;
   }
 
@@ -192,15 +238,28 @@ Datum std_unary_f32_math(
 
   invalid_value:
     snprintf(
-      fail_msg,
-      sizeof(fail_msg),
+      *fail_msg,
+      sizeof(*fail_msg),
       "(%s) input is outside the finite mathematical domain",
       fn_name
     );
     goto fail;
 
   fail:
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
+}
+
+// Preserve the generic runtime helper for native functions using it directly.
+Datum std_unary_f32_math(
+  Interpreter *interpreter,
+  const Datum *args,
+  size_t argc,
+  const char *fn_name,
+  float (*operation)(float)
+) {
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  Datum result = calculate_unary_f32_math(&fail_msg, args, argc, fn_name, operation);
+  if (result.kind == SYM_EMPTY) report_evaluation_failure(interpreter, fail_msg);
+  wipe_memory(fail_msg, sizeof(fail_msg));
+  return result;
 }

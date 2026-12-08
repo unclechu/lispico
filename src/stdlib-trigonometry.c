@@ -2,13 +2,11 @@
 
 #include "stdlib-trigonometry.h"
 #include "stdlib-validation-utils.h"
-#include "symbol-error.h"
-#include "wipe-memory.h"
-#include "evaluate.h"
+#include "numeric-operations.h"
 
 // Apply a unary f32 trigonometric function.
-static Datum std_unary_trigonometry(
-  Interpreter *interpreter,
+static Datum calculate_unary_trigonometry(
+  char (*fail_msg)[ERR_MSG_SIZE],
   const Datum *args,
   size_t argc,
   const char *fn_name,
@@ -16,13 +14,12 @@ static Datum std_unary_trigonometry(
   bool unit_interval_only
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
 
-  if (!validate_unary_numeric_input(interpreter, fn_name, &fail_msg, args, argc))
+  if (!check_unary_numeric_input(fn_name, fail_msg, args, argc))
     return return_value;
 
   if (args[0].as.value.type != TYPE_F32) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects an f32 value", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects an f32 value", fn_name);
     goto fail;
   }
 
@@ -47,35 +44,32 @@ static Datum std_unary_trigonometry(
 
   invalid_value:
     snprintf(
-      fail_msg,
-      sizeof(fail_msg),
+      *fail_msg,
+      sizeof(*fail_msg),
       "(%s) input is outside the finite mathematical domain",
       fn_name
     );
     goto fail;
 
   fail:
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
 // Apply a binary f32 trigonometric or geometric function.
-static Datum std_binary_trigonometry(
-  Interpreter *interpreter,
+static Datum calculate_binary_trigonometry(
+  char (*fail_msg)[ERR_MSG_SIZE],
   const Datum *args,
   size_t argc,
   const char *fn_name,
   float (*operation)(float, float)
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
 
-  if (!validate_two_same_type_variables_inputs(interpreter, fn_name, &fail_msg, args, argc))
+  if (!check_two_same_type_variables_inputs(fn_name, fail_msg, args, argc))
     return return_value;
 
   if (args[0].as.value.type != TYPE_F32) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects f32 arguments", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects f32 arguments", fn_name);
     goto fail;
   }
 
@@ -97,55 +91,63 @@ static Datum std_binary_trigonometry(
 
   invalid_value:
     snprintf(
-      fail_msg,
-      sizeof(fail_msg),
+      *fail_msg,
+      sizeof(*fail_msg),
       "(%s) invalid floating-point input or result",
       fn_name
     );
     goto fail;
 
   fail:
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
 // (sin) — Sine of an angle in radians
-Datum std_sin(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_trigonometry(interpreter, args, argc, "sin", sinf, false);
+Datum calculate_sin(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_trigonometry(fail_msg, args, argc, "sin", sinf, false);
 }
 
 // (cos) — Cosine of an angle in radians
-Datum std_cos(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_trigonometry(interpreter, args, argc, "cos", cosf, false);
+Datum calculate_cos(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_trigonometry(fail_msg, args, argc, "cos", cosf, false);
 }
 
 // (tan) — Tangent of an angle in radians
-Datum std_tan(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_trigonometry(interpreter, args, argc, "tan", tanf, false);
+Datum calculate_tan(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_trigonometry(fail_msg, args, argc, "tan", tanf, false);
 }
 
 // (asin) — Inverse sine, returning radians
-Datum std_asin(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_trigonometry(interpreter, args, argc, "asin", asinf, true);
+Datum calculate_asin(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_trigonometry(fail_msg, args, argc, "asin", asinf, true);
 }
 
 // (acos) — Inverse cosine, returning radians
-Datum std_acos(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_trigonometry(interpreter, args, argc, "acos", acosf, true);
+Datum calculate_acos(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_trigonometry(fail_msg, args, argc, "acos", acosf, true);
 }
 
 // (atan) — Inverse tangent, returning radians
-Datum std_atan(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_unary_trigonometry(interpreter, args, argc, "atan", atanf, false);
+Datum calculate_atan(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_unary_trigonometry(fail_msg, args, argc, "atan", atanf, false);
 }
 
 // (atan2 Y X) — Angle of a vector, returning radians
-Datum std_atan2(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_binary_trigonometry(interpreter, args, argc, "atan2", atan2f);
+Datum calculate_atan2(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_binary_trigonometry(fail_msg, args, argc, "atan2", atan2f);
 }
 
 // (hypot X Y) — Euclidean distance, sqrt(X*X + Y*Y)
-Datum std_hypot(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_binary_trigonometry(interpreter, args, argc, "hypot", hypotf);
+Datum calculate_hypot(const Datum *args, size_t argc, char (*fail_msg)[ERR_MSG_SIZE]) {
+  return calculate_binary_trigonometry(fail_msg, args, argc, "hypot", hypotf);
 }
+
+// Runtime adapters report the shared diagnostic in the evaluation context.
+DEFINE_NUMERIC_RUNTIME_WRAPPER(sin)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(cos)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(tan)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(asin)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(acos)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(atan)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(atan2)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(hypot)

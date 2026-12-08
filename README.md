@@ -4684,14 +4684,36 @@ macro function; it emits no expression on success.
 operations. They are evaluated during parsing only inside a restricted
 expression, such as a macro function operand or `descend`.
 
-| Internal parse-time function            | Meaning                                        |
-| ---                                     | ---                                            |
-| `(== A B)` / `(!= A B)`                 | Strict literal equality/inequality.            |
-| `(< A B)` / `(<= A B)`                  | Strict literal ordering.                       |
-| `(> A B)` / `(>= A B)`                  | Strict literal ordering.                       |
-| `(and COND…)`                           | Lazy, left-to-right short-circuit conjunction. |
-| `(or COND…)`                            | Lazy, left-to-right short-circuit disjunction. |
-| **TODO** `+`, `-`, and other arithmetic | Design pending.                                |
+| Internal parse-time function         | Meaning                                        |
+| ---                                  | ---                                            |
+| `(== A B)` / `(!= A B)`              | Strict literal equality/inequality.            |
+| `(< A B)` / `(<= A B)`               | Strict literal ordering.                       |
+| `(> A B)` / `(>= A B)`               | Strict literal ordering.                       |
+| `(and COND…)`                        | Lazy, left-to-right short-circuit conjunction. |
+| `(or COND…)`                         | Lazy, left-to-right short-circuit disjunction. |
+| `+`, `-`, `*`, `/`, `div`, `mod`     | Basic numeric arithmetic.                      |
+| `floor`, `ceiling`, `round`, `trunc` | Numeric rounding.                              |
+| `abs`, `min`, `max`, `clamp`         | Numeric magnitude and bounds.                  |
+| `pow`, `sqrt`, `log`, `log10`, `exp` | Powers, roots and logarithms.                  |
+| `sin`, `cos`, `tan`, `asin`, `acos`  | Trigonometric functions.                       |
+| `atan`, `atan2`, `hypot`             | Trigonometry and vector magnitude.             |
+
+All 27 mathematical operations share their calculation and validation with
+runtime stdlib. Their argument counts, strict numeric types, left-to-right
+arithmetic, overflow checks and finite-value behavior are unchanged. In
+particular, unsigned basic arithmetic wraps modulo 2³², signed overflow
+fails, and operations that permit non-finite `f32` results at runtime also
+permit them during parsing. No runtime argument capacity limit applies to
+restricted arithmetic. The arguments are resolved eagerly from left to right.
+Generated numeric results have canonical spelling and retain their exact
+typed bits; they are not reparsed from decimal text.
+
+```lisp
+(define "CAPACITY" (* 80 25))
+(macro-assert (== CAPACITY 2000))
+(descend (+ CAPACITY 1))
+(macro-type s (pow 2 10))
+```
 
 `(descend PARSE-TIME-EXPR)` explicitly emits a restricted expression’s value,
 including a definition reference. For example, `(descend (< 1 2))` emits
@@ -4718,7 +4740,7 @@ including encounter-order shadowing. All predicates produce `u32` booleans.
 (descend false) ; 0
 ```
 
-The parser initially provides seven ordinary compile-time definitions:
+The parser initially provides the following ordinary compile-time definitions:
 
 | Name    | `u32` value           |
 | ---     | ---:                  |
@@ -4729,6 +4751,23 @@ The parser initially provides seven ordinary compile-time definitions:
 | `name`  | 100 (parse-time only) |
 | `true`  | 1                     |
 | `false` | 0                     |
+
+The following eleven numeric constants are also initially defined, using
+exactly the same typed C values as runtime stdlib registration:
+
+| Name               | Type  | Value          |
+| ---                | ---   | ---            |
+| `pi`               | `f32` | π              |
+| `e`                | `f32` | Euler’s number |
+| `u32-min`          | `u32` | 0              |
+| `u32-max`          | `u32` | 4_294_967_295  |
+| `i32-min`          | `i32` | -2_147_483_648 |
+| `i32-max`          | `i32` | 2_147_483_647  |
+| `f32-min`          | `f32` | `-FLT_MAX`     |
+| `f32-max`          | `f32` | `FLT_MAX`      |
+| `f32-min-positive` | `f32` | `FLT_MIN`      |
+| `f32-true-min`     | `f32` | `FLT_TRUE_MIN` |
+| `f32-epsilon`      | `f32` | `FLT_EPSILON`  |
 
 CLI and host definitions override these initial values. Source `define`
 and `undefine` can replace or remove them; they are not reserved names.
@@ -4758,7 +4797,7 @@ transformation has changed it. Bare operands may also refer to compile-time
 definitions, subject to the encounter-order shadowing rules described above. A
 supplied name that references a definition resolves to its stored literal kind
 before type testing. These lookups never consult runtime variables. The
-parser does not execute ordinary Lispico functions, arithmetic, `(call)`, or any
+parser does not execute ordinary unsupported Lispico functions, `(call)`, or any
 arbitrary runtime expression in a condition. Outside literal-type
 classification, an unknown function or otherwise unsupported operation is a
 parse-time error **if reached**.
@@ -5095,7 +5134,7 @@ An ordinary runtime `if` does not suppress a parse-time assertion.
 - [ ] Design and implement `macro-defer` for cleanup after macro expansion.
 - [x] Add `macro-env-var-has` and `macro-env-var-read` for parse-time access
       to environment variables (including an optional default for reads).
-- [ ] Design and implement restricted parse-time arithmetic.
+- [x] Restricted parse-time arithmetic and initial numeric constants.
 - [ ] Connect the restricted evaluator to `macro-if` branch selection.
 - [x] Share runtime `(type)` conversion semantics, range checks, truncation,
       and canonical formatting without invoking the evaluator or looking up

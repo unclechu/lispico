@@ -29,5 +29,5 @@
 (macro "invoke-literal" (args "op" "arg") (op arg))
 (assert (== (expand-macro "invoke-literal" macro-show foo) "TYPE_NAME(foo)"))
 (when-defined "OFF" (macro-type u32 -1))
-(macro "unused-literal" (args) (macro-show (+ 1 2)))
+(macro "unused-literal" (args) (macro-show (str-len "abc")))
 (println "Literal transformations passed")
