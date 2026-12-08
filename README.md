@@ -3788,6 +3788,8 @@ visibly distinct from ordinary runtime calls:
 | `(expand-macro "NAME" EXPR…)`          | Substitute and splice a template.         |
 | `(seq EXPR…)`                          | Splice expressions without a scope.       |
 | `(macro-if COND THEN [ELSE])`          | Select a branch during parsing.           |
+| `(macro-repeat COUNT EXPR…)`           | Expand a body a fixed number of times.    |
+| `(macro-while COND EXPR…)`             | Expand a body while a condition is true.  |
 | `(error [STRING-EXPR…])`               | Stop parsing with a diagnostic.           |
 | `(macro-assert COND [STRING-EXPR…])`   | Require a true condition.                 |
 | `(macro-defer EXPR…)`                  | Splice expressions after macro expansion. |
@@ -4642,6 +4644,51 @@ wrapper itself does not count as an ordinary source expression for
 `include-once`; only selected expressions affect its placement. Selected
 `macro-defer` registrations belong to the current macro invocation as usual.
 
+#### `(macro-repeat)` and `(macro-while)` loops
+
+`(macro-repeat COUNT EXPR…)` resolves its `u32` count once, then expands the
+body that many times. `(macro-while COND EXPR…)` resolves its numeric
+condition before every iteration, including the first; zero is false and
+nonzero is true. Both require at least one body expression. Multiple body
+expressions are expanded in source order without a `seq` wrapper:
+
+```lisp
+(define "i" 0)
+(macro-repeat 5
+  (descend i)
+  (define "i" (+ i 1)))
+(undefine "i")
+; Emits five sibling literals: 0 1 2 3 4.
+
+(define "i" 0)
+(macro-while (< i 5)
+  (descend i)
+  (define "i" (+ i 1)))
+(undefine "i")
+; Emits the same five literals.
+```
+
+Each iteration expands the original syntax anew, observing current macro
+bindings and global definitions. The count of a `macro-repeat` is unaffected
+by later definition changes. Loops work inside and outside macro expansions,
+including at argument-list positions. No implicit runtime scope, counter,
+macro invocation, or definition restoration is introduced. Use an explicit
+`do` for a scoped runtime expression, or `(seq)` for an intentionally empty
+body. An ordinary runtime control-transfer expression remains runtime code.
+There is no indefinite one-argument `macro-repeat` form and no parse-time
+break or continue operation.
+
+A zero-iteration loop does not expand its body or register defers. Loops are
+transparent to `include-once` placement, and selected body expressions follow
+the existing rules in encounter order. Deferred registrations belong to the
+current macro invocation, not the loop iteration, and resolve their operands
+when that invocation finishes. Any failure stops expansion immediately and
+releases owned temporary storage through the normal parser cleanup.
+
+Existing expression, allocation and nesting limits still apply. There is no
+additional iteration limit; a nonterminating parse-time loop can prevent
+parsing from finishing. A configurable iteration limit may be added later.
+
 The restricted expression language distinguishes macro functions from
 internal parse-time functions.
 
@@ -5180,58 +5227,6 @@ its own defers. Unselected branches do not register defers. If the body or a
 deferred expression fails, parsing stops immediately, remaining defers are
 not expanded, and all owned temporary storage is wiped and freed. No runtime
 defer entries or runtime scopes are created by registration.
-
-#### **TODO** — Implementation and regression coverage
-
-- [x] Implement variadic `error` with literal strings and substituted string
-      arguments, source diagnostics, and passing/failing regression coverage.
-- [x] Recognize `macro-stringify`, `macro-show`, and `macro-type` as parser
-      constructs without exposing them as runtime functions; extend `error`
-      to accept the string-producing transformations.
-- [x] Recognize general `seq` as a parser construct; test sibling splicing,
-      source ordering, nesting, include-once, and failure cleanup.
-- [x] Recognize `macro-if` as a parser construct.
-- [x] Implement a **restricted**, lazy expression evaluator, including
-      `and`/`or`, strict `==`/`!=`/`<`/`<=`/`>`/`>=`, definition and literal
-      type predicates, and literal transformations.
-- [x] Implement `descend` and `macro-str`; verify genuine literal AST output,
-      composition, strict string arguments, and allocation cleanup.
-- [x] Support computed definition keys, ordered parameter shadowing, and
-      explicit name or string indirection with `macro-get`.
-- [x] Implement `macro-assert` for parse-time assertions.
-- [x] Resolve all macro function operands dynamically, emit definition
-      predicates directly, and provide overridable initial booleans.
-- [x] Implement `macro-defer` with invocation-local LIFO ordering, late
-      resolution, appended expressions, and failure cleanup.
-- [x] Add `macro-env-var-has` and `macro-env-var-read` for parse-time access
-      to environment variables (including an optional default for reads).
-- [x] Restricted parse-time arithmetic and initial numeric constants.
-- [x] Share runtime `not` and `xor` with the restricted evaluator.
-- [x] Share runtime string queries `macro-str-len`, `macro-str-size`, and
-      `macro-str-char`.
-- [ ] Design and implement `macro-repeat` and `macro-while`.
-- [x] Connect the restricted evaluator to `macro-if` branch selection.
-- [x] Share runtime `(type)` conversion semantics, range checks, truncation,
-      and canonical formatting without invoking the evaluator or looking up
-      runtime symbols.
-- [x] Share scalar comparison semantics, including strict type checks and
-      length-aware string ordering, with the runtime comparisons.
-- [x] Preserve original numeric lexemes through parsing and nested macro
-      forwarding; represent converted numeric literals with their genuine
-      type in the expanded AST.
-- [ ] Preserve the converted types in the future binary compiler.
-- [x] Apply selected-branch expansion recursively and permit zero or more
-      sibling expressions **in any argument list**, as for includes/macros.
-- [x] Preserve selected `include-once` placement behavior, definition order,
-      instruction collection, diagnostics, and expansion limits.
-- [x] Add literal transformation tests for preserved spelling, explicit
-      conversion, nested forwarding, multi-part errors, includes, and cleanup.
-- [x] Test bound-argument comparisons (including `name` equality), unbound
-      references, unsupported name ordering, strict mismatches, explicit
-      conversions, short-circuiting, `macro-show`, multi-part `error`,
-      includes, nested forwarding, and arbitrary `seq` splicing.
-- [x] Test these operations together with selected and excluded `macro-if`
-      branches and arbitrary branch splicing.
 
 ## Command-line interface
 

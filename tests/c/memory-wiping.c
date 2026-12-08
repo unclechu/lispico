@@ -290,6 +290,10 @@ static void check_saved_locals(Interpreter *interpreter, bool fail) {
 }
 
 static const char metadata_source[] =
+  "(define \"LOOP-I\" 0) (macro-repeat 2 (define \"LOOP-TEXT\" (macro-str \"own\" \"ed\")) "
+  "(define \"LOOP-I\" (+ LOOP-I 1))) (macro-while (> LOOP-I 0) "
+  "(macro-assert (== (macro-str-size LOOP-TEXT) 5)) (define \"LOOP-I\" (- LOOP-I 1))) "
+  "(undefine \"LOOP-I\") (undefine \"LOOP-TEXT\") "
   "(macro-if (== (macro-str-len (macro-str \"ow\" \"ned\")) 5) "
   "(seq (define \"CONDITIONAL\" \"owned\") (macro-if true (undefine \"CONDITIONAL\"))) "
   "(error \"excluded\")) "
@@ -467,6 +471,13 @@ int main(void) {
     const char *source;
     const char *expected;
   } error_sources[] = {
+    {
+      "(macro \"loop-abort\" (args) (define \"i\" 0) "
+      "(macro-repeat 3 (macro-defer (error \"pending\")) "
+      "(macro-str \"ow\" \"ned\") (define \"i\" (+ i 1)) "
+      "(macro-if (== i 2) (error \"loop failure\")))) (expand-macro \"loop-abort\")",
+      "loop failure"
+    },
     {
       "(macro-if true (seq (define \"TEMP\" (macro-str \"owned\" \" string\")) "
       "(macro-if (> (macro-str-len TEMP) 0) (error \"selected failure\"))) "

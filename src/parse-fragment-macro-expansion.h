@@ -1804,8 +1804,8 @@ static bool emit_macro_node(
   ParsedExpressions *result
 );
 
-// Emit a transparent parse-time body, either from `seq` or a selected
-// compile-time condition. Each child may contribute zero or more siblings.
+// Emit a transparent parse-time body from `seq`, a selected compile-time
+// condition, or a loop. Each child may contribute zero or more siblings.
 // Keep the runtime-list depth unchanged so neither construct creates a scope
 // nor changes the include-once placement rule. Count the wrapper separately
 // to bound recursive expansion, including nesting with ordinary lists.
@@ -1870,6 +1870,86 @@ static bool emit_macro_if(
   MacroNode branch = *selected;
   branch.next = NULL;
   return emit_macro_splice(parser, &branch, bindings, active, result);
+}
+
+// Resolve the repeat count once, retaining only its numeric value. A later
+// definition replacement must not affect the number of remaining iterations.
+static bool resolve_macro_repeat_count(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t *count
+) {
+  MacroLiteral operand = {0};
+  bool success = false;
+  if (!resolve_condition_operand(parser, node, bindings, 0, &operand)) goto cleanup;
+  if (operand.node.kind != EXPR_U32) {
+    parser_fail(parser, "(macro-repeat) count must be a u32 value");
+    goto cleanup;
+  }
+  *count = operand.node.data;
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&operand);
+    return success;
+}
+
+// Expand the original body anew on every iteration. Neither loop introduces
+// a runtime scope or a macro invocation. In particular, deferred registrations
+// keep the caller’s owner, and definition changes survive each iteration.
+static bool emit_macro_loop(
+  Parser *parser,
+  const MacroNode *arguments,
+  const MacroBinding *bindings,
+  const MacroExpansionFrame *active,
+  bool repeat,
+  ParsedExpressions *result
+) {
+  const MacroNode *body = arguments != NULL ? arguments->next : NULL;
+  if (body == NULL)
+    return parser_fail(
+      parser,
+      repeat
+        ? "(macro-repeat) expects a count and at least one body expression"
+        : "(macro-while) expects a condition and at least one body expression"
+    );
+
+  uint32_t remaining = 0;
+  if (repeat && !resolve_macro_repeat_count(parser, arguments, bindings, &remaining))
+    return false;
+
+  // Body emission may move the parser’s diagnostic position. Restore the
+  // loop’s call site before each condition check, including the final one.
+  size_t position = parser->position;
+  size_t line = parser->line;
+  size_t column = parser->column;
+  for (;;) {
+    if (repeat) {
+      if (remaining == 0) return true;
+      remaining--;
+    } else {
+      parser->position = position;
+      parser->line = line;
+      parser->column = column;
+      bool truth;
+      if (!resolve_macro_condition(
+        parser,
+        arguments,
+        bindings,
+        0,
+        "(macro-while) condition must be a numeric value",
+        &truth
+      )) return false;
+      if (!truth) return true;
+    }
+
+    // The splice helper restores its nesting depth after each iteration.
+    // Reuse the borrowed body and append directly to the accumulated range;
+    // only emitted expressions and temporary values need new storage.
+    if (!emit_macro_splice(parser, body, bindings, active, result)) return false;
+  }
 }
 
 // Release one registration, including any partially cloned syntax. Bindings
@@ -2291,6 +2371,22 @@ static bool emit_macro_node(
       resolved_head->kind == EXPR_NAME &&
       strcmp(resolved_head->text, "macro-if") == 0
     ) return emit_macro_if(parser, head->next, bindings, active, result);
+
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      (
+        strcmp(resolved_head->text, "macro-repeat") == 0 ||
+        strcmp(resolved_head->text, "macro-while") == 0
+      )
+    ) return emit_macro_loop(
+      parser,
+      head->next,
+      bindings,
+      active,
+      strcmp(resolved_head->text, "macro-repeat") == 0,
+      result
+    );
 
     if (
       resolved_head != NULL &&
