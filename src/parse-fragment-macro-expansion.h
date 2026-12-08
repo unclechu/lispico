@@ -15,6 +15,7 @@
 #include "symbol-print.h"
 #include "value-conversion.h"
 #include "stdlib-comparisons.h"
+#include "stdlib-strings.h"
 #include "numeric-operations.h"
 
 // A hack to deal with the warnings for `static` signatures without definition.
@@ -182,6 +183,9 @@ static bool is_macro_literal_form(const char *name) {
     strcmp(name, "macro-show") == 0 ||
     strcmp(name, "macro-type") == 0 ||
     strcmp(name, "macro-str") == 0 ||
+    strcmp(name, "macro-str-len") == 0 ||
+    strcmp(name, "macro-str-size") == 0 ||
+    strcmp(name, "macro-str-char") == 0 ||
     strcmp(name, "macro-get") == 0 ||
     strcmp(name, "macro-env-var-has") == 0 ||
     strcmp(name, "macro-env-var-read") == 0 ||
@@ -1137,6 +1141,61 @@ static bool evaluate_macro_numeric_function(
     return success;
 }
 
+// String queries return numeric literals, but unlike arithmetic they read the
+// actual string bytes. Keep the resolved operands alive until the calculation
+// finishes, including strings constructed by nested macro functions.
+static bool evaluate_macro_string_query(
+  Parser *parser,
+  const MacroNode *node,
+  NumericFunction function,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  // All supported queries accept at most two operands: a string and an index.
+  MacroLiteral operands[2] = {0};
+  Datum args[2] = {0};
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  bool success = false;
+  size_t argc = 0;
+  const MacroNode *first = node->first_child->next;
+  for (const MacroNode *argument = first; argument != NULL; argument = argument->next)
+    argc++;
+
+  // For invalid arity the shared function reports an error without reading
+  // any arguments. Never write beyond the two temporary operand slots.
+  if (argc <= (sizeof(args) / sizeof(args[0]))) {
+    size_t index = 0;
+    for (const MacroNode *argument = first; argument != NULL; argument = argument->next) {
+      // Resolve each operand one recursive level below the query.
+      if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &operands[index]))
+        goto cleanup;
+      args[index].kind = SYM_VARIABLE;
+      args[index].as.value = macro_scalar_value(&operands[index].node);
+      index++;
+    }
+  }
+
+  Datum calculated = function(args, argc, &fail_msg);
+  if (calculated.kind != SYM_VARIABLE) {
+    parser_fail(parser, fail_msg);
+    goto cleanup;
+  }
+
+  // Emit the same typed numeric value as runtime, with canonical spelling.
+  ParseTimeValue value = parse_time_numeric_value(calculated.as.value);
+  success = resolve_definition_value(parser, node, &value, result);
+  goto cleanup;
+
+  cleanup:
+    // The Datum strings borrow their bytes from the resolved literals.
+    wipe_memory(args, sizeof(args));
+    for (size_t i = 0; i < (sizeof(operands) / sizeof(operands[0])); ++i)
+      clean_macro_literal(&operands[i]);
+    wipe_memory(fail_msg, sizeof(fail_msg));
+    return success;
+}
+
 // Resolve a name or string-valued expression, then look up its text as a key.
 // E.g. `(macro-get "foo")` looks up `foo` directly, while `(macro-get target)`
 // resolves `target` first. The result is a snapshot, not another indirection.
@@ -1262,6 +1321,12 @@ static bool resolve_macro_literal_impl(
         return descend_macro_expression(parser, node, bindings, depth, result);
       if (strcmp(name, "macro-str") == 0)
         return concatenate_macro_strings(parser, node, bindings, depth, result);
+      NumericFunction string_query = NULL;
+      if (strcmp(name, "macro-str-len") == 0) string_query = calculate_str_len;
+      else if (strcmp(name, "macro-str-size") == 0) string_query = calculate_str_size;
+      else if (strcmp(name, "macro-str-char") == 0) string_query = calculate_str_char;
+      if (string_query != NULL)
+        return evaluate_macro_string_query(parser, node, string_query, bindings, depth, result);
       if (strcmp(name, "macro-get") == 0)
         return get_macro_value(parser, node, bindings, depth, result);
       if (strcmp(name, "macro-env-var-has") == 0 || strcmp(name, "macro-env-var-read") == 0)

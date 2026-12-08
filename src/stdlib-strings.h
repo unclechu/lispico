@@ -16,6 +16,25 @@ ADD_STDLIB_FN_TYPE_DEF(std_str_slice);
 ADD_STDLIB_FN_TYPE_DEF(std_str_take);
 ADD_STDLIB_FN_TYPE_DEF(std_str_drop);
 
+// Read-only string queries shared with the restricted evaluator.
+Datum calculate_str_size(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+);
+
+Datum calculate_str_len(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+);
+
+Datum calculate_str_char(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+);
+
 #define POPULATE_STDLIB_STRINGS() \
   ADD_FN_SYMBOL("str", std_str); \
   ADD_FN_SYMBOL("str-size", std_str_size); \
