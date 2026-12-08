@@ -1,15 +1,15 @@
 #include "stdlib-boolean.h"
 #include "stdlib-validation-utils.h"
 #include "symbol-error.h"
-#include "wipe-memory.h"
+#include "numeric-operations.h"
 
 // Read a numeric truth value with the same rules as `(and)` and `(or)`.
 // Zero is false and every nonzero u32, i32, or f32 value is true.
 static bool read_boolean(
-  Interpreter *interpreter,
   const Datum *argument,
   const char *fn_name,
-  bool *truth
+  bool *truth,
+  char (*fail_msg)[ERR_MSG_SIZE]
 ) {
   if (argument->kind == SYM_VARIABLE) {
     switch (argument->as.value.type) {
@@ -27,28 +27,28 @@ static bool read_boolean(
     }
   }
 
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
   snprintf(
-    fail_msg,
-    sizeof(fail_msg),
+    *fail_msg,
+    sizeof(*fail_msg),
     "(%s) condition must be a numeric value",
     fn_name
   );
-  report_evaluation_failure(interpreter, fail_msg);
-  wipe_memory(fail_msg, sizeof(fail_msg));
   return false;
 }
 
 // (not VALUE) — Return the normalized logical inverse as u32 0 or 1.
-Datum std_not(Interpreter *interpreter, const Datum *args, size_t argc) {
+Datum calculate_not(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
   Datum result = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
   const char fn_name[] = "not";
 
-  if (!validate_argc(interpreter, fn_name, &fail_msg, 1, argc)) return result;
+  if (!check_argc(fn_name, fail_msg, 1, argc)) return result;
 
   bool truth = false;
-  if (!read_boolean(interpreter, &args[0], fn_name, &truth)) return result;
+  if (!read_boolean(&args[0], fn_name, &truth, fail_msg)) return result;
 
   return (Datum) {
     .kind = SYM_VARIABLE,
@@ -57,15 +57,19 @@ Datum std_not(Interpreter *interpreter, const Datum *args, size_t argc) {
 }
 
 // `(xor VALUE…)` — Return 1 _iff_ an odd number of arguments are truthy.
-// Every argument is evaluated by the ordinary native-call machinery.
-Datum std_xor(Interpreter *interpreter, const Datum *args, size_t argc) {
+// Both callers resolve all arguments before invoking this calculation.
+Datum calculate_xor(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
   Datum result = { .kind = SYM_EMPTY };
   const char fn_name[] = "xor";
   bool parity = false;
 
   for (size_t i = 0; i < argc; ++i) {
     bool truth = false;
-    if (!read_boolean(interpreter, &args[i], fn_name, &truth)) return result;
+    if (!read_boolean(&args[i], fn_name, &truth, fail_msg)) return result;
     if (truth) parity = !parity;
   }
 
@@ -74,3 +78,7 @@ Datum std_xor(Interpreter *interpreter, const Datum *args, size_t argc) {
     .as.value = { .type = TYPE_U32, .as.u32 = parity ? 1u : 0u },
   };
 }
+
+// Only the runtime adapters report failures to the interpreter.
+DEFINE_NUMERIC_RUNTIME_WRAPPER(not)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(xor)

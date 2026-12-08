@@ -1081,7 +1081,7 @@ static bool evaluate_macro_numeric_function(
   const MacroNode *first = node->first_child->next;
   for (const MacroNode *argument = first; argument != NULL; argument = argument->next) {
     if (argc >= (SIZE_MAX / sizeof(Datum)))
-      return parser_fail(parser, "Parse-time arithmetic argument storage exceeds allocation limit");
+      return parser_fail(parser, "Parse-time numeric argument storage exceeds allocation limit");
     argc++;
   }
 
@@ -1089,7 +1089,7 @@ static bool evaluate_macro_numeric_function(
   if (argc != 0) {
     args = calloc(argc, sizeof(*args));
     if (args == NULL)
-      return parser_fail(parser, "Unable to allocate parse-time arithmetic arguments");
+      return parser_fail(parser, "Unable to allocate parse-time numeric arguments");
   }
 
   MacroLiteral operand = {0};

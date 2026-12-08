@@ -36,6 +36,8 @@ NumericFunction find_numeric_function(const char *name) {
     { "atan", calculate_atan },
     { "atan2", calculate_atan2 },
     { "hypot", calculate_hypot },
+    { "not", calculate_not },
+    { "xor", calculate_xor },
   };
   for (size_t i = 0; i < (sizeof(functions) / sizeof(functions[0])); i++) {
     if (strcmp(functions[i].name, name) == 0) return functions[i].function;
