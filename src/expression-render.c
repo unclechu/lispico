@@ -16,6 +16,7 @@ typedef struct {
   char (*error)[ERR_MSG_SIZE];
   bool confetti;
   bool failed;
+  bool restricted; // Instruction operands already use restricted evaluation.
   uint32_t remaining;
 } RenderContext;
 
@@ -105,6 +106,18 @@ static bool string_fragment(RenderContext *context, const char *text, size_t len
   return write_byte(context, '"');
 }
 
+// An ordinary AST expression needs an explicit bridge to restricted evaluation.
+// Instructions already evaluate their operands, so they need no wrapper.
+static bool begin_reconstruction(RenderContext *context) {
+  if (context->restricted) return true;
+  return write_text(context, context->confetti ? "descend {" : "(descend ");
+}
+
+static bool end_reconstruction(RenderContext *context) {
+  if (context->restricted) return true;
+  return write_byte(context, context->confetti ? '}' : ')');
+}
+
 static bool render_string(
   RenderContext *context,
   const char *text,
@@ -118,7 +131,8 @@ static bool render_string(
   size_t capacity = EXPR_TEXT_SIZE - 1u;
   if (length <= capacity) return string_fragment(context, text, length);
   if (!reconstruction_note(context, "Recreating a long string.", depth)) return false;
-  if (!write_text(context, context->confetti ? "macro-str {" : "(macro-str")) return false;
+  if (!begin_reconstruction(context)) return false;
+  if (!write_text(context, context->confetti ? "str {" : "(str")) return false;
   for (size_t offset = 0; offset < length;) {
     size_t fragment = length - offset;
     if (fragment > capacity) fragment = capacity;
@@ -127,11 +141,14 @@ static bool render_string(
     offset += fragment;
   }
   if (context->confetti && !line(context, depth)) return false;
-  return write_byte(context, context->confetti ? '}' : ')');
+  return (
+    write_byte(context, context->confetti ? '}' : ')') &&
+    end_reconstruction(context)
+  );
 }
 
 // Restrict direct name spelling to safe ASCII atoms in both languages.
-// Everything else can be reconstructed losslessly via `macro-type`.
+// Everything else can be reconstructed losslessly via `type` and `descend`.
 static bool bare_name(const char *text, size_t length) {
   if (length == 0 || length >= SYMBOL_NAME_SIZE) return false;
   String atom = { .data = text, .length = length };
@@ -165,21 +182,6 @@ static bool parser_directive(const char *name) {
     "macro-if",
     "macro-repeat",
     "macro-while",
-    "macro-get",
-    "macro-type",
-    "macro-bit-cast",
-    "macro-show",
-    "macro-stringify",
-    "macro-str",
-    "macro-str-len",
-    "macro-str-size",
-    "macro-str-char",
-    "macro-is-defined",
-    "macro-not-defined",
-    "macro-type-is",
-    "macro-type-is-not",
-    "macro-env-var-has",
-    "macro-env-var-read",
   };
   for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
     if (strcmp(name, names[i]) == 0) return true;
@@ -225,10 +227,14 @@ static bool render_name(
   }
   if (!reconstruction_note(context, "Recreating a literal name.", depth)) return false;
   // Use numeric type IDs so CLI overrides of `name` cannot affect reparsing.
-  if (!write_text(context, context->confetti ? "macro-type 100 " : "(macro-type 100 "))
+  if (!begin_reconstruction(context)) return false;
+  if (!write_text(context, context->confetti ? "type 100 " : "(type 100 "))
     return false;
   if (!render_string(context, name, length, depth)) return false;
-  return context->confetti || write_byte(context, ')');
+  return (
+    (context->confetti || write_byte(context, ')')) &&
+    end_reconstruction(context)
+  );
 }
 
 // A binary32 exponent of all ones denotes infinity or NaN. A zero exponent
@@ -250,6 +256,7 @@ static bool render_number(
   uint32_t depth
 ) {
   char text[96] = {0};
+  bool reconstruct = false;
   if (kind == EXPR_U32) {
     snprintf(text, sizeof(text), "%" PRIu32, bits);
   } else if (kind == EXPR_I32) {
@@ -259,22 +266,24 @@ static bool render_number(
       // A nonnegative integer literal is inferred as u32, so restore i32.
       if (!reconstruction_note(context, "Recreating a nonnegative i32 value.", depth))
         return false;
+      reconstruct = true;
       snprintf(
         text,
         sizeof(text),
-        context->confetti ? "macro-type 2 %" PRId32 : "(macro-type 2 %" PRId32 ")",
+        context->confetti ? "type 2 %" PRId32 : "(type 2 %" PRId32 ")",
         number
       );
     } else snprintf(text, sizeof(text), "%" PRId32, number);
   } else {
     if (f32_requires_reconstruction(bits)) {
       if (!reconstruction_note(context, "Recreating exact f32 bits.", depth)) return false;
+      reconstruct = true;
       snprintf(
         text,
         sizeof(text),
         context->confetti
-          ? "macro-bit-cast 3 0x%08" PRIX32
-          : "(macro-bit-cast 3 0x%08" PRIX32 ")",
+          ? "bit-cast 3 0x%08" PRIX32
+          : "(bit-cast 3 0x%08" PRIX32 ")",
         bits
       );
     } else {
@@ -284,7 +293,11 @@ static bool render_number(
       if (strpbrk(text, ".eE") == NULL) strcat(text, ".0");
     }
   }
-  bool success = write_text(context, text);
+  bool success = (
+    (!reconstruct || begin_reconstruction(context)) &&
+    write_text(context, text) &&
+    (!reconstruct || end_reconstruction(context))
+  );
   wipe_memory(text, sizeof(text));
   return success;
 }
@@ -560,6 +573,7 @@ bool render_expressions(
 
   // Preserve all collected instructions, including duplicates and include-once.
   if (metadata != NULL) {
+    context.restricted = true;
     size_t remaining = metadata->instructions_count;
     for (const ProgramInstruction *item = metadata->instructions; item != NULL; item = item->next) {
       if (remaining == 0 || item->name == NULL)
@@ -595,6 +609,8 @@ bool render_expressions(
       if (!write_byte(&context, '\n')) return false;
     }
   }
+
+  context.restricted = false;
 
   // Index zero is the first surviving top-level expression of a nonempty parse.
   uint32_t index = interpreter->expression_count == 0 ? EXPR_NONE : 0u;

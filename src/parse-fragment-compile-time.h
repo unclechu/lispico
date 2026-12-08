@@ -143,7 +143,7 @@ static void free_source_definition(SourceDefinition *definition) {
 }
 
 // Compare stored literals including their spelling: redefining `1_000` as
-// `1000` must change the result of a subsequent `macro-stringify`.
+// `1000` must change the result of a subsequent `stringify`.
 static bool same_parse_time_value(const ParseTimeValue *a, const ParseTimeValue *b) {
   if (a == NULL || b == NULL) return a == b;
   return (

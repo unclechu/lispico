@@ -10,27 +10,27 @@
 #define PARSE parse_source_with_metadata
 #define RENDERER EXPRESSION_RENDER_LISPICO
 #define SOURCE "(define \"KEY\" \"custom\")\n" \
-  "(instruction (macro-str \"include-\" \"once\"))\n" \
-  "(instruction KEY (macro-type i32 123) (descend (* f32-max 2.0)) \"A\\x00B\")\n" \
+  "(instruction (str \"include-\" \"once\"))\n" \
+  "(instruction KEY (type i32 123) (descend (* f32-max 2.0)) \"A\\x00B\")\n" \
   "(instruction \"custom\" 2.0)\n" \
   "(instruction \"include-once\")\n" \
-  "(macro \"generate\" (args \"n\") (macro-defer 99) (macro-repeat n (macro-type i32 42)))\n" \
+  "(macro \"generate\" (args \"n\") (macro-defer 99) (macro-repeat n (descend (type i32 42))))\n" \
   "(expand-macro \"generate\" 2)\n" \
   "(macro-if true (+ 10 (* 2 3)) (error \"unreachable\"))\n" \
-  "((macro-type name \"macro-if\") true 123)\n" \
-  "((macro-type name \"123\") 42)\n" \
-  "(macro-type name \"some name\")\n" \
+  "((descend (type name \"macro-if\")) true 123)\n" \
+  "((descend (type name \"123\")) 42)\n" \
+  "(descend (type name \"some name\"))\n" \
   "()\n" \
   "\"A\\x4142\\n\\t\\r\\\"\\\\\"\n"
-#define LONG_STRING_START "(macro-str \""
+#define LONG_STRING_START "(descend (str \""
 #define FRAGMENT_SEPARATOR "\" \""
-#define LONG_STRING_END "\")\n"
+#define LONG_STRING_END "\"))\n"
 #define HEX_ESCAPE "\\x"
 #define BAD_HEX_1 "\"\\x\""
 #define BAD_HEX_2 "\"\\x4\""
 #define BAD_HEX_3 "\"\\xGG\""
 #define BAD_HEX_4 "\"\\x4G\""
-#define BAD_INSTRUCTION "(instruction \"bad\" (macro-type name \"value\"))"
+#define BAD_INSTRUCTION "(instruction \"bad\" (type name \"value\"))"
 
 // The renderer must work without symbols or source locations.
 #define TEST_CAPACITY 1024u
@@ -212,6 +212,11 @@ int main(void) {
   for (unsigned int i = 0; i < 256u; ++i) assert(((unsigned char*)bytes->data)[i] == i);
   round_trip(&original, &reparsed);
 
+  // Ordinary calls using internal or removed names must remain runtime ASTs.
+  parse(&original, "(type i32 1) (get \"key\") (str \"x\") (is-defined \"key\") (macro-type 42)");
+  assert(original.expressions[0].kind == EXPR_LIST);
+  round_trip(&original, &reparsed);
+
   // Exercise every exceptional float category, including arbitrary NaN bits.
   // These are host-constructed scalar payloads, not decimal reparsings.
   parse(&original, "0.0");
@@ -227,7 +232,7 @@ int main(void) {
   }
 
   // Check metadata’s floating-point payloads independently of AST literals.
-  parse(&original, "(instruction \"bits\" (macro-bit-cast f32 0x7F812345))");
+  parse(&original, "(instruction \"bits\" (bit-cast f32 0x7F812345))");
   assert(original.metadata.instructions_count == 1);
   uint32_t bits = 0;
   memcpy(&bits, &original.metadata.instructions->args->value.as.f32, sizeof(bits));

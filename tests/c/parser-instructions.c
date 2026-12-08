@@ -246,7 +246,7 @@ int main(void) {
   ));
   check_parse_failure(
     &interpreter, &metadata,
-    "(instruction \"a\" 1) (instruction \"b\" (str \"not\" \"literal\"))",
+    "(instruction \"a\" 1) (instruction \"b\" (println \"not\" \"literal\"))",
     "arguments must resolve to strings or numbers"
   );
   check_parse_failure(&interpreter, &metadata, "(instruction)", "expects a parse-time string name");

@@ -169,7 +169,7 @@ static CliParseStatus add_compile_time_definition(
     literal.text = text;
     literal.text_length = strlen(text);
     if (type_length == 4u && strncmp(type, "name", type_length) == 0) {
-      // Match the name validation of `(macro-type name …)`, including the
+      // Match the name validation of `(type name …)`, including the
       // symbol key’s maximum length (one byte is reserved for its NUL).
       if (literal.text_length == 0 || literal.text_length >= SYMBOL_NAME_SIZE)
         return cli_error(error, error_size, "invalid compile-time name value");

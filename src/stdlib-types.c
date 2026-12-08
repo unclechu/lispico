@@ -22,7 +22,7 @@ int format_scalar_number(char *text, size_t capacity, Value source) {
   }
 }
 
-// Pure scalar conversion shared by runtime (type) and parse-time (macro-type).
+// Pure scalar conversion shared by runtime (type) and parse-time (type).
 // A converted string borrows either the source string or the caller’s buffer.
 bool convert_scalar_value(
   Value source,

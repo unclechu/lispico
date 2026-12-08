@@ -431,7 +431,7 @@ typedef enum {
   PARSE_TIME_MACRO_REPEAT,
   PARSE_TIME_MACRO_WHILE,
   PARSE_TIME_SEQ,
-  PARSE_TIME_LITERAL_FUNCTION,
+  PARSE_TIME_DESCEND,
 } ParseTimeForm;
 
 static ParseTimeForm detect_parse_time_form(Parser *parser) {
@@ -472,53 +472,9 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     memcmp(name, "macro-while", length) == 0
   ) return PARSE_TIME_MACRO_WHILE;
   if (
-    (length == (sizeof("macro-stringify") - 1u) && memcmp(name, "macro-stringify", length) == 0) ||
-    (length == (sizeof("macro-show") - 1u) && memcmp(name, "macro-show", length) == 0) ||
-    (length == (sizeof("macro-type") - 1u) && memcmp(name, "macro-type", length) == 0) ||
-    (
-      length == (sizeof("macro-bit-cast") - 1u) &&
-      memcmp(name, "macro-bit-cast", length) == 0
-    ) ||
-    (length == (sizeof("macro-str") - 1u) && memcmp(name, "macro-str", length) == 0) ||
-    (
-      length == (sizeof("macro-str-len") - 1u) &&
-      memcmp(name, "macro-str-len", length) == 0
-    ) ||
-    (
-      length == (sizeof("macro-str-size") - 1u) &&
-      memcmp(name, "macro-str-size", length) == 0
-    ) ||
-    (
-      length == (sizeof("macro-str-char") - 1u) &&
-      memcmp(name, "macro-str-char", length) == 0
-    ) ||
-    (length == (sizeof("macro-get") - 1u) && memcmp(name, "macro-get", length) == 0) ||
-    (
-      length == (sizeof("macro-type-is") - 1u) &&
-      memcmp(name, "macro-type-is", length) == 0
-    ) ||
-    (
-      length == (sizeof("macro-type-is-not") - 1u) &&
-      memcmp(name, "macro-type-is-not", length) == 0
-    ) ||
-    (
-      length == (sizeof("macro-is-defined") - 1u) &&
-      memcmp(name, "macro-is-defined", length) == 0
-    ) ||
-    (
-      length == (sizeof("macro-not-defined") - 1u) &&
-      memcmp(name, "macro-not-defined", length) == 0
-    ) ||
-    (
-      length == (sizeof("macro-env-var-has") - 1u) &&
-      memcmp(name, "macro-env-var-has", length) == 0
-    ) ||
-    (
-      length == (sizeof("macro-env-var-read") - 1u) &&
-      memcmp(name, "macro-env-var-read", length) == 0
-    ) ||
-    (length == (sizeof("descend") - 1u) && memcmp(name, "descend", length) == 0)
-  ) return PARSE_TIME_LITERAL_FUNCTION;
+    length == (sizeof("descend") - 1u) &&
+    memcmp(name, "descend", length) == 0
+  ) return PARSE_TIME_DESCEND;
   if (length == (sizeof("macro") - 1u) && memcmp(name, "macro", length) == 0)
     return PARSE_TIME_MACRO;
   if (length == (sizeof("expand-macro") - 1u) && memcmp(name, "expand-macro", length) == 0)
@@ -1043,7 +999,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   switch (detect_parse_time_form(parser)) {
     case PARSE_TIME_SEQ:
       return parse_seq(parser, result);
-    case PARSE_TIME_LITERAL_FUNCTION:
+    case PARSE_TIME_DESCEND:
       parser->has_source_expressions = true;
       return parse_literal_form(parser, result);
     case PARSE_TIME_ERROR:

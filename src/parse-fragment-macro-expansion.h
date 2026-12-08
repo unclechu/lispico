@@ -172,30 +172,6 @@ static const MacroNode* macro_literal_argument(
   return node;
 }
 
-// These literal-producing forms are recognized in ordinary expression lists.
-// Comparisons and boolean operators are restricted only within their operands,
-// not when encountered as ordinary runtime calls.
-static bool is_macro_literal_form(const char *name) {
-  return (
-    strcmp(name, "macro-stringify") == 0 ||
-    strcmp(name, "macro-show") == 0 ||
-    strcmp(name, "macro-type") == 0 ||
-    strcmp(name, "macro-bit-cast") == 0 ||
-    strcmp(name, "macro-str") == 0 ||
-    strcmp(name, "macro-str-len") == 0 ||
-    strcmp(name, "macro-str-size") == 0 ||
-    strcmp(name, "macro-str-char") == 0 ||
-    strcmp(name, "macro-get") == 0 ||
-    strcmp(name, "macro-env-var-has") == 0 ||
-    strcmp(name, "macro-env-var-read") == 0 ||
-    strcmp(name, "macro-is-defined") == 0 ||
-    strcmp(name, "macro-not-defined") == 0 ||
-    strcmp(name, "macro-type-is") == 0 ||
-    strcmp(name, "macro-type-is-not") == 0 ||
-    strcmp(name, "descend") == 0
-  );
-}
-
 // A borrowed syntax node or a generated literal with independently owned text.
 typedef struct {
   MacroNode node;
@@ -290,15 +266,15 @@ static bool transform_macro_literal(
   MacroLiteral *result
 ) {
   const MacroNode *argument = node->first_child->next;
-  bool conversion = strcmp(name, "macro-type") == 0;
-  bool show = strcmp(name, "macro-show") == 0;
+  bool conversion = strcmp(name, "type") == 0;
+  bool show = strcmp(name, "show") == 0;
   ValueType target = TYPE_VOID;
   bool target_name = false;
   if (conversion) {
     if (argument == NULL || argument->next == NULL || argument->next->next != NULL)
-      return parser_fail(parser, "(macro-type) expects exactly two arguments");
+      return parser_fail(parser, "(type) expects exactly two arguments");
     MacroLiteral type = {0};
-    const char *invalid_type = "(macro-type) expects target type as a supported u32 identifier";
+    const char *invalid_type = "(type) expects target type as a supported u32 identifier";
 
     // Resolve the target in the same environment as the value, one level
     // below the conversion. The initial type definitions are not reserved.
@@ -326,8 +302,8 @@ static bool transform_macro_literal(
     return parser_fail(
       parser,
       show
-        ? "(macro-show) expects exactly one argument"
-        : "(macro-stringify) expects exactly one argument"
+        ? "(show) expects exactly one argument"
+        : "(stringify) expects exactly one argument"
     );
   }
 
@@ -338,12 +314,12 @@ static bool transform_macro_literal(
 
   const char *invalid =
     target_name
-      ? "(macro-type name) expects a string literal"
+      ? "(type name) expects a string literal"
       : conversion
-        ? "(macro-type) expects a scalar literal"
+        ? "(type) expects a scalar literal"
         : show
-          ? "(macro-show) expects a literal"
-          : "(macro-stringify) expects a literal";
+          ? "(show) expects a literal"
+          : "(stringify) expects a literal";
 
   // Resolving the operand introduces another level of recursive
   // literal resolution, so increment the depth to enforce the
@@ -371,7 +347,7 @@ static bool transform_macro_literal(
     ) {
       parser_fail(
         parser,
-        "(macro-type name) expects a nonempty name within SYMBOL_NAME_SIZE without null bytes"
+        "(type name) expects a nonempty name within SYMBOL_NAME_SIZE without null bytes"
       );
       goto cleanup;
     }
@@ -426,7 +402,7 @@ static bool transform_macro_literal(
     // Explicit conversion replaces the old lexeme with canonical numeric text.
     int length = format_scalar_number(text, sizeof(text), converted);
     if (length < 0 || (size_t)length >= sizeof(text)) {
-      parser_fail(parser, "(macro-type) unable to format number");
+      parser_fail(parser, "(type) unable to format number");
       goto cleanup;
     }
     success = set_macro_literal_text(parser, result, text, (size_t)length);
@@ -442,7 +418,7 @@ static bool transform_macro_literal(
     // The runtime formatter uses the exact same quoted/escaped representation.
     char *shown = show_Value(value);
     if (shown == NULL) {
-      parser_fail(parser, "(macro-show) unable to render string");
+      parser_fail(parser, "(show) unable to render string");
       goto cleanup;
     }
     result->owned_text = shown;
@@ -477,7 +453,7 @@ static bool transform_macro_literal(
 
   char *shown = malloc(total + 1u); // +1 for `\0`.
   if (shown == NULL) {
-    parser_fail(parser, "(macro-show) unable to allocate rendered literal");
+    parser_fail(parser, "(show) unable to allocate rendered literal");
     goto cleanup;
   }
 
@@ -659,7 +635,7 @@ static bool evaluate_macro_comparison(
   if (a.node.kind == EXPR_NAME) {
     // Names are syntax, not runtime symbols. Only exact equality is defined.
     if (operation != SCALAR_COMPARISON_EQUAL && operation != SCALAR_COMPARISON_NOT_EQUAL) {
-      parser_fail(parser, "Cannot order names; use (macro-stringify) to compare their text");
+      parser_fail(parser, "Cannot order names; use (stringify) to compare their text");
       goto cleanup;
     }
     bool equal = strcmp(a.node.text, b.node.text) == 0;
@@ -700,7 +676,7 @@ static bool evaluate_macro_definition_predicate(
   bool success = false;
 
   // Resolve the key expression one recursive level below the predicate.
-  // Like `(macro-get)`, accept both name and string literals as lookup keys.
+  // Like `(get)`, accept both name and string literals as lookup keys.
   if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &key))
     goto cleanup;
   if (key.node.kind != EXPR_NAME && key.node.kind != EXPR_STRING) {
@@ -742,12 +718,12 @@ static bool evaluate_macro_environment_variable(
     return parser_fail(
       parser,
       read
-        ? "(macro-env-var-read) expects 1 or 2 arguments"
-        : "(macro-env-var-has) expects exactly one argument"
+        ? "(env-var-read) expects 1 or 2 arguments"
+        : "(env-var-has) expects exactly one argument"
     );
   const MacroNode *fallback = argument->next;
   if (fallback != NULL && fallback->next != NULL)
-    return parser_fail(parser, "(macro-env-var-read) expects 1 or 2 arguments");
+    return parser_fail(parser, "(env-var-read) expects 1 or 2 arguments");
 
   MacroLiteral key = {0};
   MacroLiteral default_value = {0};
@@ -776,7 +752,7 @@ static bool evaluate_macro_environment_variable(
     if (!resolve_condition_operand(parser, fallback, bindings, depth + 1u, &default_value))
       goto cleanup;
     if (default_value.node.kind != EXPR_STRING) {
-      parser_fail(parser, "(macro-env-var-read) default must be a parse-time string");
+      parser_fail(parser, "(env-var-read) default must be a parse-time string");
       goto cleanup;
     }
   }
@@ -794,7 +770,7 @@ static bool evaluate_macro_environment_variable(
     snprintf(
       message,
       sizeof(message),
-      "(macro-env-var-read) environment variable “%s” is not set",
+      "(env-var-read) environment variable “%s” is not set",
       key.node.text
     );
     parser_fail(parser, message);
@@ -921,7 +897,7 @@ static bool concatenate_macro_strings(
   ) {
     MacroStringFragment *fragment = malloc(sizeof(*fragment));
     if (fragment == NULL) {
-      parser_fail(parser, "(macro-str) unable to allocate string fragment");
+      parser_fail(parser, "(str) unable to allocate string fragment");
       goto cleanup;
     }
     *fragment = (MacroStringFragment) {0};
@@ -934,11 +910,11 @@ static bool concatenate_macro_strings(
       argument,
       bindings,
       depth + 1u,
-      "(macro-str) all arguments must be parse-time strings",
+      "(str) all arguments must be parse-time strings",
       &fragment->literal
     )) goto cleanup;
     if (fragment->literal.node.kind != EXPR_STRING) {
-      parser_fail(parser, "(macro-str) all arguments must be parse-time strings");
+      parser_fail(parser, "(str) all arguments must be parse-time strings");
       goto cleanup;
     }
 
@@ -946,7 +922,7 @@ static bool concatenate_macro_strings(
     // Reserve one byte for the terminating NUL, which is not part of the
     // stored string length. The final AST also requires a uint32_t length.
     if (length > (SIZE_MAX - total - 1u) || length > (UINT32_MAX - total)) {
-      parser_fail(parser, "(macro-str) resulting string is too long");
+      parser_fail(parser, "(str) resulting string is too long");
       goto cleanup;
     }
     total += length;
@@ -954,7 +930,7 @@ static bool concatenate_macro_strings(
 
   char *text = malloc(total + 1u); // +1 for `\0`.
   if (text == NULL) {
-    parser_fail(parser, "(macro-str) unable to allocate resulting string");
+    parser_fail(parser, "(str) unable to allocate resulting string");
     goto cleanup;
   }
   size_t offset = 0;
@@ -1016,7 +992,7 @@ static bool descend_macro_expression(
 // Materialize a definition as a literal, not as another name reference. A
 // name-valued definition is therefore never followed through a second lookup.
 // Host-provided numeric values may omit their original spelling; in that case
-// use the same canonical representation as an explicit `macro-type` conversion.
+// use the same canonical representation as an explicit `type` conversion.
 static bool resolve_definition_value(
   Parser *parser,
   const MacroNode *source,
@@ -1158,7 +1134,7 @@ static bool evaluate_macro_numeric_function(
 
 // String queries return numeric literals, but unlike arithmetic they read the
 // actual string bytes. Keep the resolved operands alive until the calculation
-// finishes, including strings constructed by nested macro functions.
+// finishes, including strings constructed by nested internal functions.
 static bool evaluate_macro_string_query(
   Parser *parser,
   const MacroNode *node,
@@ -1212,7 +1188,7 @@ static bool evaluate_macro_string_query(
 }
 
 // Resolve a name or string-valued expression, then look up its text as a key.
-// E.g. `(macro-get "foo")` looks up `foo` directly, while `(macro-get target)`
+// E.g. `(get "foo")` looks up `foo` directly, while `(get target)`
 // resolves `target` first. The result is a snapshot, not another indirection.
 static bool get_macro_value(
   Parser *parser,
@@ -1223,7 +1199,7 @@ static bool get_macro_value(
 ) {
   const MacroNode *argument = node->first_child->next;
   if (argument == NULL || argument->next != NULL)
-    return parser_fail(parser, "(macro-get) expects exactly one parse-time expression");
+    return parser_fail(parser, "(get) expects exactly one parse-time expression");
 
   MacroLiteral key = {0};
   bool success = false;
@@ -1233,14 +1209,14 @@ static bool get_macro_value(
   if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &key))
     goto cleanup;
   if (key.node.kind != EXPR_NAME && key.node.kind != EXPR_STRING) {
-    parser_fail(parser, "(macro-get) expects a name or string value");
+    parser_fail(parser, "(get) expects a name or string value");
     goto cleanup;
   }
 
   // The lookup uses NUL-terminated keys. Reject empty keys and embedded NULs
   // so that e.g. `"foo\0bar"` cannot accidentally look up `"foo"`.
   if (key.node.text_length == 0 || memchr(key.node.text, '\0', key.node.text_length) != NULL) {
-    parser_fail(parser, "(macro-get) key must be nonempty and contain no NUL bytes");
+    parser_fail(parser, "(get) key must be nonempty and contain no NUL bytes");
     goto cleanup;
   }
 
@@ -1254,7 +1230,7 @@ static bool get_macro_value(
     find_macro_binding(bindings, reference.text) == NULL &&
     !flag_is_defined(parser, reference.text)
   ) {
-    parser_fail(parser, "(macro-get) references an undefined compile-time name");
+    parser_fail(parser, "(get) references an undefined compile-time name");
     goto cleanup;
   }
 
@@ -1263,7 +1239,7 @@ static bool get_macro_value(
     &reference,
     bindings,
     depth + 1u,
-    "(macro-get) expects a parse-time value",
+    "(get) expects a parse-time value",
     result
   );
   if (success) result->node.location = node->location;
@@ -1320,13 +1296,13 @@ static bool resolve_macro_literal_impl(
     // With no parameter, consult the global context. A bare definition
     // initializer must resolve to an existing value, including when forwarded
     // through one or more macro parameters.
-    // Use `(macro-type name "foo")` to construct a literal name instead.
+    // Use `(type name "foo")` to construct a literal name instead.
     ParseTimeValue numeric = {0};
     const ParseTimeValue *value = find_parse_time_definition(parser, node->text, &numeric);
     if (value != NULL) return resolve_definition_value(parser, node, value, result);
     if (mode == MACRO_LITERAL_DEFINITION_VALUE)
       return parser_fail(parser, "(define) references an undefined compile-time name");
-    // Other operations, such as `macro-stringify`, may inspect raw name syntax.
+    // Other operations, such as `stringify`, may inspect raw name syntax.
   }
   if (node->kind == MACRO_NODE_RAW_LIST) {
     if (mode == MACRO_LITERAL_CLASSIFY_SYNTAX) {
@@ -1341,49 +1317,48 @@ static bool resolve_macro_literal_impl(
       const char *name = head->text;
       if (strcmp(name, "descend") == 0)
         return descend_macro_expression(parser, node, bindings, depth, result);
-      if (strcmp(name, "macro-str") == 0)
+      if (strcmp(name, "str") == 0)
         return concatenate_macro_strings(parser, node, bindings, depth, result);
       NumericFunction string_query = NULL;
-      if (strcmp(name, "macro-str-len") == 0) string_query = calculate_str_len;
-      else if (strcmp(name, "macro-str-size") == 0) string_query = calculate_str_size;
-      else if (strcmp(name, "macro-str-char") == 0) string_query = calculate_str_char;
+      if (strcmp(name, "str-len") == 0) string_query = calculate_str_len;
+      else if (strcmp(name, "str-size") == 0) string_query = calculate_str_size;
+      else if (strcmp(name, "str-char") == 0) string_query = calculate_str_char;
       if (string_query != NULL)
         return evaluate_macro_string_query(parser, node, string_query, bindings, depth, result);
-      if (strcmp(name, "macro-get") == 0)
+      if (strcmp(name, "get") == 0)
         return get_macro_value(parser, node, bindings, depth, result);
-      if (strcmp(name, "macro-env-var-has") == 0 || strcmp(name, "macro-env-var-read") == 0)
+      if (strcmp(name, "env-var-has") == 0 || strcmp(name, "env-var-read") == 0)
         return evaluate_macro_environment_variable(
           parser,
           node,
           bindings,
           depth,
-          strcmp(name, "macro-env-var-read") == 0,
+          strcmp(name, "env-var-read") == 0,
           result
         );
-      if (strcmp(name, "macro-type-is") == 0 || strcmp(name, "macro-type-is-not") == 0)
+      if (strcmp(name, "type-is") == 0 || strcmp(name, "type-is-not") == 0)
         return evaluate_macro_type_predicate(
           parser,
           node,
           bindings,
           depth,
-          strcmp(name, "macro-type-is-not") == 0,
+          strcmp(name, "type-is-not") == 0,
           result
         );
-      if (strcmp(name, "macro-is-defined") == 0 || strcmp(name, "macro-not-defined") == 0)
+      if (strcmp(name, "is-defined") == 0 || strcmp(name, "not-defined") == 0)
         return evaluate_macro_definition_predicate(
           parser,
           node,
           bindings,
           depth,
-          strcmp(name, "macro-not-defined") == 0,
+          strcmp(name, "not-defined") == 0,
           result
         );
-      if (strcmp(name, "macro-bit-cast") == 0)
-        return evaluate_macro_numeric_function(
-          parser, node, calculate_bit_cast, bindings, depth, result
-        );
-      if (is_macro_literal_form(name))
-        return transform_macro_literal(parser, node, name, bindings, depth, result);
+      if (
+        strcmp(name, "type") == 0 ||
+        strcmp(name, "show") == 0 ||
+        strcmp(name, "stringify") == 0
+      ) return transform_macro_literal(parser, node, name, bindings, depth, result);
       if (strcmp(name, "and") == 0 || strcmp(name, "or") == 0)
         return evaluate_macro_boolean_chain(
           parser,
@@ -2317,7 +2292,7 @@ static bool emit_parse_time_definition(
   }
 
   // Resolve a bare initializer strictly; constructing a name requires an
-  // explicit `(macro-type name …)` rather than a misspelled reference.
+  // explicit `(type name …)` rather than a misspelled reference.
   if (!resolve_macro_literal_impl(
     parser,
     value,
@@ -2470,7 +2445,7 @@ static bool emit_macro_node(
     if (
       resolved_head != NULL &&
       resolved_head->kind == EXPR_NAME &&
-      is_macro_literal_form(resolved_head->text)
+      strcmp(resolved_head->text, "descend") == 0
     ) {
       parser->has_source_expressions = true;
       MacroLiteral literal = {0};

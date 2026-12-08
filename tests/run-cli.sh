@@ -199,16 +199,16 @@ run_case 'reject -D when followed by an option' 1 '' 'cannot start with a dash' 
 
 # All five compile-time types, CLI override ordering and source removal.
 cat > "$TMP_DIR/typed-definitions.lisp" <<'SOURCE'
-(println (macro-show U))
-(println (macro-show I))
-(println (macro-show F))
-(println (macro-show S))
-(println (macro-show N))
-(println (macro-show FLAG))
+(println (descend (show U)))
+(println (descend (show I)))
+(println (descend (show F)))
+(println (descend (show S)))
+(println (descend (show N)))
+(println (descend (show FLAG)))
 (define "U" 0)
-(assert (descend (macro-is-defined "U")))
+(assert (descend (is-defined "U")))
 (undefine "U")
-(assert (descend (macro-not-defined "U")))
+(assert (descend (not-defined "U")))
 (define "U" 42)
 (descend U)
 SOURCE
@@ -226,13 +226,13 @@ run_case 'reject empty definition name' 1 '' 'must be nonempty' -D=s:foo
 
 # Initial type identifiers are ordinary definitions, below CLI values.
 cat > "$TMP_DIR/type-definitions.lisp" <<'SOURCE'
-(assert (== (macro-get "u32") "overridden"))
+(assert (== (descend (get "u32")) "overridden"))
 (define "u32" s)
-(assert (macro-type-is "text" u32))
+(assert (descend (type-is "text" u32)))
 (undefine "u32")
-(assert (descend (macro-not-defined "u32")))
+(assert (descend (not-defined "u32")))
 (define "u32" 1)
-(macro-type-is 42 u32)
+(descend (type-is 42 u32))
 SOURCE
 run_case 'CLI type definition overrides an initial type identifier' 0 \
   $'SYM_VARIABLE(TYPE_U32(1))\n' '' \
@@ -243,8 +243,8 @@ cat > "$TMP_DIR/initial-definitions.lisp" <<'SOURCE'
 (assert (== (descend true) 7))
 (assert (== true 1))
 (assert (== (descend false) 0))
-(assert (== (macro-type u32 42) "42"))
-(macro-is-defined (macro-str "tr" "ue"))
+(assert (== (descend (type u32 42)) "42"))
+(descend (is-defined (str "tr" "ue")))
 SOURCE
 run_case 'CLI overrides initial boolean and conversion type definitions' 0 \
   $'SYM_VARIABLE(TYPE_U32(1))\n' '' \
@@ -255,7 +255,7 @@ cat > "$TMP_DIR/numeric-definitions.lisp" <<'SOURCE'
 (macro-assert (== (+ pi 1) 43))
 (assert (> pi 3.0))
 (undefine "pi")
-(macro-assert (macro-not-defined "pi"))
+(macro-assert (not-defined "pi"))
 (descend (+ u32-max 1))
 SOURCE
 run_case 'CLI override of a numeric constant leaves runtime unchanged' 0 \
@@ -628,9 +628,9 @@ run_case 'prefixed runtime array elements' 0 $'SYM_ARRAY(ARRAY(TYPE_U32, [255, 1
   -p --arr numbers u32 3 0xFF 0b1111 0o77 "$TMP_DIR/numbers.lisp"
 run_case 'reject uppercase integer prefix' 1 '' 'invalid or out-of-range numeric value' \
   --var answer u32:0XFF "$TMP_DIR/answer.lisp"
-printf '%s\n' '(macro-bit-cast 3 0x7F812345)' > "$TMP_DIR/bitcast.lisp"
+printf '%s\n' '(descend (bit-cast 3 0x7F812345))' > "$TMP_DIR/bitcast.lisp"
 run_case 'debug renderer preserves exact NaN bits' 0 \
-  $'; Recreating exact f32 bits.\n(macro-bit-cast 3 0x7F812345)\n' '' \
+  $'; Recreating exact f32 bits.\n(descend (bit-cast 3 0x7F812345))\n' '' \
   --debug-expressions "$TMP_DIR/bitcast.lisp"
 
 printf '\nTesting parse-time AST macros with CLI definitions…\n'

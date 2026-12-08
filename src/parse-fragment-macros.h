@@ -326,7 +326,7 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     return false;
 }
 
-// Parse literal functions, conditions, diagnostic forms and definitions as raw
+// Parse descend, conditions, diagnostic forms and definitions as raw
 // syntax. Restricted operands must not emit ordinary calls or apply parse-time
 // effects before the shared resolver has decided whether they are supported
 // or reached.

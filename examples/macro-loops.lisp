@@ -14,7 +14,7 @@
     (define "remaining" (- remaining 1))))
 
 (assert (== (+ 36 (expand-macro "countdown" 3)) 42))
-(macro-assert (macro-not-defined "remaining"))
+(macro-assert (not-defined "remaining"))
 (macro-repeat 0 (error "Unreachable"))
 (macro-while false (error "Unreachable"))
 

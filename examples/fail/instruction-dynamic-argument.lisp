@@ -1,1 +1,1 @@
-(instruction "key" (str "not" "literal"))
+(instruction "key" (println "not" "literal"))
