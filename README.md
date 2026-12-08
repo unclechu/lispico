@@ -5462,12 +5462,14 @@ printing are skipped in this mode. The normal parse-time `-D` options apply.
 lispico -DDEBUG --debug-expressions program.lisp > expanded.lisp
 lispico --debug-expressions --debug-expressions-renderer lispico program.lisp
 lispico --debug-expressions --debug-expressions-renderer=lispico program.lisp
+lispico --debug-expressions \
+  --debug-expressions-renderer=lispico-confetti program.lisp > expanded.confetti
 ```
 
-The renderer defaults to `lispico`; Lispico Confetti additionally provides its
-own native renderer and can select `lispico` to inspect the translated program.
-A renderer selection requires `--debug-expressions`. Unknown or unavailable
-renderer names are rejected.
+Both executables support the `lispico` and `lispico-confetti` renderers.
+The default renderer is `lispico` in Lispico and `lispico-confetti` in
+Lispico Confetti. A renderer selection requires `--debug-expressions`.
+Unknown renderer names are rejected.
 
 All collected instructions are printed at the top, in encounter order,
 including duplicates and `include-once`. No parse-time definitions, macros,

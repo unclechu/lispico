@@ -264,15 +264,6 @@ int main(int argc, char **argv) {
       return 1;
   }
 
-  if (
-    cli.debug_expressions_renderer != NULL &&
-    strcmp(cli.debug_expressions_renderer, "lispico") != 0
-  ) {
-    fprintf(stderr, "[FAIL] Renderer is not available in this executable\n");
-    clean_cli_args(&cli);
-    return 1;
-  }
-
   // The command-line setting overrides the environment. With source mapping
   // disabled, highlighting settings have no effect and need not be resolved.
   SourceHighlightMode source_highlight = SOURCE_HIGHLIGHT_NONE;

@@ -656,8 +656,12 @@ run_case 'missing renderer rejected' 1 '' 'requires a name' \
 run_case 'explicit Lispico renderer' 0 \
   $'(instruction "symbols-capacity" 0)\n\n(println "never")\n(exit 7)\n' '' \
   --debug-expressions --debug-expressions-renderer=lispico "$TMP_DIR/debug.lisp"
-run_case 'Confetti renderer unavailable in Lispico CLI' 1 '' 'not available' \
+run_case 'Confetti renderer with equals sign' 0 \
+  $'instruction "symbols-capacity" 0\n\nprintln "never"\nexit 7\n' '' \
   --debug-expressions --debug-expressions-renderer=lispico-confetti "$TMP_DIR/debug.lisp"
+run_case 'Confetti renderer with separate name' 0 \
+  $'instruction "symbols-capacity" 0\n\nprintln "never"\nexit 7\n' '' \
+  --debug-expressions --debug-expressions-renderer lispico-confetti "$TMP_DIR/debug.lisp"
 
 if (( failed != 0 )); then
   PASS_HL=$O_SECONDARY_COLOR
