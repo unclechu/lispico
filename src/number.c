@@ -36,6 +36,67 @@ static bool consume_number_digits(String text, size_t *offset) {
   return digits;
 }
 
+// A prefixed integer accepts uppercase hexadecimal digits only. Validate
+// each digit before accumulating it, so neither overflow nor libc extensions
+// can silently change the accepted syntax.
+static int prefixed_digit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static NumberParseResult parse_prefixed_integer(
+  String text,
+  size_t offset,
+  uint32_t base,
+  ValueType target_type,
+  Value *result
+) {
+  bool negative = text.data[0] == '-';
+  if (target_type == TYPE_VOID) target_type = negative ? TYPE_I32 : TYPE_U32;
+  if (
+    (target_type != TYPE_U32 && target_type != TYPE_I32) ||
+    (negative && target_type == TYPE_U32)
+  ) return NUMBER_PARSE_INVALID;
+
+  // The negative signed range has one additional magnitude (INT32_MIN).
+  uint32_t limit =
+    target_type == TYPE_U32
+      ? UINT32_MAX
+      : negative
+        ? (uint32_t)INT32_MAX + 1u
+        : (uint32_t)INT32_MAX;
+  uint32_t magnitude = 0;
+  bool overflow = false;
+  bool previous_digit = false;
+  for (size_t i = offset; i < text.length; ++i) {
+    char c = text.data[i];
+    if (c == '_' && previous_digit) {
+      previous_digit = false;
+      continue;
+    }
+    int digit = prefixed_digit(c);
+    if (digit < 0 || (uint32_t)digit >= base) return NUMBER_PARSE_INVALID;
+    previous_digit = true;
+
+    // Validate the entire spelling even after the magnitude exceeds its limit.
+    if (overflow || magnitude > ((limit - (uint32_t)digit) / base)) {
+      overflow = true;
+      continue;
+    }
+    magnitude = (magnitude * base) + (uint32_t)digit;
+  }
+  if (!previous_digit) return NUMBER_PARSE_INVALID;
+  if (overflow) return NUMBER_PARSE_OUT_OF_RANGE;
+
+  result->type = target_type;
+  if (target_type == TYPE_U32) result->as.u32 = magnitude;
+  else if (negative && magnitude == ((uint32_t)INT32_MAX + 1u))
+    result->as.i32 = INT32_MIN;
+  else result->as.i32 = negative ? -(int32_t)magnitude : (int32_t)magnitude;
+  return NUMBER_PARSE_OK;
+}
+
 // Is this a start of a number.
 //
 // Assuming `text.data != NULL`.
@@ -85,6 +146,20 @@ NumberParseResult parse_number_text(String text, ValueType target_type, Value *r
 
   size_t i = (text.data[0] == '+' || text.data[0] == '-') ? 1 : 0;
   if (text.length == i) return NUMBER_PARSE_INVALID;
+
+  // Only lowercase base prefixes are accepted. A leading zero without one
+  // of these prefixes remains decimal, never implicit octal.
+  if ((text.length - i) >= 2 && text.data[i] == '0') {
+    uint32_t base = 0;
+    switch (text.data[i + 1]) {
+      case 'x': base = 16; break;
+      case 'b': base = 2; break;
+      case 'o': base = 8; break;
+      default: break;
+    }
+    // Skip the two-byte prefix before consuming the integer digits.
+    if (base != 0) return parse_prefixed_integer(text, i + 2, base, target_type, result);
+  }
 
   bool digits = false;
   bool floating = false;

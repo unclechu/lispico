@@ -38,6 +38,26 @@ NumericFunction find_numeric_function(const char *name) {
     { "hypot", calculate_hypot },
     { "not", calculate_not },
     { "xor", calculate_xor },
+    { "bit-and", calculate_bit_and },
+    { "bit-or", calculate_bit_or },
+    { "bit-xor", calculate_bit_xor },
+    { "bit-not", calculate_bit_not },
+    { "bit-shl", calculate_bit_shl },
+    { "bit-shr", calculate_bit_shr },
+    { "bit-sar", calculate_bit_sar },
+    { "bit-rol", calculate_bit_rol },
+    { "bit-ror", calculate_bit_ror },
+    { "bit-cast", calculate_bit_cast },
+#ifndef LISPICO_NO_BITWISE_EXTRAS
+    { "bit-count", calculate_bit_count },
+    { "bit-clz", calculate_bit_clz },
+    { "bit-ctz", calculate_bit_ctz },
+    { "bit-test", calculate_bit_test },
+    { "bit-set", calculate_bit_set },
+    { "bit-clear", calculate_bit_clear },
+    { "bit-toggle", calculate_bit_toggle },
+    { "bit-reverse", calculate_bit_reverse },
+#endif
   };
   for (size_t i = 0; i < (sizeof(functions) / sizeof(functions[0])); i++) {
     if (strcmp(functions[i].name, name) == 0) return functions[i].function;

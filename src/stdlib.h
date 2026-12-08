@@ -53,5 +53,8 @@ bool populate_stdlib(Interpreter *interpreter, char (*error_message)[ERR_MSG_SIZ
   /* Boolean operations */ \
   POPULATE_STDLIB_BOOLEAN(); \
   \
+  /* Bitwise operations */ \
+  POPULATE_STDLIB_BITWISE(); \
+  \
   /* Jumps */ \
   POPULATE_STDLIB_JUMPS();

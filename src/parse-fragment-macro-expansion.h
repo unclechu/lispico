@@ -180,6 +180,7 @@ static bool is_macro_literal_form(const char *name) {
     strcmp(name, "macro-stringify") == 0 ||
     strcmp(name, "macro-show") == 0 ||
     strcmp(name, "macro-type") == 0 ||
+    strcmp(name, "macro-bit-cast") == 0 ||
     strcmp(name, "macro-str") == 0 ||
     strcmp(name, "macro-str-len") == 0 ||
     strcmp(name, "macro-str-size") == 0 ||
@@ -1058,7 +1059,23 @@ static bool resolve_definition_value(
     return parser_fail(parser, "Missing compile-time definition text");
 
   char text[NUMBER_TEXT_CAPACITY] = {0};
-  int length = format_scalar_number(text, sizeof(text), macro_scalar_value(&result->node));
+  int length;
+  if (
+    value->kind == EXPR_F32 &&
+    (value->data & UINT32_C(0x7F800000)) == UINT32_C(0x7F800000)
+  ) {
+    // Canonical spelling is diagnostic text, not the value’s representation.
+    // Do not promote a signaling NaN to double merely to format that text.
+    length = snprintf(
+      text,
+      sizeof(text),
+      "%s%s",
+      (value->data & UINT32_C(0x80000000)) != 0 ? "-" : "",
+      (value->data & UINT32_C(0x007FFFFF)) != 0 ? "nan" : "inf"
+    );
+  } else {
+    length = format_scalar_number(text, sizeof(text), macro_scalar_value(&result->node));
+  }
   bool success = false;
   if (length < 0 || (size_t)length >= sizeof(text))
     parser_fail(parser, "Unable to format compile-time definition value");
@@ -1360,6 +1377,10 @@ static bool resolve_macro_literal_impl(
           depth,
           strcmp(name, "macro-not-defined") == 0,
           result
+        );
+      if (strcmp(name, "macro-bit-cast") == 0)
+        return evaluate_macro_numeric_function(
+          parser, node, calculate_bit_cast, bindings, depth, result
         );
       if (is_macro_literal_form(name))
         return transform_macro_literal(parser, node, name, bindings, depth, result);

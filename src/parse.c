@@ -475,6 +475,10 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     (length == (sizeof("macro-stringify") - 1u) && memcmp(name, "macro-stringify", length) == 0) ||
     (length == (sizeof("macro-show") - 1u) && memcmp(name, "macro-show", length) == 0) ||
     (length == (sizeof("macro-type") - 1u) && memcmp(name, "macro-type", length) == 0) ||
+    (
+      length == (sizeof("macro-bit-cast") - 1u) &&
+      memcmp(name, "macro-bit-cast", length) == 0
+    ) ||
     (length == (sizeof("macro-str") - 1u) && memcmp(name, "macro-str", length) == 0) ||
     (
       length == (sizeof("macro-str-len") - 1u) &&

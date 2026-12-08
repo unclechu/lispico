@@ -34,6 +34,7 @@ different parser with some extra translation syntactic sugar on top.
 - [Features](#features)
   * [Primitive data types](#primitive-data-types)
   * [Basic arithmetics](#basic-arithmetics)
+  * [Bitwise operations](#bitwise-operations)
   * [Variables](#variables)
   * [Pseudo-local scopes](#pseudo-local-scopes)
   * [User-defined pseudo-functions](#user-defined-pseudo-functions)
@@ -86,19 +87,20 @@ of expressions, not a tree of runtime values.
   Punctuation such as `+`, `<=`, and `str-size` is allowed. A token beginning
   with a decimal digit, or a decimal point followed by a digit, optionally
   preceded by `+` or `-`, is parsed as a number. An invalid number-like token
-  such as `123abc` or `0xFF` is a parsing error, not a name. The standalone
+  such as `123abc` or `0xff` is a parsing error, not a name. The standalone
   operators `+` and `-` are names. Name-taking functions accept evaluated
   nonempty strings without embedded NUL bytes; names which cannot be written
   as bare atoms can be accessed by string-based operations such as `(get)`.
 
-* Numeric literals use decimal syntax with an optional sign. Integer literals
+* Numeric literals use an optional sign. Integer literals
   without a minus sign are `u32`; those with a minus sign (including `-0`)
   are `i32`. A decimal point or an `e` / `E` exponent makes a literal `f32`.
   At least one mantissa digit is required; an exponent must contain digits
   and may have its own sign. For example, `+42`, `.5`, `1.`, `1.e3`, and
   `-1.25E-2` are valid. Underscores may separate digits, as described under
-  [primitive data types](#primitive-data-types). Hexadecimal, binary, and
-  octal-prefix syntax are not supported; leading zeros do not select octal.
+  [primitive data types](#primitive-data-types). Integers may use lowercase
+  prefixes `0x` (hexadecimal), `0b` (binary), or `0o` (octal). Hexadecimal
+  digits `A`–`F` must be uppercase. Leading zeros do not select octal.
 
 * Strings are delimited by double quotes. The supported escape sequences are:
 
@@ -299,11 +301,31 @@ features:
   * `1_000e+3` → `1000000.0` (`f32`)
   * `1.25e1_0` → `12500000000.0` (`f32`)
 
-  Underscores are only permitted between two decimal digits, including in
-  the integer, fractional, and exponent portions of a number.
+  Underscores are only permitted between two digits valid for the base,
+  including in the integer, fractional, and exponent portions of a decimal
+  number. A separator cannot appear next to a sign or base prefix.
 
   * Valid: `1_000`, `12_34_56`, `1_2.3_4`, `1_000e+3`, `1e1_0`
   * Invalid: `1_`, `1__000`, `1_.5`, `1._5`, `1e_3`, `1e+_3`
+
+  Nondecimal integer literals use the same sign and range rules:
+
+  * `0xFFFF_FFFF` → `4294967295` (`u32`)
+  * `0b0000_1111` → `15` (`u32`)
+  * `0o377_777` → `131071` (`u32`)
+  * `+0xFF` → `255` (`u32`)
+  * `-0x80000000` → `-2147483648` (`i32`)
+  * `0777` → `777` (`u32`, decimal)
+
+  Only lowercase prefixes and uppercase hexadecimal letters are accepted.
+  `0XFF`, `0xff`, `0B10`, `0O7`, `0x_1`, and `0b2` are invalid. Prefixed
+  numbers are integer-only: no hexadecimal floating-point syntax or
+  prefixed text conversion directly to `f32`. Use `(type f32 0xFF)` to
+  convert an integer value to a float. Source literals, CLI numeric values
+  (including array elements and `-D` values), and string-to-integer
+  conversions share these rules. CLI array lengths and indices remain
+  decimal. The original numeric spelling is preserved by literal macro
+  inspection.
 
   The same syntax is accepted when converting strings to numbers:
 
@@ -1389,6 +1411,84 @@ features:
     + `(== u32-max 4_294_967_295)` → `true`
     + `(== i32-min -2_147_483_648)` → `true`
     + `(< f32-min 0.0)` → `true`
+
+  * <a id="bitwise-operations"></a>Bitwise operations
+
+    Bitwise operations work on complete 32-bit integer representations.
+    They evaluate all operands eagerly and never implicitly convert types.
+    Signed values use two’s-complement bits; direct operations on floats
+    are rejected. The result retains the first integer operand’s type
+    unless stated otherwise.
+
+    | Function                | Meaning                                      |
+    | ---                     | ---                                          |
+    | `(bit-and A B…)`        | AND, at least two same-type integers         |
+    | `(bit-or A B…)`         | OR, at least two same-type integers          |
+    | `(bit-xor A B…)`        | XOR, at least two same-type integers         |
+    | `(bit-not VALUE)`       | Complement every bit                         |
+    | `(bit-shl VALUE COUNT)` | Left shift, discarding high bits             |
+    | `(bit-shr VALUE COUNT)` | Logical right shift, filling with zeros      |
+    | `(bit-sar VALUE COUNT)` | Arithmetic right shift of an `i32`           |
+    | `(bit-rol VALUE COUNT)` | Rotate left                                  |
+    | `(bit-ror VALUE COUNT)` | Rotate right                                 |
+    | `(bit-cast TYPE VALUE)` | Reinterpret the complete numeric bit pattern |
+
+    Shift and rotation counts must be `u32` in the range 0…31; invalid
+    counts fail rather than wrapping. A count of zero preserves the value.
+    Signed left shifts may set the sign bit. Arithmetic right shifts fill
+    the vacated high bits with the original sign bit, while logical right
+    shifts always fill them with zeros. Rotations wrap shifted-out bits to
+    the other end of the word.
+
+    `(bit-cast TYPE VALUE)` accepts any pair of numeric types (`u32`,
+    `i32`, `f32`), including the same type. The target must resolve to a
+    supported `u32` type identifier. Unlike `(type)`, it does not convert
+    the numeric value. It preserves all 32 representation bits, including
+    signed zero, subnormals, infinities, and NaN sign and payload. The
+    supported platform representation is IEEE 754 binary32 and
+    two’s-complement `i32` with matching float and integer byte order.
+
+    ```lisp
+    (bit-and 0xFF 0b1111)     ; 15
+    (bit-shl 1 31)            ; 2147483648
+    (bit-sar -8 1)            ; -4
+    (bit-shr -8 1)            ; 2147483644 (i32)
+    (bit-ror 1 1)             ; 2147483648
+    (bit-cast f32 0x3F800000) ; 1.0
+    (bit-cast u32 -0.0)       ; 2147483648
+    ```
+
+    All core operations are included in `stdlib-bitwise` and available
+    in the restricted parse-time evaluator with the same semantics.
+    `(macro-bit-cast TYPE VALUE)` emits the resulting literal directly,
+    like `macro-type`, while `(descend (bit-cast TYPE VALUE))` is equivalent.
+    Other bitwise calls remain runtime calls outside restricted contexts.
+
+    **Optional extras** (`stdlib-bitwise-extras`):
+
+    | Function                   | Meaning                                |
+    | ---                        | ---                                    |
+    | `(bit-count VALUE)`        | Number of set bits, as `u32`           |
+    | `(bit-clz VALUE)`          | Number of leading zero bits, as `u32`  |
+    | `(bit-ctz VALUE)`          | Number of trailing zero bits, as `u32` |
+    | `(bit-test VALUE INDEX)`   | Test one bit, returning `u32` 0 or 1   |
+    | `(bit-set VALUE INDEX)`    | Return the value with one bit set      |
+    | `(bit-clear VALUE INDEX)`  | Return the value with one bit cleared  |
+    | `(bit-toggle VALUE INDEX)` | Return the value with one bit toggled  |
+    | `(bit-reverse VALUE)`      | Reverse all 32 bits                    |
+
+    Indices are `u32` in 0…31, with zero denoting the least significant
+    bit. `bit-clz` and `bit-ctz` return 32 for zero. All extras accept both
+    integer types and are pure calculations, not in-place mutations.
+
+    The desktop interpreters register the extras separately from the core
+    stdlib. A custom host may opt into runtime extras by including
+    `src/stdlib-bitwise-extras.h` and invoking
+    `POPULATE_STDLIB_BITWISE_EXTRAS()` during its registration callback.
+    The restricted evaluator includes them by default; to omit the module
+    entirely, compile all translation units with
+    `-DLISPICO_NO_BITWISE_EXTRAS` and omit `src/stdlib-bitwise-extras.c`
+    from the host build. Core operations and both renderers remain available.
 
   * <a id="variables"></a>Variables
 
@@ -3709,7 +3809,7 @@ The following limits apply independently of those table capacities:
 | Error message buffer                                              | `ERR_MSG_SIZE`                   | 2048 bytes           |
 
 The three text limits exclude the terminating NUL; numeric text includes
-signs, decimal points, exponents, and digit-separating underscores. The name
+signs, base prefixes, decimal points, exponents, and digit separators. The name
 limit also applies to the complete internal name: `_FN_` and `_LOCAL_N_`
 prefixes reduce the space available for user-defined function and local names.
 The ordinary call argument limit excludes the head name of the list, but
@@ -4485,11 +4585,12 @@ final runtime expression table. The existing `(include)`, `(define)`,
 `(expand-macro)` remain supported with their current semantics.
 
 The literal operations (`macro-stringify`, `macro-show`, `macro-type`,
-`macro-str`, and `macro-get`) and `descend` may appear **anywhere a normal
-expression appears**, including outside macros and in included files. They
-inspect or transform syntax while parsing; they never read runtime variables
-or invoke the runtime evaluator. They, `error`, and `macro-assert` use the
-same restricted expression evaluator. `macro-if` uses it for its condition.
+`macro-bit-cast`, `macro-str`, and `macro-get`) and `descend` may appear
+**anywhere a normal expression appears**, including outside macros and in
+included files. They inspect or transform syntax while parsing; they never read
+runtime variables or invoke the runtime evaluator. They, `error`, and
+`macro-assert` use the same restricted expression evaluator.
+`macro-if` uses it for its condition.
 
 #### `(seq)` as a general expression-list splice
 
@@ -4709,6 +4810,7 @@ necessary. They may also be composed inside other restricted expressions.
 | `(macro-is-defined KEY)`             | Test presence of a name or string key. |
 | `(macro-not-defined KEY)`            | Test absence of a name or string key.  |
 | `(macro-type TYPE VALUE)`            | Convert a literal to a resolved type.  |
+| `(macro-bit-cast TYPE VALUE)`        | Reinterpret all 32 numeric bits.       |
 | `(macro-type-is VALUE TYPE)`         | Test the resolved literal type.        |
 | `(macro-type-is-not VALUE TYPE)`     | Complement the type test.              |
 | `(macro-stringify ARG)`              | Convert literal syntax to a string.    |
@@ -4793,6 +4895,18 @@ permit them during parsing. No runtime argument capacity limit applies to
 restricted arithmetic. The arguments are resolved eagerly from left to right.
 Generated numeric results have canonical spelling and retain their exact
 typed bits; they are not reparsed from decimal text.
+
+All [bitwise operations](#bitwise-operations), including `bit-cast` and
+optional extras when enabled, are also restricted functions with shared
+runtime validation. `macro-bit-cast` is the directly emitting counterpart:
+
+```lisp
+(define "MASK" (bit-shl 1 7))
+(macro-assert (== MASK 128))
+(descend (bit-or MASK 15))
+(macro-bit-cast f32 0x3F800000)
+(descend (bit-cast u32 (macro-bit-cast f32 0x7F812345)))
+```
 
 ```lisp
 (define "CAPACITY" (* 80 25))
@@ -5046,12 +5160,12 @@ interpolate, or stringify complex runtime expressions.
 | `(+ 1 2)` or `(str "x")`                | Parse-time failure                      |
 
 **Numeric literals must preserve their original source spelling**, including
-underscores, signs, decimal points, and exponent notation. They must not be
-reformatted from parsed numeric values. The parser retains the original numeric
-lexeme through temporary AST creation, macro substitution, and nested
-forwarding. Existing strings retain their **string value**, not an extra layer
-of quote characters. Once an explicit `macro-type` conversion produces a new
-typed literal, a subsequent stringify uses that new literal’s canonical
+underscores, signs, base prefixes, decimal points, and exponent notation. They
+must not be reformatted from parsed numeric values. The parser retains the
+original numeric lexeme through temporary AST creation, macro substitution, and
+nested forwarding. Existing strings retain their **string value**, not an extra
+layer of quote characters. Once an explicit `macro-type` conversion produces a
+new typed literal, a subsequent stringify uses that new literal’s canonical
 representation instead of the original number’s spelling.
 
 ```lisp
@@ -5499,11 +5613,12 @@ metadata. Ordinary scalars are rendered directly. Exceptional literals are
 annotated with comments and reconstructed using existing parse-time forms:
 nonnegative `i32` values use `(macro-type 2 …)`, otherwise unspellable names
 use `(macro-type 100 …)`, and long strings use `macro-str`. Numeric type IDs
-and numeric arithmetic constants avoid dependence on CLI overrides. Byte
-escapes preserve all string contents, including embedded NUL and non-ASCII
-bytes. Finite `f32` values use round-trip precision and explicit float syntax;
-infinity and subnormal values use exact arithmetic on the supported binary32
-platform. NaN reconstruction is best effort; its sign and payload may differ.
+avoid dependence on CLI overrides. Byte escapes preserve all string contents,
+including embedded NUL and non-ASCII bytes. Normal finite `f32` values use
+round-trip precision and explicit float syntax;
+infinities, subnormals and NaNs use `(macro-bit-cast 3 0x…)`, preserving
+all 32 stored bits (including NaN sign and payload) on supported binary32
+platforms.
 
 The renderer does not impose an output-size limit. The resulting program may
 exceed the original frontend’s source size or nesting limits when reparsed.
@@ -5534,8 +5649,6 @@ Future extensions (not implemented):
 - Compact renderers and source-location annotations.
 - Instruction filtering, including `--debug-expressions-omit-instruction`;
   omit all instructions, remove duplicates, or retain the last occurrence.
-- Bitwise operations and `macro-bitcast TYPE VALUE` for bit reinterpretation,
-  e.g. `(macro-bitcast f32 4290772992)`, including exact NaN payloads.
 
 ### Final evaluation result
 

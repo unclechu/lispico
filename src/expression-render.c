@@ -1,7 +1,6 @@
 #include <ctype.h>
 #include <float.h>
 #include <inttypes.h>
-#include <math.h>
 #include <string.h>
 
 #include "expression-render.h"
@@ -168,6 +167,7 @@ static bool parser_directive(const char *name) {
     "macro-while",
     "macro-get",
     "macro-type",
+    "macro-bit-cast",
     "macro-show",
     "macro-stringify",
     "macro-str",
@@ -231,6 +231,18 @@ static bool render_name(
   return context->confetti || write_byte(context, ')');
 }
 
+// A binary32 exponent of all ones denotes infinity or NaN. A zero exponent
+// with a nonzero fraction denotes a subnormal. Inspect the representation
+// without converting signaling NaNs to another floating-point type.
+static bool f32_requires_reconstruction(uint32_t bits) {
+  uint32_t exponent = bits & UINT32_C(0x7F800000);
+  uint32_t fraction = bits & UINT32_C(0x007FFFFF);
+  return (
+    exponent == UINT32_C(0x7F800000) ||
+    (exponent == 0 && fraction != 0)
+  );
+}
+
 static bool render_number(
   RenderContext *context,
   uint32_t kind,
@@ -255,43 +267,19 @@ static bool render_number(
       );
     } else snprintf(text, sizeof(text), "%" PRId32, number);
   } else {
-    float number = 0.0f;
-    memcpy(&number, &bits, sizeof(number));
-    if (isnan(number)) {
-      // Infinity minus infinity recreates NaN; payload and sign may differ.
-      if (!reconstruction_note(context, "Recreating NaN (best effort).", depth)) return false;
-      return write_text(
-        context,
-        context->confetti
-          ? "descend {- { * 3.40282347e38 2.0; * 3.40282347e38 2.0 }}"
-          : "(descend (- (* 3.40282347e38 2.0) (* 3.40282347e38 2.0)))"
-      );
-    }
-    if (isinf(number)) {
-      if (!reconstruction_note(context, "Recreating infinity.", depth)) return false;
+    if (f32_requires_reconstruction(bits)) {
+      if (!reconstruction_note(context, "Recreating exact f32 bits.", depth)) return false;
       snprintf(
         text,
         sizeof(text),
         context->confetti
-          ? "descend {* %s3.40282347e38 2.0}"
-          : "(descend (* %s3.40282347e38 2.0))",
-        signbit(number) ? "-" : ""
-      );
-    } else if (fpclassify(number) == FP_SUBNORMAL) {
-      if (!reconstruction_note(context, "Recreating a subnormal f32 value.", depth))
-        return false;
-      // Every binary32 subnormal is an exact integer multiple of 2⁻¹⁴⁹.
-      // Use the smallest normal divided by 2²³ to avoid literal underflow.
-      float multiple = ldexpf(number, 149);
-      snprintf(
-        text,
-        sizeof(text),
-        context->confetti
-          ? "descend {* {%.0f.0; / 1.17549435e-38 8388608.0}}"
-          : "(descend (* %.0f.0 (/ 1.17549435e-38 8388608.0)))",
-        (double)multiple
+          ? "macro-bit-cast 3 0x%08" PRIX32
+          : "(macro-bit-cast 3 0x%08" PRIX32 ")",
+        bits
       );
     } else {
+      float number = 0.0f;
+      memcpy(&number, &bits, sizeof(number));
       snprintf(text, sizeof(text), "%.*g", FLT_DECIMAL_DIG, (double)number);
       if (strpbrk(text, ".eE") == NULL) strcat(text, ".0");
     }
@@ -352,11 +340,7 @@ static bool compact_list(RenderContext *context, uint32_t first, uint32_t depth)
       memcpy(&value, &child->data, sizeof(value));
       if (value >= 0) return false;
     }
-    if (child->kind == EXPR_F32) {
-      float value = 0.0f;
-      memcpy(&value, &child->data, sizeof(value));
-      if (!isfinite(value) || fpclassify(value) == FP_SUBNORMAL) return false;
-    }
+    if (child->kind == EXPR_F32 && f32_requires_reconstruction(child->data)) return false;
     if (child->kind == EXPR_NAME || child->kind == EXPR_STRING) {
       const ExpressionAllocation *text = expression_text(context, child);
       if (text == NULL || text->length > 60u) return false;
@@ -507,13 +491,13 @@ static bool compact_instruction(const ProgramInstruction *instruction) {
         if (arg->value.as.i32 >= 0) return false;
         width += 12u; // Include the minus sign and separator.
         break;
-      case TYPE_F32:
-        if (
-          !isfinite(arg->value.as.f32) ||
-          fpclassify(arg->value.as.f32) == FP_SUBNORMAL
-        ) return false;
+      case TYPE_F32: {
+        uint32_t bits = 0;
+        memcpy(&bits, &arg->value.as.f32, sizeof(bits));
+        if (f32_requires_reconstruction(bits)) return false;
         width += 16u;
         break;
+      }
       case TYPE_STRING: {
         String string = arg->value.as.string;
         if (string.length > 64u || (string.length != 0 && string.data == NULL)) return false;
