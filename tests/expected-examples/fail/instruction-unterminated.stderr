@@ -1,4 +1,4 @@
-[FAIL] Parsing failed: examples/fail/instruction-unterminated.lisp:2:1: Unterminated (instruction) list
+[FAIL] Parsing failed: examples/fail/instruction-unterminated.lisp:2:1: Unterminated macro expression list
 1 | (instruction "key" 42
 2 | 
   | ↑

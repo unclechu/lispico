@@ -154,11 +154,9 @@ static const MacroBinding* find_macro_binding(
   return NULL;
 }
 
-// Resolve a substituted argument only for an instruction’s restricted
-// literal grammar. No ordinary expressions are evaluated at parse time.
-// E.g. `(instruction "custom" n)` with `n` bound to `123` resolves to the
-// numeric node `123`. If `n` refers to an outer parameter, follow that binding
-// too. A list like `(+ 1 2)` is not evaluated into a literal here.
+// Resolve raw parameter syntax without evaluating it or consulting definitions.
+// Used by syntax-sensitive operations such as identifying a list’s head.
+// For nested forwarding, follow the original binding environment.
 static const MacroNode* macro_literal_argument(
   const MacroNode *node,
   const MacroBinding *bindings
@@ -1313,6 +1311,13 @@ static bool resolve_macro_literal_impl(
       return parser_fail(parser, "(define) references an undefined compile-time name");
     // Other operations, such as `macro-stringify`, may inspect raw name syntax.
   }
+  if (node->kind == MACRO_NODE_RAW_LIST) {
+    if (mode == MACRO_LITERAL_CLASSIFY_SYNTAX) {
+      result->node = *node;
+      return true;
+    }
+    return parser_fail(parser, invalid_message);
+  }
   if (node->kind == EXPR_LIST) {
     const MacroNode *head = macro_literal_argument(node->first_child, bindings);
     if (head != NULL && head->kind == EXPR_NAME) {
@@ -1523,49 +1528,75 @@ static bool emit_macro_instruction(
   const MacroBinding *bindings
 ) {
   const MacroNode *name = node->first_child->next;
-  if (
-    name == NULL ||
-    name->kind != EXPR_STRING ||
-    name->text == NULL ||
-    name->text_length == 0 ||
-    strlen(name->text) != name->text_length
-  ) return parser_fail(parser, "(instruction) expects a literal string name");
+  const char *invalid_name = "(instruction) expects a parse-time string name";
+  const char *invalid_arg = "(instruction) arguments must resolve to strings or numbers";
+  MacroLiteral literal = {0};
+  bool success = false;
 
-  ProgramInstruction *instruction = malloc(sizeof(*instruction));
-  if (instruction == NULL)
-    return parser_fail(parser, "Unable to allocate program instruction");
-  *instruction = (ProgramInstruction) {0};
+  // Evaluate the name before registering metadata. The metadata owns a copy,
+  // independent of definitions and the temporary literal storage.
+  if (name == NULL) return parser_fail(parser, invalid_name);
+  if (!resolve_macro_literal(parser, name, bindings, 0, invalid_name, &literal)) goto cleanup;
+  if (literal.node.kind != EXPR_STRING) {
+    parser_fail(parser, invalid_name);
+    goto cleanup;
+  }
+  if (literal.node.text_length == 0 || strlen(literal.node.text) != literal.node.text_length) {
+    parser_fail(parser, "(instruction) name must be nonempty and contain no null bytes");
+    goto cleanup;
+  }
+
   ProgramMetadata *metadata = parser->metadata;
+  if (metadata->instructions_count >= SIZE_MAX) {
+    parser_fail(parser, "Too many program instructions");
+    goto cleanup;
+  }
+  ProgramInstruction *instruction = malloc(sizeof(*instruction));
+  if (instruction == NULL) {
+    parser_fail(parser, "Unable to allocate program instruction");
+    goto cleanup;
+  }
+  *instruction = (ProgramInstruction) {0};
+  // Link partial metadata immediately so parse-failure cleanup owns it.
   if (metadata->instructions_tail == NULL) metadata->instructions = instruction;
   else metadata->instructions_tail->next = instruction;
   metadata->instructions_tail = instruction;
   metadata->instructions_count++;
-  if (!copy_macro_text(parser, name->text, name->text_length, &instruction->name))
-    return false;
+  if (!copy_macro_text(
+    parser,
+    literal.node.text,
+    literal.node.text_length,
+    &instruction->name
+  )) goto cleanup;
+  clean_macro_literal(&literal);
 
   if (parser->interpreter->storage.expression_source_locations != NULL) {
     instruction->has_source_location = true;
     instruction->source_location = node->location;
   }
-  // The head is `instruction`, the second child is `"custom"`, and all
-  // remaining children are instruction arguments (e.g. `n`). Resolve bound
-  // names and require the resulting nodes to be literal strings or numbers.
-  const MacroNode *source = name->next;
-  while (source != NULL) {
-    const MacroNode *value = macro_literal_argument(source, bindings);
-    if (
-      value == NULL ||
-      (
-        value->kind != EXPR_STRING &&
-        value->kind != EXPR_U32 &&
-        value->kind != EXPR_I32 &&
-        value->kind != EXPR_F32
-      )
-    ) return parser_fail(parser, "(instruction) arguments must be literal strings or numbers");
 
+  // Resolve each argument in encounter order. Names are not metadata values.
+  for (const MacroNode *source = name->next; source != NULL; source = source->next) {
+    if (!resolve_macro_literal(parser, source, bindings, 0, invalid_arg, &literal)) goto cleanup;
+    const MacroNode *value = &literal.node;
+    if (
+      value->kind != EXPR_STRING &&
+      value->kind != EXPR_U32 &&
+      value->kind != EXPR_I32 &&
+      value->kind != EXPR_F32
+    ) {
+      parser_fail(parser, invalid_arg);
+      goto cleanup;
+    }
+    if (instruction->argc == SIZE_MAX) {
+      parser_fail(parser, "Too many instruction arguments");
+      goto cleanup;
+    }
     ProgramMetadataArg *arg = malloc(sizeof(*arg));
-    if (arg == NULL)
-      return parser_fail(parser, "Unable to allocate instruction argument");
+    if (arg == NULL) {
+      parser_fail(parser, "Unable to allocate instruction argument");
+      goto cleanup;
+    }
     *arg = (ProgramMetadataArg) {0};
     if (instruction->args_tail == NULL) instruction->args = arg;
     else instruction->args_tail->next = arg;
@@ -1573,8 +1604,7 @@ static bool emit_macro_instruction(
     instruction->argc++;
     if (value->kind == EXPR_STRING) {
       char *copy = NULL;
-      if (!copy_macro_text(parser, value->text, value->text_length, &copy))
-        return false;
+      if (!copy_macro_text(parser, value->text, value->text_length, &copy)) goto cleanup;
       arg->value = (Value) {
         .type = TYPE_STRING,
         .as.string = {
@@ -1594,23 +1624,31 @@ static bool emit_macro_instruction(
       arg->value.type = TYPE_F32;
       memcpy(&arg->value.as.f32, &value->data, sizeof(value->data));
     }
-    source = source->next;
+    clean_macro_literal(&literal);
   }
 
-  // A generated `(instruction "include-once")` obeys the same placement and
-  // argument restrictions as a directly parsed declaration.
+  // Computed include-once names obey the original placement restrictions.
   if (strcmp(instruction->name, "include-once") == 0) {
-    if (instruction->argc != 0)
-      return parser_fail(parser, "(instruction \"include-once\") takes no arguments");
-    if (parser->depth != parser->file_base_depth || parser->has_source_expressions)
-      return parser_fail(
+    if (instruction->argc != 0) {
+      parser_fail(parser, "(instruction \"include-once\") takes no arguments");
+      goto cleanup;
+    }
+    if (parser->depth != parser->file_base_depth || parser->has_source_expressions) {
+      parser_fail(
         parser,
         "(instruction \"include-once\") must precede source expressions "
         "and includes at file top level"
       );
-    return register_include_once(parser);
+      goto cleanup;
+    }
+    if (!register_include_once(parser)) goto cleanup;
   }
-  return true;
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&literal);
+    return success;
 }
 
 // Clone syntax for a macro definition generated by another macro. Parameters
@@ -2532,8 +2570,9 @@ static bool emit_macro_node(
 
   // Expanded list depth is bounded just like directly parsed source lists.
   // Transparent wrappers use `splice_depth` instead of the ordinary list depth.
+  uint32_t kind = node->kind == MACRO_NODE_RAW_LIST ? EXPR_LIST : node->kind;
   if (
-    node->kind == EXPR_LIST &&
+    kind == EXPR_LIST &&
     parser->depth >= (PARSER_MAX_DEPTH - parser->splice_depth)
   )
     return parser_fail(parser, "Maximum nesting depth exceeded");
@@ -2542,7 +2581,7 @@ static bool emit_macro_node(
   // copied directly; names and strings receive their own runtime text storage.
   parser->has_source_expressions = true;
   uint32_t index = EXPR_NONE;
-  if (!new_expression(parser, node->kind, &index)) return false;
+  if (!new_expression(parser, kind, &index)) return false;
   Expression *expression = &parser->interpreter->storage.expressions[index];
   expression->data = node->data;
   if (node->kind == EXPR_STRING || node->kind == EXPR_NAME) {
@@ -2567,7 +2606,7 @@ static bool emit_macro_node(
 
   // Emit children of an ordinary list such as `(+ x x)`. Each child may expand
   // to multiple siblings, so append ranges rather than assuming one output node.
-  if (node->kind == EXPR_LIST) {
+  if (kind == EXPR_LIST) {
     parser->depth++;
     ParsedExpressions children = { .first = EXPR_NONE, .last = EXPR_NONE };
     const MacroNode *child = node->first_child;

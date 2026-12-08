@@ -25,6 +25,8 @@ typedef struct {
 
 typedef struct {
   const char *source_file; // Defaults to `/dev/stdin`.
+  bool debug_expressions;
+  const char *debug_expressions_renderer; // NULL selects the executable’s native renderer.
   bool print_result;
   bool print_result_explicit; // True when a CLI option selected either state.
   bool with_source_map; // Enabled by default; disabled by `--no-source-map`.

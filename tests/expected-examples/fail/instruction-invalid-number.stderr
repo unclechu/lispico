@@ -1,3 +1,3 @@
-[FAIL] Parsing failed: examples/fail/instruction-invalid-number.lisp:1:35: Invalid instruction numeric literal
+[FAIL] Parsing failed: examples/fail/instruction-invalid-number.lisp:1:35: Invalid macro numeric literal
 1 | (instruction "key" 123not-a-number)
   |                                   ↑

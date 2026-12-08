@@ -56,6 +56,9 @@ typedef struct {
 // This wrapper is private syntax and never occupies a runtime expression slot.
 #define MACRO_NODE_QUOTED_NAME (UINT32_MAX - 1u)
 
+// Lispico Confetti `expr` bypasses parse-time dispatch for the list itself.
+#define MACRO_NODE_RAW_LIST (UINT32_MAX - 2u)
+
 // Raw macro syntax is held outside the runtime expression table. Nodes contain
 // complete expressions, so substitutions never modify string fragments.
 // For example, `(macro "twice" (args "x") (+ x x))` stores `(+ x x)` as a

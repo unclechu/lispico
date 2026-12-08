@@ -110,12 +110,15 @@ of expressions, not a tree of runtime values.
   | `\r`   | Carriage return (CR) |
   | `\t`   | Horizontal tab       |
   | `\0`   | NUL                  |
+  | `\xNN` | One hexadecimal byte |
 
   Unknown escapes, an unescaped LF inside a parsed string literal, and
   unterminated strings are parsing errors. Use `\n` for a line feed in a
   string. Lengths and limits are measured in bytes, not Unicode characters.
   A decoded `\0` counts as one byte and does not terminate the Lispico
-  string’s logical contents.
+  string’s logical contents. A hexadecimal escape consumes exactly two
+  digits (case-insensitive), e.g. `"\x4142"` contains `A42`. Incomplete or
+  non-hexadecimal escapes fail during parsing.
 
 * Lists contain zero or more expressions. Balanced parentheses alone do not
   make a list valid for evaluation: `()` parses successfully but fails if
@@ -3779,7 +3782,7 @@ visibly distinct from ordinary runtime calls:
 | Structural parser directive            | Purpose                                   |
 | ---                                    | ---                                       |
 | `(include "PATH")`                     | Splice source expressions from a file.    |
-| `(instruction "NAME" [ARG…])`          | Collect literal instructions.             |
+| `(instruction NAME [ARG…])`            | Collect evaluated instruction metadata.   |
 | `(define KEY [VALUE])`                 | Create or replace a compile-time literal. |
 | `(undefine KEY)`                       | Remove a compile-time definition.         |
 | `(when-defined "NAME" EXPR…)`          | Splice a body if a definition exists.     |
@@ -3796,8 +3799,8 @@ visibly distinct from ordinary runtime calls:
 | `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal. |
 
 The macro functions and internal parse-time functions are listed separately
-below. Structural directives such as `include`, `instruction`, `macro`,
-`expand-macro`, and the legacy `when-defined` / `when-not-defined` retain
+below. Structural directives such as `include`, `macro`, `expand-macro`,
+and the legacy `when-defined` / `when-not-defined` retain
 their syntax-specific operands; they are not general value functions.
 
 These are **parser operations, not native functions or evaluator special
@@ -3811,22 +3814,26 @@ remain after include expansion, conditional selection, macro expansion, and
 
 ### Generic instructions and program metadata
 
-An instruction is declared using a literal name and zero or more literal
-arguments:
+An instruction is declared using a restricted parse-time name expression
+and zero or more restricted argument expressions:
 
 ```lisp
 (instruction "symbols-capacity" 4096)
 (instruction "print-result")
 (instruction "custom-host-option" "value" 123)
+(define "CAPACITY" 1024)
+(instruction (macro-str "symbols-" "capacity") (* CAPACITY 4))
+(instruction "custom" (macro-type i32 123))
 ```
 
-As with `(include)`, instruction arguments are **not evaluated as runtime
-Lispico expressions**. Initially, only directly written literal strings and
-numeric values are intended. Dynamic arguments such as
-`(str "symbols" "-capacity")` or `(+ 2048 2048)` would be parsing errors, even
-if they would return a valid name or value at runtime. Instruction names must be
-string literals. The instruction nodes themselves do not remain in the final
-expression table.
+The name must resolve to a nonempty string without embedded NUL bytes.
+Arguments are resolved from left to right with the shared restricted
+parse-time evaluator, using existing definition and macro parameter lookup
+rules. Only `u32`, `i32`, `f32`, and string results are supported. A `name`
+result, e.g. `(macro-type name "foo")`, is rejected. Arbitrary runtime calls
+such as `(str "symbols" "-capacity")` are not evaluated. Instruction nodes
+do not remain in the final expression table. A computed `include-once`
+name is subject to the same placement and argument rules as a literal one.
 
 The parser collects instructions **generically**, without needing to know
 about every name and without interpreting host-specific settings. The implemented
@@ -3861,9 +3868,9 @@ void free_program_metadata(ProgramMetadata *ptr);
 `TYPE_U32`, `TYPE_I32`, or `TYPE_F32`. String arguments are owned,
 NUL-terminated byte strings, and retain their exact length, including embedded
 null bytes. Instruction names must be nonempty and contain no embedded null
-bytes. Numeric arguments follow Lispico’s existing literal syntax (including
-digit separators), without evaluating expressions. Booleans or variable names
-are not accepted as instruction arguments.
+bytes. Numeric results preserve their types and bits, including nonnegative
+`i32` values and exceptional `f32` values. Parse-time numeric booleans are
+valid arguments. A name-valued result is not a metadata value.
 
 `instructions_count` is deliberately specific so `ProgramMetadata` can gain
 other fields without an ambiguous `count`. Instructions and their arguments are
@@ -5239,13 +5246,22 @@ Usage: lispico [OPTIONS] [SOURCE_FILE] [-- SCRIPT_ARGS…]
 Options:
   -s, --source-file FILE         Read source from FILE (or “-” for stdin)
       --source-file=FILE         Alternative form for the source path
+
+      --debug-expressions        Render expanded expressions without evaluation
+      --debug-expressions-renderer NAME
+                                 Select expression renderer
+      --debug-expressions-renderer=NAME
+                                 Alternative renderer selection
+
   -p, --print-result             Print the final evaluation result
       --no-print-result          Suppress final-result printing
+
   -DNAME, -D NAME                Define a compile-time flag (repeatable)
   -DNAME=TYPE:VALUE              Define a compile-time value (last wins)
   -D NAME=TYPE:VALUE             Define a compile-time value (last wins)
       --define NAME              Long form of -D (also --define=NAME)
       --define NAME=TYPE:VALUE   Long form of -D (also --define=NAME=TYPE:VALUE)
+
       --no-source-map            Use expression indices instead of line and column
       --source-context-before N  Show N preceding source lines (default: 3)
       --source-context-before=N  Alternative form of --source-context-before
@@ -5253,11 +5269,13 @@ Options:
       --source-highlight MODE    Alternative form of --source-highlight
       --source-highlight-sh=CMD  Shell command for sh mode
       --source-highlight-sh CMD  Alternative form of --source-highlight-sh
+
       --var NAME TYPE:VAL        Define a mutable variable (repeatable)
       --arr NAME TYPE N VALUE…   Define an array from N arguments
       --arr-new NAME TYPE N      Define a zero-initialized array of length N
       --arr-set NAME IDX VAL     Set an element of a previously defined array
       --freeze NAME              Freeze a previously defined variable or array
+
   -h, --help                     Display this help and exit
 
 Types: u32, i32, f32, s. Numeric true/false become typed 1/0.
@@ -5268,8 +5286,8 @@ The original “argc”/“argv” remain unchanged.
 ```
 
 `-D` / `--define` flags select parse-time conditional branches without
-creating runtime variables. Repeating the same flag is allowed. Values are not
-supported: use `-DDEBUG`, not `-DDEBUG=1`. For the complete rules and examples,
+creating runtime variables. Repeated definitions override previous values.
+Use `-DDEBUG` for a flag or `-DDEBUG=u32:1` for a typed value. For details,
 see [compile-time conditions](#parse-time-extensions).
 
 Without a source file, Lispico reads `/dev/stdin`. Exactly one source file may
@@ -5431,6 +5449,91 @@ The highlighter’s status does not change Lispico’s evaluation exit code.
 `--no-source-map` takes precedence over all highlighting settings: no
 highlighter is run and the expression-index diagnostic remains unchanged.
 The process launcher is in `src/source-highlight.{c,h}`.
+
+### Debugging expanded expressions
+
+`--debug-expressions` performs the entire parse, including includes and
+metaprogramming, then renders the resulting program to stdout without
+initializing runtime symbols or evaluating expressions. Parsing and output
+failures are reported to stderr. Host instruction validation and result
+printing are skipped in this mode. The normal parse-time `-D` options apply.
+
+```sh
+lispico -DDEBUG --debug-expressions program.lisp > expanded.lisp
+lispico --debug-expressions --debug-expressions-renderer lispico program.lisp
+lispico --debug-expressions --debug-expressions-renderer=lispico program.lisp
+```
+
+The renderer defaults to `lispico`; Lispico Confetti additionally provides its
+own native renderer and can select `lispico` to inspect the translated program.
+A renderer selection requires `--debug-expressions`. Unknown or unavailable
+renderer names are rejected.
+
+All collected instructions are printed at the top, in encounter order,
+including duplicates and `include-once`. No parse-time definitions, macros,
+loops, assertions or other already-applied operations remain except those
+needed to recreate literal values. The renderer does not optimize the tree.
+
+For example, the following program:
+
+```lisp
+(instruction "symbols-capacity" (* 1024 4))
+(macro-repeat 2 (println "Hello"))
+(+ 20 22)
+```
+
+renders as:
+
+```lisp
+(instruction "symbols-capacity" 4096)
+
+(println "Hello")
+(println "Hello")
+(+ 20 22)
+```
+
+Reparsing the output is intended to reconstruct the same tree and typed
+metadata. Ordinary scalars are rendered directly. Exceptional literals are
+annotated with comments and reconstructed using existing parse-time forms:
+nonnegative `i32` values use `(macro-type 2 …)`, otherwise unspellable names
+use `(macro-type 100 …)`, and long strings use `macro-str`. Numeric type IDs
+and numeric arithmetic constants avoid dependence on CLI overrides. Byte
+escapes preserve all string contents, including embedded NUL and non-ASCII
+bytes. Finite `f32` values use round-trip precision and explicit float syntax;
+infinity and subnormal values use exact arithmetic on the supported binary32
+platform. NaN reconstruction is best effort; its sign and payload may differ.
+
+The renderer does not impose an output-size limit. The resulting program may
+exceed the original frontend’s source size or nesting limits when reparsed.
+Source locations and include provenance are not recreated; moving all
+`include-once` instructions to the top applies them to the new flattened
+file. Runtime CLI variables and arguments, environment and external state
+must still be supplied as appropriate when running the reconstructed program.
+
+The public read-only C API is declared in `src/expression-render.h`:
+
+```c
+bool render_expressions(
+  const Interpreter *interpreter,
+  const ProgramMetadata *metadata,
+  ExpressionRenderer renderer,
+  FILE *stream,
+  char (*error)[ERR_MSG_SIZE]
+);
+```
+
+The caller owns the stream and metadata. No runtime symbol table is needed;
+`NULL` metadata is accepted. A failed write can leave partial output. The
+renderer rejects unsupported host-constructed kinds (e.g. `EXPR_ARRAY`) and
+invalid tree links rather than silently changing the program.
+
+Future extensions (not implemented):
+
+- Compact renderers and source-location annotations.
+- Instruction filtering, including `--debug-expressions-omit-instruction`;
+  omit all instructions, remove duplicates, or retain the last occurrence.
+- Bitwise operations and `macro-bitcast TYPE VALUE` for bit reinterpretation,
+  e.g. `(macro-bitcast f32 4290772992)`, including exact NaN payloads.
 
 ### Final evaluation result
 

@@ -635,6 +635,30 @@ LISP
 run_case 'macro expansion preserves runtime error locations' 1 '' \
   'Expanded from' "$TMP_DIR/macro-runtime-failure.lisp"
 
+# Debug rendering skips runtime execution and host instruction validation.
+cat > "$TMP_DIR/debug.lisp" <<'SOURCE'
+(instruction "symbols-capacity" 0)
+(println "never")
+(exit 7)
+SOURCE
+run_case 'debug expressions skips evaluation' 0 \
+  $'(instruction "symbols-capacity" 0)\n\n(println "never")\n(exit 7)\n' '' \
+  --debug-expressions -p "$TMP_DIR/debug.lisp"
+run_case 'explicit native expression renderer' 0 \
+  $'(instruction "symbols-capacity" 0)\n\n(println "never")\n(exit 7)\n' '' \
+  --debug-expressions --debug-expressions-renderer lispico "$TMP_DIR/debug.lisp"
+run_case 'renderer selection requires debug mode' 1 '' 'requires --debug-expressions' \
+  --debug-expressions-renderer=lispico "$TMP_DIR/debug.lisp"
+run_case 'unknown renderer rejected' 1 '' 'unknown expression renderer' \
+  --debug-expressions --debug-expressions-renderer=unknown "$TMP_DIR/debug.lisp"
+run_case 'missing renderer rejected' 1 '' 'requires a name' \
+  --debug-expressions --debug-expressions-renderer
+run_case 'explicit Lispico renderer' 0 \
+  $'(instruction "symbols-capacity" 0)\n\n(println "never")\n(exit 7)\n' '' \
+  --debug-expressions --debug-expressions-renderer=lispico "$TMP_DIR/debug.lisp"
+run_case 'Confetti renderer unavailable in Lispico CLI' 1 '' 'not available' \
+  --debug-expressions --debug-expressions-renderer=lispico-confetti "$TMP_DIR/debug.lisp"
+
 if (( failed != 0 )); then
   PASS_HL=$O_SECONDARY_COLOR
   FAIL_HL=$O_FAIL_COLOR

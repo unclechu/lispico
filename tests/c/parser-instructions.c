@@ -246,17 +246,32 @@ int main(void) {
   ));
   check_parse_failure(
     &interpreter, &metadata,
-    "(instruction \"a\" 1) (instruction \"b\" (+ 1 2))",
-    "arguments must be literal"
+    "(instruction \"a\" 1) (instruction \"b\" (str \"not\" \"literal\"))",
+    "arguments must resolve to strings or numbers"
   );
-  check_parse_failure(&interpreter, &metadata, "(instruction)", "expects a literal string name");
-  check_parse_failure(&interpreter, &metadata, "(instruction name 2)", "expects a literal string name");
+  check_parse_failure(&interpreter, &metadata, "(instruction)", "expects a parse-time string name");
+  check_parse_failure(
+    &interpreter,
+    &metadata,
+    "(instruction name 2)",
+    "expects a parse-time string name"
+  );
   check_parse_failure(&interpreter, &metadata, "(instruction \"\" 2)", "name must be nonempty");
   check_parse_failure(&interpreter, &metadata, "(instruction \"a\\0b\")", "contain no null bytes");
-  check_parse_failure(&interpreter, &metadata, "(instruction \"a\" value)", "arguments must be literal");
+  check_parse_failure(
+    &interpreter,
+    &metadata,
+    "(instruction \"a\" value)",
+    "arguments must resolve to strings or numbers"
+  );
   check_parse_failure(&interpreter, &metadata, "(instruction \"a\" 12no)", "numeric literal");
-  check_parse_failure(&interpreter, &metadata, "(instruction \"a\" 4294967296)", "out of range");
-  check_parse_failure(&interpreter, &metadata, "(instruction \"a\"", "Unterminated (instruction)");
+  check_parse_failure(&interpreter, &metadata, "(instruction \"a\" 4294967296)", "numeric literal");
+  check_parse_failure(
+    &interpreter,
+    &metadata,
+    "(instruction \"a\"",
+    "Unterminated macro expression list"
+  );
   check_parse_failure(&interpreter, &metadata, "(instruction \"a\" 42) (do", "Unterminated list");
 
   // Without a source map, directives still collect, but report no locations.

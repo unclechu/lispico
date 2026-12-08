@@ -9,6 +9,7 @@
 #include "src/evaluate.h"
 #include "src/evaluate-copy.h"
 #include "src/expression.h"
+#include "src/expression-render.h"
 #include "src/read-file.h"
 #include "src/parse.h"
 #include "src/stdlib-print.h"
@@ -263,6 +264,15 @@ int main(int argc, char **argv) {
       return 1;
   }
 
+  if (
+    cli.debug_expressions_renderer != NULL &&
+    strcmp(cli.debug_expressions_renderer, "lispico") != 0
+  ) {
+    fprintf(stderr, "[FAIL] Renderer is not available in this executable\n");
+    clean_cli_args(&cli);
+    return 1;
+  }
+
   // The command-line setting overrides the environment. With source mapping
   // disabled, highlighting settings have no effect and need not be resolved.
   SourceHighlightMode source_highlight = SOURCE_HIGHLIGHT_NONE;
@@ -466,6 +476,22 @@ int main(int argc, char **argv) {
       fprintf(stderr, "[FAIL] Parsing failed: %s\n", parse_error);
     }
     exit_code = 1;
+    goto done;
+  }
+
+  // Render before interpreting host instructions or allocating runtime symbols.
+  if (cli.debug_expressions) {
+    ExpressionRenderer renderer = EXPRESSION_RENDER_LISPICO;
+    if (cli.debug_expressions_renderer != NULL) {
+      renderer =
+        strcmp(cli.debug_expressions_renderer, "lispico") == 0
+          ? EXPRESSION_RENDER_LISPICO
+          : EXPRESSION_RENDER_CONFETTI;
+    }
+    if (!render_expressions(&interpreter, &program_metadata, renderer, stdout, &parse_error)) {
+      fprintf(stderr, "[FAIL] Expression rendering failed: %s\n", parse_error);
+      exit_code = 1;
+    }
     goto done;
   }
 

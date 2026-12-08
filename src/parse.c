@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "parse-fragment-definitions.h"
+#include "hex-byte.h"
 
 // Append a parsed range without introducing an additional expression or scope.
 // Empty ranges leave the existing sibling chain unchanged.
@@ -276,6 +277,16 @@ static bool parse_string_text(
         case 'r': c = '\r'; break;
         case 't': c = '\t'; break;
         case '0': c = '\0'; break;
+        case 'x': {
+          // Consume exactly two digits; the common advance below skips the second.
+          if ((parser->length - parser->position) < 3u)
+            return parser_fail(parser, "Invalid hexadecimal byte escape");
+          if (!decode_hex_byte(parser->source + parser->position + 1u, &c))
+            return parser_fail(parser, "Invalid hexadecimal byte escape");
+          advance(parser);
+          advance(parser);
+          break;
+        }
         default: return parser_fail(parser, "Unknown string escape sequence");
       }
     }
@@ -530,74 +541,6 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
 
 #include "parse-fragment-compile-time.h"
 
-// Parse a literal argument directly into metadata, without touching the
-// expression table or its allocation tracking. Strings own separate storage.
-static bool parse_instruction_arg(Parser *parser, ProgramMetadataArg *arg) {
-  char text[EXPR_TEXT_SIZE] = {'\0'};
-  size_t length = 0;
-
-  if (current_char(parser) == '"') {
-    if (!parse_string_text(parser, &text, &length)) return false;
-
-    char *data = malloc(length + 1u); // +1 for `\0`
-    if (data == NULL)
-      return parser_fail(parser, "Unable to allocate instruction string argument");
-    memcpy(data, text, length + 1u); // +1 to also copy `\0`
-    arg->value = (Value) {
-      .type = TYPE_STRING,
-      .as.string = {
-        .data = data,
-        .base = data,
-        .length = length,
-        .immutable_ref = true,
-        .nul_terminated = true,
-      },
-    };
-    return true;
-  }
-
-  if (current_char(parser) == '(' || current_char(parser) == ')')
-    return parser_fail(parser, "(instruction) arguments must be literal strings or numbers");
-
-  while (!is_atom_delimiter(parser)) {
-    if (length >= sizeof(text) - 1u) // -1 becuause 1 byte is reserved for final `\0`
-      return parser_fail(parser, "Instruction argument is too long");
-    text[length] = current_char(parser);
-    length++;
-    advance(parser);
-  }
-  if (length == 0)
-    return parser_fail(parser, "(instruction) arguments must be literal strings or numbers");
-  text[length] = '\0';
-
-  String atom = {
-    .data = text,
-    .base = text,
-    .length = length,
-    .nul_terminated = true,
-  };
-  if (!is_number_start(atom))
-    return parser_fail(parser, "(instruction) arguments must be literal strings or numbers");
-
-  Value number = {0};
-  switch (parse_number_text(atom, TYPE_VOID, &number)) {
-    case NUMBER_PARSE_OK:
-      break;
-    case NUMBER_PARSE_INVALID:
-      return parser_fail(parser, "Invalid instruction numeric literal");
-    case NUMBER_PARSE_INVALID_EXPONENT:
-      return parser_fail(parser, "Invalid instruction numeric exponent");
-    case NUMBER_PARSE_OUT_OF_RANGE:
-      return parser_fail(parser, "Instruction numeric literal out of range");
-    case NUMBER_PARSE_TOO_LONG:
-      return parser_fail(parser, "Instruction numeric literal too long");
-    default:
-      return parser_fail(parser, "Unknown instruction numeric parsing error");
-  }
-  arg->value = number;
-  return true;
-}
-
 // Register the currently parsed file as include-once by device and inode.
 // The directive takes effect immediately, including for recursive includes.
 static bool register_include_once(Parser *parser) {
@@ -624,109 +567,6 @@ static bool register_include_once(Parser *parser) {
   *parser->include_once_entries = entry;
 
   return true;
-}
-
-// Collect a generic instruction in encounter order. The host, not the parser,
-// interprets its name and typed arguments. All partial storage is retained in
-// the temporary metadata container and freed if parsing later fails.
-static bool parse_instruction(Parser *parser, ParsedExpressions *result) {
-  size_t start_position = parser->position;
-  size_t start_line = parser->line;
-  size_t start_column = parser->column;
-
-  advance(parser); // `(`
-  if (!skip_layout(parser)) return false;
-  const char keyword[] = "instruction";
-  // -1 to exclude `\0` coming from C string literal
-  for (size_t i = 0; i < sizeof(keyword) - 1u; ++i) advance(parser);
-  if (!skip_layout(parser)) return false;
-
-  if (current_char(parser) != '"')
-    return parser_fail(parser, "(instruction) expects a literal string name");
-
-  char name[EXPR_TEXT_SIZE] = {'\0'};
-  size_t name_length = 0;
-  if (!parse_string_text(parser, &name, &name_length)) return false;
-  if (name_length == 0 || strlen(name) != name_length)
-    return parser_fail(parser, "(instruction) name must be nonempty and contain no null bytes");
-
-  ProgramMetadata *metadata = parser->metadata;
-  if (metadata->instructions_count == SIZE_MAX)
-    return parser_fail(parser, "Too many program instructions");
-
-  ProgramInstruction *instruction = malloc(sizeof(*instruction));
-  if (instruction == NULL)
-    return parser_fail(parser, "Unable to allocate program instruction");
-  *instruction = (ProgramInstruction) {0};
-
-  // Link immediately so parsing failure cleanup can release partial data.
-  if (metadata->instructions_tail == NULL)
-    metadata->instructions = instruction;
-  else
-    metadata->instructions_tail->next = instruction;
-  metadata->instructions_tail = instruction;
-  metadata->instructions_count++;
-
-  // Register instruction name.
-  instruction->name = malloc(name_length + 1u); // +1 for `\0`
-  if (instruction->name == NULL)
-    return parser_fail(parser, "Unable to allocate instruction name");
-  memcpy(instruction->name, name, name_length + 1u); // +1 to copy `\0`
-
-  // If source mapping is enabled add source location information.
-  if (parser->interpreter->storage.expression_source_locations != NULL) {
-    instruction->has_source_location = true;
-    instruction->source_location = (ExpressionSourceLocation) {
-      .source_id = parser->source_id,
-      .byte_offset = (uint32_t)start_position,
-      .line = (uint32_t)start_line,
-      .column = (uint32_t)start_column,
-    };
-  }
-
-  // Collect instruction arguments.
-  for (;;) {
-    if (!skip_layout(parser)) return false;
-    if (parser->position >= parser->length)
-      return parser_fail(parser, "Unterminated (instruction) list");
-    if (current_char(parser) == ')') {
-      advance(parser);
-
-      // The parser interprets include-once, but still retains the complete
-      // instruction in host-facing metadata like every other instruction.
-      if (strcmp(instruction->name, "include-once") == 0) {
-        if (instruction->argc != 0)
-          return parser_fail(parser, "(instruction \"include-once\") takes no arguments");
-        if (parser->depth != parser->file_base_depth || parser->has_source_expressions)
-          return parser_fail(
-            parser,
-            "(instruction \"include-once\") must precede source expressions "
-            "and includes at file top level"
-          );
-        if (!register_include_once(parser)) return false;
-      }
-
-      *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
-      return true;
-    }
-
-    if (instruction->argc == SIZE_MAX)
-      return parser_fail(parser, "Too many instruction arguments");
-
-    ProgramMetadataArg *arg = malloc(sizeof(*arg));
-    if (arg == NULL)
-      return parser_fail(parser, "Unable to allocate instruction argument");
-    *arg = (ProgramMetadataArg) {0};
-
-    // Link before parsing the value so cleanup also handles partial arguments.
-    if (instruction->args_tail == NULL)
-      instruction->args = arg;
-    else
-      instruction->args_tail->next = arg;
-    instruction->args_tail = arg;
-    instruction->argc++;
-    if (!parse_instruction_arg(parser, arg)) return false;
-  }
 }
 
 // Skip an excluded body lexically, without parsing or executing any of its
@@ -1215,7 +1055,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
       parser->has_source_expressions = true;
       return parse_macro_expansion(parser, result);
     case PARSE_TIME_INSTRUCTION:
-      return parse_instruction(parser, result);
+      return parse_literal_form(parser, result);
     case PARSE_TIME_DEFINE:
     case PARSE_TIME_UNDEFINE:
       return parse_literal_form(parser, result);

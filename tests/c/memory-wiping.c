@@ -307,7 +307,9 @@ static const char metadata_source[] =
   "(define \"HOST\" TEMP) (define \"COPY\" HOST) (undefine \"HOST\") "
   "(undefine \"TEMP\") (undefine \"COPY\") "
   "(define \"FLAG\") (macro \"emit\" (args \"x\") (instruction \"macro-meta\" x)) "
-  "(expand-macro \"emit\" \"m\\0eta\") (instruction \"host\" \"arg\\0tail\" 42 -2 1.5) "
+  "(expand-macro \"emit\" \"m\\0eta\") "
+  "(instruction (macro-str \"ho\" \"st\") "
+  "(macro-str \"arg\\x00\" \"tail\") (+ 20 22) -2 1.5) "
   "(instruction \"empty\" \"\") (str \"literal\" \"literal\" \"x\\0y\")";
 
 static size_t check_metadata(Interpreter *interpreter, size_t failing_attempt) {

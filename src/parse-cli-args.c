@@ -507,7 +507,7 @@ CliParseStatus parse_cli_args(
     // No further parsing is performed after meeting the raw arguments separator
     if (strcmp(arg, "--") == 0) {
       options->raw_args_start = i + 1; // +1 to exclude the `--` separator
-      return CLI_PARSE_OK;
+      break;
     }
 
     // Help is requested, no more parsing needed
@@ -537,6 +537,28 @@ CliParseStatus parse_cli_args(
         error_size
       );
       if (status != CLI_PARSE_OK) return status;
+      continue;
+    }
+
+    if (strcmp(arg, "--debug-expressions") == 0) {
+      options->debug_expressions = true;
+      continue;
+    }
+    const char renderer_prefix[] = "--debug-expressions-renderer=";
+    const char *renderer = NULL;
+    if (strcmp(arg, "--debug-expressions-renderer") == 0) {
+      if ((i + 1) >= argc || argv[i + 1][0] == '-')
+        return cli_error(error, error_size, "renderer option requires a name");
+      i++;
+      renderer = argv[i];
+    } else if (strncmp(arg, renderer_prefix, sizeof(renderer_prefix) - 1u) == 0) {
+      // Skip the option prefix, excluding its terminating NUL.
+      renderer = arg + sizeof(renderer_prefix) - 1u;
+    }
+    if (renderer != NULL) {
+      if (strcmp(renderer, "lispico") != 0 && strcmp(renderer, "lispico-confetti") != 0)
+        return cli_error(error, error_size, "unknown expression renderer “%s”", renderer);
+      options->debug_expressions_renderer = renderer;
       continue;
     }
 
@@ -769,6 +791,8 @@ CliParseStatus parse_cli_args(
     if (result != CLI_PARSE_OK) return result;
   }
 
+  if (options->debug_expressions_renderer != NULL && !options->debug_expressions)
+    return cli_error(error, error_size, "renderer selection requires --debug-expressions");
   return CLI_PARSE_OK;
 }
 
@@ -812,13 +836,22 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "Options:\n"
     "  -s, --source-file FILE         Read source from FILE (or “-” for stdin)\n"
     "      --source-file=FILE         Alternative form for the source path\n"
+    "\n"
+    "      --debug-expressions        Render expanded expressions without evaluation\n"
+    "      --debug-expressions-renderer NAME\n"
+    "                                 Select expression renderer\n"
+    "      --debug-expressions-renderer=NAME\n"
+    "                                 Alternative renderer selection\n"
+    "\n"
     "  -p, --print-result             Print the final evaluation result\n"
     "      --no-print-result          Suppress final-result printing\n"
+    "\n"
     "  -DNAME, -D NAME                Define a compile-time flag (repeatable)\n"
     "  -DNAME=TYPE:VALUE              Define a compile-time value (last wins)\n"
     "  -D NAME=TYPE:VALUE             Define a compile-time value (last wins)\n"
     "      --define NAME              Long form of -D (also --define=NAME)\n"
     "      --define NAME=TYPE:VALUE   Long form of -D (also --define=NAME=TYPE:VALUE)\n"
+    "\n"
     "      --no-source-map            Use expression indices instead of line and column\n"
     "      --source-context-before N  Show N preceding source lines (default: 3)\n"
     "      --source-context-before=N  Alternative form of --source-context-before\n"
@@ -826,11 +859,13 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "      --source-highlight MODE    Alternative form of --source-highlight\n"
     "      --source-highlight-sh=CMD  Shell command for sh mode\n"
     "      --source-highlight-sh CMD  Alternative form of --source-highlight-sh\n"
+    "\n"
     "      --var NAME TYPE:VAL        Define a mutable variable (repeatable)\n"
     "      --arr NAME TYPE N VALUE…   Define an array from N arguments\n"
     "      --arr-new NAME TYPE N      Define a zero-initialized array of length N\n"
     "      --arr-set NAME IDX VAL     Set an element of a previously defined array\n"
     "      --freeze NAME              Freeze a previously defined variable or array\n"
+    "\n"
     "  -h, --help                     Display this help and exit\n"
     "\n"
     "Types: u32, i32, f32, s. Numeric true/false become typed 1/0.\n"
