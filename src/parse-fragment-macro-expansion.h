@@ -1838,6 +1838,40 @@ static bool emit_macro_splice(
   return success;
 }
 
+// Select exactly one raw branch. Its sibling link may point to the excluded
+// branch, so detach that link in a borrowed copy before splicing the result.
+// This keeps the original syntax and its ownership unchanged.
+static bool emit_macro_if(
+  Parser *parser,
+  const MacroNode *arguments,
+  const MacroBinding *bindings,
+  const MacroExpansionFrame *active,
+  ParsedExpressions *result
+) {
+  const MacroNode *then_branch = arguments != NULL ? arguments->next : NULL;
+  const MacroNode *else_branch = then_branch != NULL ? then_branch->next : NULL;
+  if (then_branch == NULL || (else_branch != NULL && else_branch->next != NULL))
+    return parser_fail(parser, "(macro-if) expects 2 or 3 arguments");
+
+  // Evaluate the condition once, starting at the restricted evaluator’s root.
+  // Neither branch is resolved before this decision.
+  bool truth;
+  if (!resolve_macro_condition(
+    parser,
+    arguments,
+    bindings,
+    0,
+    "(macro-if) condition must be a numeric value",
+    &truth
+  )) return false;
+
+  const MacroNode *selected = truth ? then_branch : else_branch;
+  if (selected == NULL) return true;
+  MacroNode branch = *selected;
+  branch.next = NULL;
+  return emit_macro_splice(parser, &branch, bindings, active, result);
+}
+
 // Release one registration, including any partially cloned syntax. Bindings
 // and expansion traces remain owned by the invocation and source registry.
 static void free_macro_defer(MacroDeferredRegistration *registration) {
@@ -2186,6 +2220,13 @@ static bool emit_macro_node(
   ParsedExpressions *result
 ) {
   *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
+  // Raw direct branches retain their own source sites. Generated syntax uses
+  // the expansion call site instead, preserving the existing macro trace.
+  if (active == NULL && node->location.source_id == parser->source_id) {
+    parser->position = node->location.byte_offset;
+    parser->line = node->location.line;
+    parser->column = node->location.column;
+  }
   // Confetti normalizes conditional bodies before knowing which will be
   // selected. A deferred diagnostic is only an error when actually emitted.
   if (node->kind == MACRO_NODE_SYNTAX_ERROR)
@@ -2248,6 +2289,12 @@ static bool emit_macro_node(
     if (
       resolved_head != NULL &&
       resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "macro-if") == 0
+    ) return emit_macro_if(parser, head->next, bindings, active, result);
+
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
       strcmp(resolved_head->text, "macro-defer") == 0
     ) return register_macro_defer(parser, head->next, bindings, active);
 
@@ -2270,6 +2317,7 @@ static bool emit_macro_node(
       resolved_head->kind == EXPR_NAME &&
       is_macro_literal_form(resolved_head->text)
     ) {
+      parser->has_source_expressions = true;
       MacroLiteral literal = {0};
       bool success = resolve_macro_literal(
         parser,
@@ -2291,6 +2339,7 @@ static bool emit_macro_node(
       head->kind == EXPR_NAME &&
       strcmp(head->text, "expand-macro") == 0
     ) {
+      parser->has_source_expressions = true;
       const MacroNode *name = head->next;
       if (
         name == NULL ||
@@ -2335,6 +2384,7 @@ static bool emit_macro_node(
       strcmp(head->text, "include") == 0 &&
       parser->includes != NULL
     ) {
+      parser->has_source_expressions = true;
       const MacroNode *path = head->next;
       if (
         path == NULL ||
@@ -2394,6 +2444,7 @@ static bool emit_macro_node(
 
   // Ordinary syntax becomes an interpreter expression here. Numeric data is
   // copied directly; names and strings receive their own runtime text storage.
+  parser->has_source_expressions = true;
   uint32_t index = EXPR_NONE;
   if (!new_expression(parser, node->kind, &index)) return false;
   Expression *expression = &parser->interpreter->storage.expressions[index];

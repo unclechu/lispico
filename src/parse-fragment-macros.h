@@ -326,7 +326,7 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     return false;
 }
 
-// Parse literal functions, `descend`, diagnostic forms and definitions as raw
+// Parse literal functions, conditions, diagnostic forms and definitions as raw
 // syntax. Restricted operands must not emit ordinary calls or apply parse-time
 // effects before the shared resolver has decided whether they are supported
 // or reached.
@@ -334,7 +334,12 @@ static bool parse_literal_form(Parser *parser, ParsedExpressions *result) {
   Parser site = *parser;
   MacroNode *node = NULL;
   bool success = parse_macro_node(parser, &node);
-  if (success) success = emit_macro_node(&site, node, NULL, parser->active_macro, result);
+  if (success) {
+    success = emit_macro_node(&site, node, NULL, parser->active_macro, result);
+    // The raw emitter uses the saved source position, but selected ordinary
+    // expressions must affect subsequent include-once placement in this file.
+    parser->has_source_expressions = site.has_source_expressions;
+  }
   free_macro_nodes(node);
   return success;
 }

@@ -3766,10 +3766,9 @@ conditions, desktop `symbols-capacity` and `print-result` handling, and explicit
 AST macros with optional expansion traces, variadic parse-time `error`,
 `macro-stringify`, `macro-show`, `macro-type`, `macro-str`, `macro-get`,
 `descend`, `seq`, `macro-assert`, `macro-defer`, the macro predicates, and
-the restricted expression evaluator are implemented. `macro-if` branch
-selection remains
-**TODO: design only, not implemented yet**. Hygienic temporary names and
-variadic macro parameters remain possible later extensions.
+the restricted expression evaluator, including `macro-if` branch selection,
+are implemented. Hygienic temporary names and variadic macro parameters
+remain possible later extensions.
 
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
@@ -3788,7 +3787,7 @@ visibly distinct from ordinary runtime calls:
 | `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a syntax template.                 |
 | `(expand-macro "NAME" EXPR…)`          | Substitute and splice a template.         |
 | `(seq EXPR…)`                          | Splice expressions without a scope.       |
-| **TODO** `(macro-if COND THEN [ELSE])` | Select a branch during parsing.           |
+| `(macro-if COND THEN [ELSE])`          | Select a branch during parsing.           |
 | `(error [STRING-EXPR…])`               | Stop parsing with a diagnostic.           |
 | `(macro-assert COND [STRING-EXPR…])`   | Require a true condition.                 |
 | `(macro-defer EXPR…)`                  | Splice expressions after macro expansion. |
@@ -4468,8 +4467,8 @@ source/expansion maps may be optional binary sections.
 
 **Partially implemented.** The literal transformations, `macro-str`,
 `macro-get`, `error`, `macro-assert`, `macro-defer`, `seq`, `descend`, and the
-restricted expression evaluator are implemented. `macro-if` branch selection
-remains planned. These forms extend the existing one-pass macro, include, and
+restricted expression evaluator, including `macro-if` branch selection,
+are implemented. These forms extend the existing one-pass macro, include, and
 compile-time definition system. They are **parser operations**, not runtime
 functions. They cannot be invoked through `(call)` and do not remain in the
 final runtime expression table. The existing `(include)`, `(define)`,
@@ -4481,8 +4480,7 @@ The literal operations (`macro-stringify`, `macro-show`, `macro-type`,
 expression appears**, including outside macros and in included files. They
 inspect or transform syntax while parsing; they never read runtime variables
 or invoke the runtime evaluator. They, `error`, and `macro-assert` use the
-same restricted expression evaluator. The planned `macro-if` will use it
-for its condition.
+same restricted expression evaluator. `macro-if` uses it for its condition.
 
 #### `(seq)` as a general expression-list splice
 
@@ -4506,8 +4504,8 @@ list. The parser does **not** reject expansion merely because it changes the
 number of arguments in a surrounding call. Normal evaluation semantics and
 argument-count validation apply to the generated call. In particular,
 `(seq)` is allowed inside nested argument lists, just like `(include)` and
-`(expand-macro)`. An empty `(seq)` contributes no expressions. The planned
-`(macro-if)` will follow the same rules.
+`(expand-macro)`. An empty `(seq)` contributes no expressions.
+`(macro-if)` follows the same rules.
 
 `(seq)` may explicitly wrap a macro body or a selected `(when-defined)` /
 `(when-not-defined)` body, although those existing constructs already splice
@@ -4599,7 +4597,7 @@ String-producing parse-time expressions can also be used in `error`:
 ; Parsing fails with “Comparison: 1”.
 ```
 
-#### **TODO** — `(macro-if)` branch selection
+#### `(macro-if)` branch selection
 
 `(macro-if CONDITION THEN [ELSE])` evaluates its condition **while parsing**,
 then expands **only** the selected branch at the call site. `ELSE` is optional;
@@ -4631,18 +4629,21 @@ No rule requires a selected branch to yield exactly one expression.
 ```
 
 `(macro-if)` works **both inside and outside macros**, including files read
-through `(include)` from the beginning of its implementation. Definition
-predicates consult the existing typed definition context, initialized by
-`-D` and changed by `(define)` and `(undefine)` in encounter order, including
-selected branches, includes, and macro expansions. `(when-defined)` and
-`(when-not-defined)` remain supported as shorter alternatives. Only the chosen
-branch is processed for includes, declarations, instructions, errors, and
-further expansions. An unchosen branch has no parse-time or runtime effects;
-ordinary lexical/structural checks still apply.
+through `(include)`. Definition predicates consult the existing typed definition
+context, initialized by `-D` and changed by `(define)` and `(undefine)` in
+encounter order, including selected branches, includes, and macro expansions.
+`(when-defined)` and `(when-not-defined)` remain supported as shorter
+alternatives. Only the chosen branch is processed for includes, declarations,
+instructions, errors, and further expansions. An unchosen branch has no
+parse-time or runtime effects; ordinary lexical/structural checks still apply.
+The condition must resolve to a numeric value, with zero false and nonzero true,
+just like `macro-assert`. Exactly two or three operands are required. The
+wrapper itself does not count as an ordinary source expression for
+`include-once`; only selected expressions affect its placement. Selected
+`macro-defer` registrations belong to the current macro invocation as usual.
 
-The implemented restricted expression language (also intended for
-`macro-if` conditions) distinguishes macro functions from internal
-parse-time functions.
+The restricted expression language distinguishes macro functions from
+internal parse-time functions.
 
 **Macro functions** evaluate their operands during parsing and emit a single
 literal when encountered in ordinary source. No explicit `descend` is
@@ -4937,9 +4938,8 @@ files):
 (var "decimal-text" (macro-type s 1_000_000))
 ; The last value is the string literal "1000000".
 
-; TODO: macro-if will also support the same literal conversions.
-; (macro-if (== 123 (macro-type u32 123.0))
-;   (println "Same value and type"))
+(macro-if (== 123 (macro-type u32 123.0))
+  (println "Same value and type"))
 ```
 
 The `name` target produces an ordinary `EXPR_NAME` from a string, without
@@ -5098,8 +5098,7 @@ normal parser failure cleanup releases partial expressions and metadata.
 ; Expected at least 100 elements.
 ```
 
-**TODO — `macro-if` integration.** Once `macro-if` is implemented, an
-`error` in an unselected branch will not be reached:
+An `error` in an unselected `macro-if` branch is not reached:
 
 ```lisp
 (macro "require-u32" (args "value")
@@ -5191,7 +5190,7 @@ defer entries or runtime scopes are created by registration.
       to accept the string-producing transformations.
 - [x] Recognize general `seq` as a parser construct; test sibling splicing,
       source ordering, nesting, include-once, and failure cleanup.
-- [ ] Recognize `macro-if` as a parser construct.
+- [x] Recognize `macro-if` as a parser construct.
 - [x] Implement a **restricted**, lazy expression evaluator, including
       `and`/`or`, strict `==`/`!=`/`<`/`<=`/`>`/`>=`, definition and literal
       type predicates, and literal transformations.
@@ -5211,7 +5210,7 @@ defer entries or runtime scopes are created by registration.
 - [x] Share runtime string queries `macro-str-len`, `macro-str-size`, and
       `macro-str-char`.
 - [ ] Design and implement `macro-repeat` and `macro-while`.
-- [ ] Connect the restricted evaluator to `macro-if` branch selection.
+- [x] Connect the restricted evaluator to `macro-if` branch selection.
 - [x] Share runtime `(type)` conversion semantics, range checks, truncation,
       and canonical formatting without invoking the evaluator or looking up
       runtime symbols.
@@ -5221,9 +5220,9 @@ defer entries or runtime scopes are created by registration.
       forwarding; represent converted numeric literals with their genuine
       type in the expanded AST.
 - [ ] Preserve the converted types in the future binary compiler.
-- [ ] Apply selected-branch expansion recursively and permit zero or more
+- [x] Apply selected-branch expansion recursively and permit zero or more
       sibling expressions **in any argument list**, as for includes/macros.
-- [ ] Preserve selected `include-once` placement behavior, definition order,
+- [x] Preserve selected `include-once` placement behavior, definition order,
       instruction collection, diagnostics, and expansion limits.
 - [x] Add literal transformation tests for preserved spelling, explicit
       conversion, nested forwarding, multi-part errors, includes, and cleanup.
@@ -5231,7 +5230,7 @@ defer entries or runtime scopes are created by registration.
       references, unsupported name ordering, strict mismatches, explicit
       conversions, short-circuiting, `macro-show`, multi-part `error`,
       includes, nested forwarding, and arbitrary `seq` splicing.
-- [ ] Test these operations together with selected and excluded `macro-if`
+- [x] Test these operations together with selected and excluded `macro-if`
       branches and arbitrary branch splicing.
 
 ## Command-line interface
