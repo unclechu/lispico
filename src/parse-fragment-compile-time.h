@@ -26,9 +26,10 @@ static const ParseTimeValue default_parse_time_value = {
   .text_length = 1u,
 };
 
-// A name is a parse-time syntax value, not a runtime `ValueType`. Reserve a
-// separate identifier outside the current runtime type enumeration.
+// Names and expression lists are parse-time syntax kinds, not runtime
+// `ValueType` entries. Reserve identifiers outside the runtime enumeration.
 #define PARSE_TIME_TYPE_NAME 100u
+#define PARSE_TIME_TYPE_EXPR 101u
 
 // Keep the binary value, not a decimal spelling. In particular, subnormal
 // constants and non-finite arithmetic results need not pass the source lexer.
@@ -71,6 +72,7 @@ static const ParseTimeValue* find_builtin_parse_time_definition(
     NUMERIC_CONSTANT_ENTRY("f32", TYPE_U32, u32, TYPE_F32)
     NUMERIC_CONSTANT_ENTRY("s", TYPE_U32, u32, TYPE_STRING)
     NUMERIC_CONSTANT_ENTRY("name", TYPE_U32, u32, PARSE_TIME_TYPE_NAME)
+    NUMERIC_CONSTANT_ENTRY("expr", TYPE_U32, u32, PARSE_TIME_TYPE_EXPR)
     NUMERIC_CONSTANT_ENTRY("true", TYPE_U32, u32, 1u)
     NUMERIC_CONSTANT_ENTRY("false", TYPE_U32, u32, 0u)
     NUMERIC_BOUNDARY_CONSTANTS(NUMERIC_CONSTANT_ENTRY)

@@ -4865,7 +4865,7 @@ expressions. Use `descend` to emit a value in ordinary source.
 | `(not-defined KEY)`            | Test absence of a name or string key.  |
 | `(type TYPE VALUE)`            | Convert a literal to a resolved type.  |
 | `(bit-cast TYPE VALUE)`        | Reinterpret all 32 numeric bits.       |
-| `(type-is VALUE TYPE)`         | Test the resolved literal type.        |
+| `(type-is VALUE TYPE)`         | Test a literal or expression kind.     |
 | `(type-is-not VALUE TYPE)`     | Complement the type test.              |
 | `(stringify ARG)`              | Convert literal syntax to a string.    |
 | `(show ARG)`                   | Render a literal with its type.        |
@@ -5002,6 +5002,7 @@ The parser initially provides the following ordinary compile-time definitions:
 | `f32`   | 3 (`TYPE_F32`)        |
 | `s`     | 4 (`TYPE_STRING`)     |
 | `name`  | 100 (parse-time only) |
+| `expr`  | 101 (classification)  |
 | `true`  | 1                     |
 | `false` | 0                     |
 
@@ -5024,15 +5025,17 @@ exactly the same typed C values as runtime stdlib registration:
 
 CLI and host definitions override these initial values. Source `define`
 and `undefine` can replace or remove them; they are not reserved names.
-The type operand must resolve to a `u32` holding one of these five type
-numbers. The numeric identities themselves do not change when a definition
-is overridden. `name` describes literal name syntax, not a runtime value.
-An unresolved bare value operand is raw name syntax; an ordinary runtime
-call matches none of the five types and is never executed. There is no
-aggregate `number` type: combine the three numeric predicates with `or`.
-These definitions are independent of their runtime counterparts. To inspect
-a literal name such as `true` rather than its defined value, explicitly
-construct it with `(type name "true")`.
+The type operand of `type-is` and `type-is-not` must resolve to a `u32`
+holding one of these six type numbers. The numeric identities do not change
+when a definition is overridden. `name` describes literal name syntax, not
+a runtime value; `expr` describes an expression list, including an empty
+list. It is a classification-only type, not a conversion target for `type`,
+a storable definition value or a CLI definition type. An unresolved bare
+value operand is raw name syntax. An ordinary unsupported runtime call is
+classified as `expr` and is never executed. There is no aggregate `number`
+type: combine the three numeric predicates with `or`. These definitions are
+independent of their runtime counterparts. To inspect a literal name such as
+`true` rather than its defined value, construct it with `(type name "true")`.
 
 ```lisp
 (define "TYPE" u32)
@@ -5043,17 +5046,31 @@ construct it with `(type name "true")`.
 (arr-new "bar" (descend ARR-TYPE) 16)
 ```
 
-The parser resolves references to bound macro arguments to the **syntax supplied
-to that macro**, not to runtime values. An argument passed from one macro to
-another retains its literal type and source spelling unless a parse-time
-transformation has changed it. Bare operands may also refer to compile-time
-definitions, subject to the encounter-order shadowing rules described above. A
-supplied name that references a definition resolves to its stored literal kind
-before type testing. These lookups never consult runtime variables. The
-parser does not execute ordinary unsupported Lispico functions, `(call)`, or any
-arbitrary runtime expression in a condition. Outside literal-type
-classification, an unknown function or otherwise unsupported operation is a
-parse-time error **if reached**.
+Type predicates reduce ordinary restricted expressions to their resulting
+literal type. When the operand is a named macro argument or is selected by
+`macro-get-arg`, however, the predicates classify the **supplied syntax**:
+ordinary expression lists remain `expr`, even if they could be reduced to
+restricted values. Forwarding or capturing an argument into a generated
+macro preserves this distinction. An explicit `descend` at either the
+expansion site or the inspection site requests restricted reduction before
+classification. Other restricted operations, such as arithmetic, still
+resolve their operands normally, including supplied arguments.
+
+```lisp
+(macro-assert (type-is (+ 20 22) u32))
+(macro "inspect" (args "x")
+  (macro-assert (type-is x expr))
+  (macro-assert (type-is (descend x) u32)))
+(expand-macro "inspect" (+ 20 22))
+```
+
+Bare operands may refer to compile-time definitions under the usual
+encounter-order shadowing rules. A supplied name referencing a definition
+resolves to its stored literal kind before type testing. These lookups never
+consult runtime variables. An unsupported operation outside type
+classification is a parse-time error **if reached**. Inspecting an ordinary
+argument list, such as `(/ 1 0)`, does not evaluate its contents; explicitly
+reducing it still fails.
 
 Both `(and)` and `(or)` evaluate left to right and **short-circuit**.
 As at runtime, numeric zero is false and nonzero is true; `(and)` with no

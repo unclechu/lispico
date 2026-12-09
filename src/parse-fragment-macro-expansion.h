@@ -223,9 +223,11 @@ static bool resolve_macro_literal(
 
 // Select the rules for unresolved names and ordinary call syntax. A definition
 // initializer requires a reference, whereas syntax inspection may use raw names.
+// Argument classification additionally preserves supplied lists.
 typedef enum {
   MACRO_LITERAL_VALUE,
   MACRO_LITERAL_CLASSIFY_SYNTAX,
+  MACRO_LITERAL_CLASSIFY_ARGUMENT,
   MACRO_LITERAL_DEFINITION_VALUE,
 } MacroLiteralMode;
 
@@ -911,8 +913,8 @@ static bool evaluate_macro_environment_variable(
 }
 
 // Resolve both operands in the ordinary encounter-ordered value environment.
-// A call that is not a restricted expression has no literal type; inspecting
-// such syntax must never execute the runtime call.
+// Classify ordinary restricted expressions by their resulting type, but
+// preserve supplied expression lists unless explicitly descended.
 static bool evaluate_macro_type_predicate(
   Parser *parser,
   const MacroNode *node,
@@ -949,7 +951,7 @@ static bool evaluate_macro_type_predicate(
   )) goto cleanup;
 
   // Type identifiers are ordinary u32 values, not reserved source names.
-  // Map runtime type numbers to their corresponding literal expression kinds.
+  // Map type numbers to their corresponding expression kinds.
   if (type.node.kind != EXPR_U32) {
     parser_fail(parser, "Macro type predicate expects a u32 type identifier");
     goto cleanup;
@@ -961,12 +963,19 @@ static bool evaluate_macro_type_predicate(
     case TYPE_F32: kind = EXPR_F32; break;
     case TYPE_STRING: kind = EXPR_STRING; break;
     case PARSE_TIME_TYPE_NAME: kind = EXPR_NAME; break;
+    case PARSE_TIME_TYPE_EXPR: kind = EXPR_LIST; break;
     default:
       parser_fail(parser, "Unknown macro type predicate type identifier");
       goto cleanup;
   }
 
-  bool matches = operand.node.kind == kind;
+  // Confetti’s raw list helper constructs the same final expression kind
+  // as a Lispico list, without interpreting the head as a directive.
+  uint32_t operand_kind =
+    operand.node.kind == MACRO_NODE_RAW_LIST
+      ? EXPR_LIST
+      : operand.node.kind;
+  bool matches = operand_kind == kind;
   set_macro_boolean(result, node, negate ? !matches : matches);
   success = true;
   goto cleanup;
@@ -1371,6 +1380,12 @@ static bool resolve_macro_literal_impl(
   if (depth >= PARSER_MAX_DEPTH)
     return parser_fail(parser, "Maximum literal transformation depth exceeded");
   if (node == NULL) return parser_fail(parser, invalid_message);
+
+  // Generated templates may already contain cloned actual arguments. Treat
+  // these roots like live bindings when inspecting their syntax.
+  if (mode == MACRO_LITERAL_CLASSIFY_SYNTAX && node->captured_argument)
+    mode = MACRO_LITERAL_CLASSIFY_ARGUMENT;
+
   if (node->kind == EXPR_NAME) {
     const MacroBinding *binding = find_macro_binding(bindings, node->text);
 
@@ -1386,16 +1401,18 @@ static bool resolve_macro_literal_impl(
     ) return resolve_definition_value(parser, node, &definition->value, result);
 
     if (binding != NULL)
-      // Resolving the operand introduces another level of recursive
-      // literal resolution, so increment the depth to enforce the
-      // parser’s recursion limit.
+      // Crossing an argument binding during classification preserves the
+      // supplied syntax. Forwarded bindings keep that mode until an explicit
+      // `descend` or another value operation requests reduction.
       return resolve_macro_literal_impl(
         parser,
         binding->value,
         binding->value_bindings,
-        depth + 1u,
+        depth + 1u, // Follow one caller binding.
         invalid_message,
-        mode,
+        mode == MACRO_LITERAL_CLASSIFY_SYNTAX
+          ? MACRO_LITERAL_CLASSIFY_ARGUMENT
+          : mode,
         result
       );
 
@@ -1411,13 +1428,34 @@ static bool resolve_macro_literal_impl(
     // Other operations, such as `stringify`, may inspect raw name syntax.
   }
   if (node->kind == MACRO_NODE_RAW_LIST) {
-    if (mode == MACRO_LITERAL_CLASSIFY_SYNTAX) {
+    if (
+      mode == MACRO_LITERAL_CLASSIFY_SYNTAX ||
+      mode == MACRO_LITERAL_CLASSIFY_ARGUMENT
+    ) {
       result->node = *node;
       return true;
     }
     return parser_fail(parser, invalid_message);
   }
   if (node->kind == EXPR_LIST) {
+    // Inspect only explicit substitution or reduction wrappers in a supplied
+    // list. Even resolving an arbitrary computed head could evaluate an
+    // index or fail, which would violate syntax-only argument inspection.
+    if (mode == MACRO_LITERAL_CLASSIFY_ARGUMENT) {
+      const MacroNode *head = node->first_child;
+      if (
+        head == NULL ||
+        head->kind != EXPR_NAME ||
+        (
+          strcmp(head->text, "descend") != 0 &&
+          strcmp(head->text, "macro-get-arg") != 0
+        )
+      ) {
+        result->node = *node;
+        return true;
+      }
+    }
+
     const MacroNode *head = NULL;
     if (!resolve_macro_argument_syntax(
       parser,
@@ -1428,6 +1466,14 @@ static bool resolve_macro_literal_impl(
     )) return false;
     if (head != NULL && head->kind == EXPR_NAME) {
       const char *name = head->text;
+      if (
+        mode == MACRO_LITERAL_CLASSIFY_ARGUMENT &&
+        strcmp(name, "descend") != 0 &&
+        strcmp(name, "macro-get-arg") != 0
+      ) {
+        result->node = *node;
+        return true;
+      }
       if (strcmp(name, "macro-get-arg") == 0) {
         const MacroNode *argument = NULL;
         const MacroBinding *argument_bindings = NULL;
@@ -1440,14 +1486,16 @@ static bool resolve_macro_literal_impl(
           &argument_bindings
         )) return false;
         // Resolve the selected syntax in its caller’s environment, preserving
-        // the surrounding operation’s value or syntax-classification rules.
+        // value evaluation, or switch to argument syntax classification.
         return resolve_macro_literal_impl(
           parser,
           argument,
           argument_bindings,
           depth + 1u, // One level for the selected argument.
           invalid_message,
-          mode,
+          mode == MACRO_LITERAL_CLASSIFY_SYNTAX
+            ? MACRO_LITERAL_CLASSIFY_ARGUMENT
+            : mode,
           result
         );
       }
@@ -1511,9 +1559,12 @@ static bool resolve_macro_literal_impl(
       if (numeric != NULL)
         return evaluate_macro_numeric_function(parser, node, numeric, bindings, depth, result);
     }
-    if (mode == MACRO_LITERAL_CLASSIFY_SYNTAX) {
-      // An ordinary call has no supported literal kind, even if its runtime
-      // result would be numeric or a string. Preserve its raw syntax.
+    if (
+      mode == MACRO_LITERAL_CLASSIFY_SYNTAX ||
+      mode == MACRO_LITERAL_CLASSIFY_ARGUMENT
+    ) {
+      // An ordinary runtime call is an expression, regardless of what
+      // evaluating it would produce. Preserve its raw syntax.
       result->node = *node;
       return true;
     }
@@ -1813,14 +1864,18 @@ static bool clone_macro_syntax(
     if (!shadowed_name) {
       const MacroBinding *binding = find_macro_binding(bindings, source->text);
       if (binding != NULL && !binding->implicit_argc) {
-        return clone_macro_syntax(
+        if (!clone_macro_syntax(
           parser,
           binding->value,
           binding->value_bindings,
           shadowed,
           true,
           result
-        );
+        )) return false;
+        // The binding will expire before the generated macro runs. Keep
+        // argument classification on the substituted root, not its children.
+        (*result)->captured_argument = true;
+        return true;
       }
     }
   } else if (source->kind == EXPR_LIST && capture_arguments && bindings != NULL) {
@@ -1847,14 +1902,16 @@ static bool clone_macro_syntax(
         &argument,
         &argument_bindings
       )) return false;
-      return clone_macro_syntax(
+      if (!clone_macro_syntax(
         parser,
         argument,
         argument_bindings,
         shadowed,
         true,
         result
-      );
+      )) return false;
+      (*result)->captured_argument = true;
+      return true;
     }
   }
   // Clone this one node and its children, not its `next` sibling. The caller
@@ -1867,6 +1924,7 @@ static bool clone_macro_syntax(
     .data = source->data,
     .text_length = source->text_length,
     .location = source->location,
+    .captured_argument = source->captured_argument,
   };
   *result = node;
   if (source->text != NULL) {

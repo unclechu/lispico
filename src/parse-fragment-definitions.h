@@ -73,6 +73,7 @@ typedef struct MacroNode {
   ExpressionSourceLocation location; // Original position in the template or argument source.
   struct MacroNode *first_child; // First expression inside a list, e.g. `+` in `(+ x x)`.
   struct MacroNode *next; // Next sibling, either in a list, body or actual argument sequence.
+  bool captured_argument; // Root of actual syntax cloned into a generated macro.
 } MacroNode;
 
 // One formal parameter declared in `(args "a" "b" "c")`.

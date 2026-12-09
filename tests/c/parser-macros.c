@@ -1957,6 +1957,104 @@ int main(void) {
       0,
       mapped
     );
+    // Type predicates classify actual syntax without evaluating its lists.
+    check_program(
+      &interpreter,
+      "(macro-assert (== expr 101))\n"
+      "(macro-assert (type-is (+ 20 22) u32))\n"
+      "(macro-assert (type-is-not (+ 20 22) expr))\n"
+      "(macro-assert (type-is (foo 123) expr))\n"
+      "(macro-assert (type-is () expr))\n"
+      "(macro \"inspect\" (args \"x\")\n"
+      "  (macro-assert (type-is x expr))\n"
+      "  (macro-assert (type-is-not x u32)))\n"
+      "(expand-macro \"inspect\" (+ 20 22))\n"
+      "(expand-macro \"inspect\" (/ 1 0))\n"
+      "(expand-macro \"inspect\" (get \"MISSING\"))\n"
+      "(expand-macro \"inspect\" ())\n"
+      "(expand-macro \"inspect\" (type i32 1))\n"
+      "(macro \"forward\" (var-args)\n"
+      "  (macro-assert (type-is (macro-get-arg 0) expr))\n"
+      "  (expand-macro \"inspect\" (macro-get-arg 0)))\n"
+      "(macro \"outer\" (args \"x\")\n"
+      "  (expand-macro \"forward\" x))\n"
+      "(expand-macro \"outer\" (/ 1 0))\n"
+      "(macro \"reduce\" (var-args \"x\")\n"
+      "  (macro-assert (type-is x expr))\n"
+      "  (macro-assert (type-is (descend x) u32))\n"
+      "  (macro-assert (type-is (descend (macro-get-arg 0)) u32))\n"
+      "  (macro-assert (type-is (+ x 1) u32))\n"
+      "  (macro-assert (== x 21))\n"
+      "  (descend (* x 2)))\n"
+      "(assert (== (expand-macro \"reduce\" (+ 10 11)) 42))\n"
+      "(macro \"literal\" (var-args \"x\")\n"
+      "  (macro-assert (type-is x u32))\n"
+      "  (macro-assert (type-is (macro-get-arg 0) u32))\n"
+      "  (macro-assert (type-is-not x expr)))\n"
+      "(expand-macro \"literal\" (descend (+ 20 22)))\n"
+      "(expand-macro \"literal\" 42)\n"
+      "(define \"VALUE\" 42)\n"
+      "(expand-macro \"literal\" VALUE)\n"
+      "(macro \"shadow\" (args \"x\")\n"
+      "  (macro-assert (type-is x expr))\n"
+      "  (define \"x\" 1)\n"
+      "  (macro-assert (type-is x u32))\n"
+      "  (undefine \"x\")\n"
+      "  (macro-assert (type-is x expr)))\n"
+      "(expand-macro \"shadow\" (/ 1 0))\n"
+      "(macro \"deferred\" (args \"x\")\n"
+      "  (macro-defer (macro-assert (type-is x expr))))\n"
+      "(expand-macro \"deferred\" (/ 1 0))\n"
+      "(macro \"head\" (var-args)\n"
+      "  (expand-macro \"inspect\" ((macro-get-arg 999) 1)))\n"
+      "(expand-macro \"head\")\n"
+      "(macro \"generate-inspect\" (args \"x\")\n"
+      "  (macro \"generated-inspect\" (args) (macro-assert (type-is x expr))))\n"
+      "(expand-macro \"generate-inspect\" (/ 1 0))\n"
+      "(expand-macro \"generated-inspect\")\n"
+      "(macro \"generate-value\" (args \"x\")\n"
+      "  (macro \"generated-value\" (args) (macro-assert x)))\n"
+      "(expand-macro \"generate-value\" (type-is (+ 20 22) u32))\n"
+      "(expand-macro \"generated-value\")\n"
+      "(macro \"capture-index\" (args \"x\")\n"
+      "  (macro \"captured-index\" (args) (macro-assert (type-is x expr))))\n"
+      "(macro \"forward-index\" (var-args)\n"
+      "  (expand-macro \"capture-index\" (macro-get-arg 0)))\n"
+      "(expand-macro \"forward-index\" (/ 1 0))\n"
+      "(expand-macro \"captured-index\")\n"
+      "(define \"expr\" u32)\n"
+      "(macro-assert (type-is 1 expr))\n"
+      "(macro-assert (type-is (foo) 101))\n"
+      "(undefine \"expr\")\n"
+      "(macro-assert (not-defined \"expr\"))\n"
+      "42",
+      NULL,
+      42,
+      0,
+      mapped
+    );
+    check_parse_failure(
+      &interpreter,
+      "(descend (type expr 1))",
+      "expects target type",
+      mapped
+    );
+    check_parse_failure(
+      &interpreter,
+      "(macro \"reduce-fail\" (args \"x\")\n"
+      "  (macro-assert (type-is (descend x) u32)))\n"
+      "(expand-macro \"reduce-fail\" (/ 1 0))",
+      "division by zero",
+      mapped
+    );
+    check_parse_failure(
+      &interpreter,
+      "(macro \"index-fail\" (var-args)\n"
+      "  (macro-assert (type-is (macro-get-arg 1) expr)))\n"
+      "(expand-macro \"index-fail\" 1)",
+      "out of bounds",
+      mapped
+    );
     // Initial type definitions are ordinary values below explicit host entries.
     ParseTimeDefinition type_override = {
       .name = "u32",

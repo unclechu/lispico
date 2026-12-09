@@ -131,4 +131,10 @@
 (expand-macro "query-text" "Z")
 (macro-assert (or true (str-char "")))
 
+(macro "inspect-expr" (args "x")
+  (macro-assert (type-is x expr))
+  (macro-assert (type-is (descend x) u32)))
+(expand-macro "inspect-expr" (+ 20 22))
+(macro-assert (type-is (+ 20 22) u32))
+
 (println "Parse-time expressions passed")
