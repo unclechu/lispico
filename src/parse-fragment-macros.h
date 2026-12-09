@@ -149,7 +149,8 @@ static bool parse_macro_name(Parser *parser, char **name) {
 
 // Parse macro definition like `(macro "foo" (args "a" "b" "c") expr…)`.
 // The definition is registered for later expansions, but emits no runtime
-// expression. A body can be empty, and `(args)` is required even with no parameters.
+// expression. A body can be empty, but an argument declaration is required,
+// either `(args …)` or `(var-args …)`.
 static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
   ExpressionSourceLocation location = macro_source_location(parser);
   advance(parser); // `(`
@@ -175,22 +176,21 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
 
   if (!skip_layout(parser)) return false;
 
-  if (current_char(parser) != '(')
-    return parser_fail(parser, "(macro) requires an (args …) declaration");
-  advance(parser); // `(` of expected opening `(args)`
+  const char *invalid_declaration =
+    "(macro) requires an (args …) declaration or a (var-args …) declaration";
+  if (current_char(parser) != '(') return parser_fail(parser, invalid_declaration);
+  advance(parser); // `(` of the argument declaration
   if (!skip_layout(parser)) return false;
 
-  // Confirm the `args` keyword in `(args "a" "b" "c")`.
-  const char args_keyword[] = "args";
-  // -1 to exclude `\0` coming from the C string literal.
-  for (size_t i = 0; i < sizeof(args_keyword) - 1u; ++i) {
+  // Accept either fixed or variadic declarations, as with runtime functions.
+  definition->variadic = current_char(parser) == 'v';
+  const char *args_keyword = definition->variadic ? "var-args" : "args";
+  for (size_t i = 0; args_keyword[i] != '\0'; ++i) {
     if (current_char(parser) != args_keyword[i])
-      return parser_fail(parser, "(macro) requires an (args …) declaration");
+      return parser_fail(parser, invalid_declaration);
     advance(parser);
   }
-
-  if (!is_atom_delimiter(parser))
-    return parser_fail(parser, "(macro) requires an (args …) declaration");
+  if (!is_atom_delimiter(parser)) return parser_fail(parser, invalid_declaration);
 
   // Parse each argument definition of `(args)` declaration.
   // Parse `a`, `b`, `c` from `(args "a" "b" "c")`.

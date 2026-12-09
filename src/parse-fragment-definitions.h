@@ -92,6 +92,7 @@ typedef struct MacroDefinition {
   MacroParameter *parameters; // Owned formal parameter list, NULL for `(args)`.
   MacroNode *body; // Owned template expressions, NULL for an empty body.
   size_t parameter_count; // Number of formal parameters (2 in the example above).
+  bool variadic; // `(var-args …)` permits additional unnamed arguments.
   ExpressionSourceLocation location; // Opening `(` of the macro definition.
   struct MacroDefinition *next; // Next definition in the macro context.
 } MacroDefinition;
@@ -115,11 +116,17 @@ typedef struct {
 // parameter must look up `x` in outer’s bindings, not in inner’s bindings.
 // The binding borrows its name, value and environment; it does not own them.
 typedef struct MacroBinding {
-  const char *name; // Formal parameter name from the macro definition.
+  const char *name; // Formal parameter name or implicit `argc`.
   const MacroNode *value; // Actual argument AST node supplied by the caller.
   uint64_t generation; // Definition counter when this parameter was bound.
   const struct MacroBinding *value_bindings; // Environment in which `value` was supplied.
   struct MacroBinding *next; // Next binding of this invocation, not the outer environment.
+  // The implicit `argc` binding is also the tail of each invocation’s binding
+  // list. It retains all actual syntax, including unnamed arguments. Its
+  // `value_bindings` points to the environment supplying those arguments.
+  bool implicit_argc;
+  const MacroNode *arguments;
+  size_t argument_count;
 } MacroBinding;
 
 typedef struct MacroDeferScope MacroDeferScope;

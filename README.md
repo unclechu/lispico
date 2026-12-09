@@ -3866,8 +3866,8 @@ Automatic table growth is not yet supported. It is a separate planned feature.
 Generic `(instruction)` collection, parser-owned `include-once`, compile-time
 conditions, explicit AST macros with optional expansion traces, restricted
 value evaluation, assertions, deferred expansion, conditional selection and
-parse-time loops are implemented. Hygienic temporary names and variadic macro
-parameters remain possible later extensions.
+parse-time loops and variadic macro parameters are implemented. Hygienic
+temporary names remain a possible later extension.
 
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
@@ -3875,24 +3875,26 @@ expressions** at any expression-list position without inserting an implicit
 `(do)` scope. The intended parse-time constructs are deliberately limited and
 visibly distinct from ordinary runtime calls:
 
-| Structural parser directive            | Purpose                                   |
-| ---                                    | ---                                       |
-| `(include "PATH")`                     | Splice source expressions from a file.    |
-| `(instruction NAME [ARG…])`            | Collect evaluated instruction metadata.   |
-| `(define KEY [VALUE])`                 | Create or replace a compile-time literal. |
-| `(undefine KEY)`                       | Remove a compile-time definition.         |
-| `(when-defined "NAME" EXPR…)`          | Splice a body if a definition exists.     |
-| `(when-not-defined "NAME" EXPR…)`      | Splice a body if a definition is absent.  |
-| `(macro "NAME" (args "PARAM"…) EXPR…)` | Define a syntax template.                 |
-| `(expand-macro "NAME" EXPR…)`          | Substitute and splice a template.         |
-| `(seq EXPR…)`                          | Splice expressions without a scope.       |
-| `(macro-if COND THEN [ELSE])`          | Select a branch during parsing.           |
-| `(macro-repeat COUNT EXPR…)`           | Expand a body a fixed number of times.    |
-| `(macro-while COND EXPR…)`             | Expand a body while a condition is true.  |
-| `(error [STRING-EXPR…])`               | Stop parsing with a diagnostic.           |
-| `(macro-assert COND [STRING-EXPR…])`   | Require a true condition.                 |
-| `(macro-defer EXPR…)`                  | Splice expressions after macro expansion. |
-| `(descend PARSE-TIME-EXPR)`            | Emit one restricted expression’s literal. |
+| Structural parser directive                | Purpose                                   |
+| ---                                        | ---                                       |
+| `(include "PATH")`                         | Splice source expressions from a file.    |
+| `(instruction NAME [ARG…])`                | Collect evaluated instruction metadata.   |
+| `(define KEY [VALUE])`                     | Create or replace a compile-time literal. |
+| `(undefine KEY)`                           | Remove a compile-time definition.         |
+| `(when-defined "NAME" EXPR…)`              | Splice a body if a definition exists.     |
+| `(when-not-defined "NAME" EXPR…)`          | Splice a body if a definition is absent.  |
+| `(macro "NAME" (args "PARAM"…) EXPR…)`     | Define a syntax template.                 |
+| `(macro "NAME" (var-args "PARAM"…) EXPR…)` | Define a variadic template.               |
+| `(expand-macro "NAME" EXPR…)`              | Substitute and splice a template.         |
+| `(macro-get-arg INDEX)`                    | Substitute an actual argument by index.   |
+| `(seq EXPR…)`                              | Splice expressions without a scope.       |
+| `(macro-if COND THEN [ELSE])`              | Select a branch during parsing.           |
+| `(macro-repeat COUNT EXPR…)`               | Expand a body a fixed number of times.    |
+| `(macro-while COND EXPR…)`                 | Expand a body while a condition is true.  |
+| `(error [STRING-EXPR…])`                   | Stop parsing with a diagnostic.           |
+| `(macro-assert COND [STRING-EXPR…])`       | Require a true condition.                 |
+| `(macro-defer EXPR…)`                      | Splice expressions after macro expansion. |
+| `(descend PARSE-TIME-EXPR)`                | Emit one restricted expression’s literal. |
 
 The internal parse-time functions are listed below. Structural directives
 such as `include`, `macro`, `expand-macro`,
@@ -4428,17 +4430,18 @@ incomplete and inconsistent.
 Macros are **parse-time syntactic templates**, not functions. A macro must be
 defined before it is expanded during the same forward parsing traversal,
 including when its definition comes from an earlier `(include)`; no separate
-pre-scan or second parsing pass is needed. The `(args …)` declaration is
-**mandatory**, even for a macro with zero parameters:
+pre-scan or second parsing pass is needed. An argument declaration is
+**mandatory**, even for a macro with zero parameters. Use `(args …)` for
+exact arity or `(var-args …)` for variadic arity:
 
 ```lisp
 (macro "no-args" (args)
   (println "Hello"))
 ```
 
-Everything after `(args …)` belongs to the macro’s body. Those expressions
-are expanded **as written**, without an implicit `(do)` wrapper. The macro
-name is a literal string and expansion is always explicit:
+Everything after the argument declaration belongs to the macro’s body.
+Those expressions are expanded **as written**, without an implicit `(do)`
+wrapper. The macro name is a literal string and expansion is always explicit:
 
 ```lisp
 (macro "foo" (args "a" "b")
@@ -4472,8 +4475,9 @@ accepts sibling expressions. If a scope is desired, the macro author writes
 Expansion substitutes **complete parsed expression nodes**, not text
 fragments or substrings inside strings. An argument replaces each matching
 parameter occurrence in the macro body, including a function-name position.
-Substitution happens syntactically; no argument is evaluated while parsing.
-For example:
+Substitution happens syntactically; it does not evaluate runtime arguments.
+Restricted expressions can explicitly resolve the supplied syntax. For
+example:
 
 ```lisp
 (macro "smth" (args "foo" "bar" "baz")
@@ -4530,6 +4534,69 @@ long as the cycle is only in the argument’s finite syntax. Recursive
 invocations coming from the expanded **macro body**, including mutually
 recursive macro definitions, are rejected.
 
+#### Variadic macros and indexed argument substitution
+
+`(var-args)` accepts any number of actual arguments, including zero.
+`(var-args "first" "second")` requires at least two; the declared names
+bind the first two arguments in order. Additional arguments need no names.
+Fixed `(args …)` declarations still require an exact argument count.
+
+Every macro invocation (fixed or variadic) has a restricted `argc` name of
+type `u32`, containing the number of supplied **source expressions** before
+expansion, including named arguments. Use `(descend argc)` to emit this
+count; a bare `argc` in ordinary syntax remains a runtime name unless it
+is an explicitly declared macro parameter. The implicit binding follows the
+usual encounter-order rules: an explicitly declared parameter named `argc`
+shadows it, as does a later global definition until that definition is
+undefined. The count itself is not a global definition.
+
+`(macro-get-arg INDEX)` selects the actual argument at the zero-based index,
+including named arguments. `INDEX` must resolve to a `u32` smaller than the
+actual argument count. It is evaluated in the selecting invocation’s
+restricted environment. Selection outside a macro argument environment,
+missing or extra index operands, invalid types, and out-of-range indices
+are parse errors. There is no separate runtime function or runtime argument
+count limit on macro invocations.
+
+In ordinary syntax, `macro-get-arg` substitutes raw syntax just like a
+named parameter. A selected call is not evaluated while parsing; it can
+emit zero or more expressions if it contains parse-time splicing. In a
+restricted expression, `macro-get-arg` resolves the selected argument under
+the same rules as a named parameter, using the original caller’s bindings.
+This preserves numeric spelling for `stringify` and syntax classification
+for `type-is`. It does not evaluate arbitrary runtime calls.
+
+```lisp
+(macro "sum" (var-args "first")
+  (+ first
+    (define "i" 1)
+    (macro-while (< i argc)
+      (macro-get-arg i)
+      (define "i" (+ i 1)))
+    (undefine "i")))
+
+(expand-macro "sum" 10 (+ 10 20) 2)
+; Expands to (+ 10 (+ 10 20) 2).
+```
+
+```lisp
+(macro "last-plus-one" (var-args)
+  (macro-assert (> argc 0))
+  (descend (+ (macro-get-arg (- argc 1)) 1)))
+
+(expand-macro "last-plus-one" 10 41)
+; Emits the literal 42.
+```
+
+Nested invocations have independent counts and argument lists. Forwarded
+arguments retain their caller’s binding environment; deferred expressions
+can access their arguments until the invocation exits. A generated macro
+has its own `argc` and indexed argument references. When an outer argument
+containing indexed substitution is captured by a generated definition,
+its index is resolved while cloning that supplied syntax, before its
+caller’s bindings expire. A generated template’s own indexed references
+remain unevaluated until expansion.
+
 #### Expansion diagnostics and resource limits
 
 With optional source mapping enabled, generated expressions retain the
@@ -4556,8 +4623,8 @@ expressions and potentially larger compiled binaries. The implementation
 checks the existing expression and expression-allocation capacities while
 constructing the **expanded** tree. It detects macro-body recursion cycles
 and limits expansion nesting to `PARSER_MAX_DEPTH`. It does not provide
-hygienic renaming, implicit temporary variables, variadic parameters, or a
-general-purpose compile-time evaluator. Expression arguments are substituted
+hygienic renaming, implicit temporary variables, or a general-purpose
+compile-time evaluator. Expression arguments are substituted
 syntactically, so repeated parameters can repeat side effects at runtime.
 Compile-time features remain parser operations, never native-function calls.
 
@@ -4578,9 +4645,11 @@ runtime expression table.
 Internal parse-time functions return typed values only within the restricted
 expression evaluator. `descend` is the explicit bridge that emits a resolved
 value into ordinary expression syntax, including outside macros and in
-included files. Directives such as `define`, `instruction`, `error`,
-`macro-assert` and the loop and conditional control operands consume restricted
-values directly. They never invoke the runtime evaluator.
+included files. `macro-get-arg` is a syntax substitution operation like a
+named macro parameter, and may also be used within restricted expressions.
+Directives such as `define`, `instruction`, `error`, `macro-assert` and the
+loop and conditional control operands consume restricted values directly.
+They never invoke the runtime evaluator.
 
 #### `(seq)` as a general expression-list splice
 

@@ -432,6 +432,7 @@ typedef enum {
   PARSE_TIME_MACRO_WHILE,
   PARSE_TIME_SEQ,
   PARSE_TIME_DESCEND,
+  PARSE_TIME_MACRO_GET_ARG,
 } ParseTimeForm;
 
 static ParseTimeForm detect_parse_time_form(Parser *parser) {
@@ -475,6 +476,10 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     length == (sizeof("descend") - 1u) &&
     memcmp(name, "descend", length) == 0
   ) return PARSE_TIME_DESCEND;
+  if (
+    length == (sizeof("macro-get-arg") - 1u) &&
+    memcmp(name, "macro-get-arg", length) == 0
+  ) return PARSE_TIME_MACRO_GET_ARG;
   if (length == (sizeof("macro") - 1u) && memcmp(name, "macro", length) == 0)
     return PARSE_TIME_MACRO;
   if (length == (sizeof("expand-macro") - 1u) && memcmp(name, "expand-macro", length) == 0)
@@ -1002,6 +1007,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
     case PARSE_TIME_DESCEND:
       parser->has_source_expressions = true;
       return parse_literal_form(parser, result);
+    case PARSE_TIME_MACRO_GET_ARG:
     case PARSE_TIME_ERROR:
     case PARSE_TIME_MACRO_ASSERT:
     case PARSE_TIME_MACRO_DEFER:

@@ -1,3 +1,3 @@
-[FAIL] Parsing failed: examples/fail/macro-missing-args.lisp:1:12: (macro) requires an (args …) declaration
+[FAIL] Parsing failed: examples/fail/macro-missing-args.lisp:1:12: (macro) requires an (args …) declaration or a (var-args …) declaration
 1 | (macro "x" 1)
   |            ↑

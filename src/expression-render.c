@@ -176,6 +176,7 @@ static bool parser_directive(const char *name) {
     "expand-macro",
     "seq",
     "descend",
+    "macro-get-arg",
     "error",
     "macro-assert",
     "macro-defer",

@@ -154,24 +154,6 @@ static const MacroBinding* find_macro_binding(
   return NULL;
 }
 
-// Resolve raw parameter syntax without evaluating it or consulting definitions.
-// Used by syntax-sensitive operations such as identifying a list’s head.
-// For nested forwarding, follow the original binding environment.
-static const MacroNode* macro_literal_argument(
-  const MacroNode *node,
-  const MacroBinding *bindings
-) {
-  uint32_t depth = 0;
-  while (node != NULL && node->kind == EXPR_NAME && depth < PARSER_MAX_DEPTH) {
-    const MacroBinding *binding = find_macro_binding(bindings, node->text);
-    if (binding == NULL) break;
-    node = binding->value;
-    bindings = binding->value_bindings;
-    depth++;
-  }
-  return node;
-}
-
 // A borrowed syntax node or a generated literal with independently owned text.
 typedef struct {
   MacroNode node;
@@ -256,6 +238,130 @@ static bool resolve_macro_literal_impl(
   MacroLiteralMode mode,
   MacroLiteral *result
 );
+
+// Select raw actual syntax, rather than evaluating it. The index is a
+// restricted expression in this invocation; the selected argument retains
+// the caller’s environment, just like a named parameter.
+static bool select_macro_argument(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const MacroNode **argument,
+  const MacroBinding **argument_bindings
+) {
+  const MacroNode *index_node = node->first_child->next;
+  if (index_node == NULL || index_node->next != NULL)
+    return parser_fail(parser, "(macro-get-arg) expects exactly one argument");
+
+  // Even an invocation with no named parameters has an implicit argc binding.
+  // An explicitly named `argc` parameter may shadow the name, but cannot
+  // change which invocation owns the actual argument sequence.
+  const MacroBinding *invocation = bindings;
+  while (invocation != NULL && !invocation->implicit_argc)
+    invocation = invocation->next;
+  if (invocation == NULL)
+    return parser_fail(parser, "(macro-get-arg) requires an active macro expansion");
+
+  MacroLiteral index = {0};
+  bool success = false;
+  // The index is one level below the argument selection expression.
+  if (!resolve_macro_literal(
+    parser,
+    index_node,
+    bindings,
+    depth + 1u,
+    "(macro-get-arg) index must be a parse-time u32 value",
+    &index
+  )) goto cleanup;
+  if (index.node.kind != EXPR_U32) {
+    parser_fail(parser, "(macro-get-arg) index must be u32");
+    goto cleanup;
+  }
+  if (index.node.data >= invocation->argument_count) {
+    char message[ERR_MSG_SIZE] = {0};
+    snprintf(
+      message,
+      sizeof(message),
+      "(macro-get-arg) argument index %" PRIu32 " is out of bounds (argument count is %zu)",
+      index.node.data,
+      invocation->argument_count
+    );
+    parser_fail(parser, message);
+    wipe_memory(message, sizeof(message));
+    goto cleanup;
+  }
+
+  // Index zero refers to the first actual argument, including named ones.
+  *argument = invocation->arguments;
+  for (uint32_t i = 0; i < index.node.data; ++i) *argument = (*argument)->next;
+  *argument_bindings = invocation->value_bindings;
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&index);
+    return success;
+}
+
+// Follow raw named or indexed argument references for syntax-sensitive uses,
+// such as a function-name position. Only the index is evaluated. In ordinary
+// syntax, implicit `argc` is not a formal parameter; a runtime name with that
+// spelling remains a runtime name unless explicitly descended.
+static bool resolve_macro_argument_syntax(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const MacroNode **result
+) {
+  *result = node;
+  if (node == NULL || bindings == NULL) return true;
+  if (depth >= PARSER_MAX_DEPTH)
+    return parser_fail(parser, "Maximum argument substitution depth exceeded");
+
+  if (node->kind == EXPR_NAME) {
+    const MacroBinding *binding = find_macro_binding(bindings, node->text);
+    if (binding != NULL && !binding->implicit_argc) {
+      return resolve_macro_argument_syntax(
+        parser,
+        binding->value,
+        binding->value_bindings,
+        depth + 1u, // Follow one caller binding.
+        result
+      );
+    }
+  } else if (node->kind == EXPR_LIST) {
+    const MacroNode *head = NULL;
+    if (!resolve_macro_argument_syntax(
+      parser,
+      node->first_child,
+      bindings,
+      depth + 1u, // Inspect the list’s head at the next level.
+      &head
+    )) return false;
+    if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "macro-get-arg") == 0) {
+      const MacroNode *argument = NULL;
+      const MacroBinding *argument_bindings = NULL;
+      if (!select_macro_argument(
+        parser,
+        node,
+        bindings,
+        depth,
+        &argument,
+        &argument_bindings
+      )) return false;
+      return resolve_macro_argument_syntax(
+        parser,
+        argument,
+        argument_bindings,
+        depth + 1u, // Follow the selected actual argument.
+        result
+      );
+    }
+  }
+  return true;
+}
 
 static bool transform_macro_literal(
   Parser *parser,
@@ -1312,9 +1418,39 @@ static bool resolve_macro_literal_impl(
     return parser_fail(parser, invalid_message);
   }
   if (node->kind == EXPR_LIST) {
-    const MacroNode *head = macro_literal_argument(node->first_child, bindings);
+    const MacroNode *head = NULL;
+    if (!resolve_macro_argument_syntax(
+      parser,
+      node->first_child,
+      bindings,
+      depth,
+      &head
+    )) return false;
     if (head != NULL && head->kind == EXPR_NAME) {
       const char *name = head->text;
+      if (strcmp(name, "macro-get-arg") == 0) {
+        const MacroNode *argument = NULL;
+        const MacroBinding *argument_bindings = NULL;
+        if (!select_macro_argument(
+          parser,
+          node,
+          bindings,
+          depth,
+          &argument,
+          &argument_bindings
+        )) return false;
+        // Resolve the selected syntax in its caller’s environment, preserving
+        // the surrounding operation’s value or syntax-classification rules.
+        return resolve_macro_literal_impl(
+          parser,
+          argument,
+          argument_bindings,
+          depth + 1u, // One level for the selected argument.
+          invalid_message,
+          mode,
+          result
+        );
+      }
       if (strcmp(name, "descend") == 0)
         return descend_macro_expression(parser, node, bindings, depth, result);
       if (strcmp(name, "str") == 0)
@@ -1658,6 +1794,7 @@ static bool clone_macro_syntax(
   const MacroNode *source,
   const MacroBinding *bindings,
   const MacroParameter *shadowed,
+  bool capture_arguments,
   MacroNode **result
 ) {
   if (source->kind == EXPR_NAME) {
@@ -1675,15 +1812,49 @@ static bool clone_macro_syntax(
     }
     if (!shadowed_name) {
       const MacroBinding *binding = find_macro_binding(bindings, source->text);
-      if (binding != NULL) {
+      if (binding != NULL && !binding->implicit_argc) {
         return clone_macro_syntax(
           parser,
           binding->value,
           binding->value_bindings,
           shadowed,
+          true,
           result
         );
       }
+    }
+  } else if (source->kind == EXPR_LIST && capture_arguments && bindings != NULL) {
+    // An actual argument forwarded into a generated macro may itself select
+    // another actual argument. Capture that syntax while its environment is
+    // still alive. Indexed references written in the new template, however,
+    // must remain lazy and refer to its own future invocation.
+    const MacroNode *head = NULL;
+    if (!resolve_macro_argument_syntax(
+      parser,
+      source->first_child,
+      bindings,
+      0, // Resolve the captured argument’s head from the root.
+      &head
+    )) return false;
+    if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "macro-get-arg") == 0) {
+      const MacroNode *argument = NULL;
+      const MacroBinding *argument_bindings = NULL;
+      if (!select_macro_argument(
+        parser,
+        source,
+        bindings,
+        0, // Resolve the captured index from the root.
+        &argument,
+        &argument_bindings
+      )) return false;
+      return clone_macro_syntax(
+        parser,
+        argument,
+        argument_bindings,
+        shadowed,
+        true,
+        result
+      );
     }
   }
   // Clone this one node and its children, not its `next` sibling. The caller
@@ -1709,7 +1880,7 @@ static bool clone_macro_syntax(
     child = child->next
   ) {
     MacroNode *copy = NULL;
-    if (!clone_macro_syntax(parser, child, bindings, shadowed, &copy)) {
+    if (!clone_macro_syntax(parser, child, bindings, shadowed, capture_arguments, &copy)) {
       if (copy != NULL) {
         if (tail == NULL) node->first_child = copy;
         else tail->next = copy;
@@ -1745,20 +1916,29 @@ static bool emit_macro_definition(
     return parser_fail(parser, "Macro is already defined");
 
   // The list children are `macro`, `"inner"`, `(args "x")`, then `(+ x n)`.
-  // The signature must be a list headed by the unquoted name `args`.
+  // The signature must be headed by the unquoted name `args` or `var-args`.
   const MacroNode *signature = name->next;
   if (
     signature == NULL ||
     signature->kind != EXPR_LIST ||
     signature->first_child == NULL ||
     signature->first_child->kind != EXPR_NAME ||
-    strcmp(signature->first_child->text, "args") != 0
-  ) return parser_fail(parser, "(macro) requires an (args …) declaration");
+    (
+      strcmp(signature->first_child->text, "args") != 0 &&
+      strcmp(signature->first_child->text, "var-args") != 0
+    )
+  ) return parser_fail(
+    parser,
+    "(macro) requires an (args …) declaration or a (var-args …) declaration"
+  );
 
   MacroDefinition *definition = malloc(sizeof(*definition));
   if (definition == NULL)
     return parser_fail(parser, "Unable to allocate macro definition");
-  *definition = (MacroDefinition) { .location = node->location };
+  *definition = (MacroDefinition) {
+    .location = node->location,
+    .variadic = strcmp(signature->first_child->text, "var-args") == 0,
+  };
   if (parser->macros->last == NULL) parser->macros->first = definition;
   else parser->macros->last->next = definition;
   parser->macros->last = definition;
@@ -1809,6 +1989,9 @@ static bool emit_macro_definition(
 
   // Clone each expression following `(args …)`, substituting outer arguments
   // but preserving names shadowed by the newly declared parameters.
+  // A generated macro has its own implicit argc, not the generator’s count.
+  // Treat that name as shadowed even when it has no named parameters.
+  MacroParameter implicit = { .name = "argc", .next = definition->parameters };
   MacroNode *body_tail = NULL;
   for (
     const MacroNode *body = signature->next;
@@ -1816,7 +1999,7 @@ static bool emit_macro_definition(
     body = body->next
   ) {
     MacroNode *copy = NULL;
-    if (!clone_macro_syntax(parser, body, bindings, definition->parameters, &copy)) {
+    if (!clone_macro_syntax(parser, body, bindings, &implicit, false, &copy)) {
       if (copy != NULL) {
         if (body_tail == NULL) definition->body = copy;
         else body_tail->next = copy;
@@ -2031,7 +2214,7 @@ static bool register_macro_defer(
   // at a time; NULL bindings deliberately prevent early substitution.
   MacroNode **tail = &registration->body;
   for (const MacroNode *child = body; child != NULL; child = child->next) {
-    if (!clone_macro_syntax(parser, child, NULL, NULL, tail)) {
+    if (!clone_macro_syntax(parser, child, NULL, NULL, false, tail)) {
       free_macro_defer(registration);
       return false;
     }
@@ -2145,15 +2328,40 @@ static bool expand_macro(
   ) {
     count++;
   }
-  if (count != definition->parameter_count)
-    return parser_fail(parser, "Macro argument count mismatch");
+  if (
+    count < definition->parameter_count ||
+    (!definition->variadic && count != definition->parameter_count)
+  ) return parser_fail(parser, "Macro argument count mismatch");
+  if (count > UINT32_MAX) return parser_fail(parser, "Macro argument count exceeds UINT32_MAX");
 
   // Pair the formal names with the actual AST nodes in declaration order.
   // Each binding borrows its argument and the caller’s environment. For
   // `(expand-macro "inner" x)` in an outer template, `x` may be resolved later
   // using `caller_bindings` rather than inner’s newly constructed bindings.
   MacroDeferScope defer_scope = {0};
-  MacroBinding *bindings = NULL;
+  // Keep the implicit count and the actual argument sequence alive until
+  // all deferred expressions have been expanded. Named bindings precede
+  // this stack-owned tail, so an explicit `argc` parameter shadows it.
+  char argc_text[sizeof("4294967295")] = {0}; // Full u32 spelling, including `\0`.
+  int argc_length = snprintf(argc_text, sizeof(argc_text), "%" PRIu32, (uint32_t)count);
+  MacroNode argc_node = {
+    .kind = EXPR_U32,
+    .data = (uint32_t)count,
+    .text = argc_text,
+    .text_length = (size_t)argc_length,
+    .location = call_location,
+  };
+  MacroBinding implicit = {
+    .name = "argc",
+    .value = &argc_node,
+    .generation = parser->definitions->generation,
+    .value_bindings = caller_bindings,
+    .implicit_argc = true,
+    .arguments = arguments,
+    .argument_count = count,
+  };
+  MacroBinding *bindings = &implicit;
+  bool success = false;
   const MacroParameter *parameter = definition->parameters;
   const MacroNode *argument = arguments;
   while (parameter != NULL) {
@@ -2218,27 +2426,27 @@ static bool expand_macro(
   // which they were registered. Late lookup uses the still-active bindings.
   if (!emit_macro_defers(parser, &defer_scope, result)) goto fail;
 
-  // Only free the temporary bindings here; the definition and argument trees
-  // still belong to their original owners.
-  while (bindings != NULL) {
-    MacroBinding *next = bindings->next;
-    wipe_memory(bindings, sizeof(*bindings));
-    free(bindings);
-    bindings = next;
-  }
-  return true;
+  // The definition and actual arguments still belong to their original owners.
+  success = true;
+  goto cleanup;
 
   fail:
     // Fatal parse errors discard pending operations before releasing bindings.
     clear_macro_defers(&defer_scope);
     record_macro_parse_trace(parser, call_location);
-    while (bindings != NULL) {
+    goto cleanup;
+
+  cleanup:
+    while (bindings != &implicit) {
       MacroBinding *next = bindings->next;
       wipe_memory(bindings, sizeof(*bindings));
       free(bindings);
       bindings = next;
     }
-    return false;
+    wipe_memory(&implicit, sizeof(implicit));
+    wipe_memory(&argc_node, sizeof(argc_node));
+    wipe_memory(argc_text, sizeof(argc_text));
+    return success;
 }
 
 // Evaluate the key and optional initializer before committing the change.
@@ -2323,6 +2531,31 @@ static bool emit_parse_time_definition(
     return success;
 }
 
+// Arguments are supplied by the caller, not by this macro’s body. Preserve
+// provenance and defer ownership, but omit the current macro from recursion
+// checks so finite nested invocations in actual arguments remain legal.
+static bool emit_macro_argument(
+  Parser *parser,
+  const MacroNode *argument,
+  const MacroBinding *bindings,
+  const MacroExpansionFrame *active,
+  ParsedExpressions *result
+) {
+  MacroExpansionFrame argument_frame = {
+    .macro = NULL,
+    .previous = active != NULL ? active->previous : NULL,
+    .trace = active != NULL ? active->trace : NULL,
+    .defer_scope = active != NULL ? active->defer_scope : NULL,
+  };
+  return emit_macro_node(
+    parser,
+    argument,
+    bindings,
+    active != NULL ? &argument_frame : NULL,
+    result
+  );
+}
+
 // Expand a single temporary AST node into zero or more runtime expressions.
 // For `(+ x x)` with `x` bound to `(* 2 3)`, emit `(+ (* 2 3) (* 2 3))`.
 // Special parse-time forms are processed here instead of becoming runtime nodes.
@@ -2352,7 +2585,14 @@ static bool emit_macro_node(
   // original binding environments, but never evaluate or accept strings/lists.
   // The wrapper survives cloning generated macro definitions as well.
   if (node->kind == MACRO_NODE_QUOTED_NAME) {
-    const MacroNode *name = macro_literal_argument(node->first_child, bindings);
+    const MacroNode *name = NULL;
+    if (!resolve_macro_argument_syntax(
+      parser,
+      node->first_child,
+      bindings,
+      0, // Start a new raw argument lookup.
+      &name
+    )) return false;
     if (name == NULL || name->kind != EXPR_NAME || name->text == NULL)
       return parser_fail(parser, "Assignment or indexed target expects a bare symbol name");
     MacroNode quoted = *name;
@@ -2365,22 +2605,12 @@ static bool emit_macro_node(
   // positions are treated just like other name nodes.
   if (node->kind == EXPR_NAME) {
     const MacroBinding *binding = find_macro_binding(bindings, node->text);
-    if (binding != NULL) {
-      // An argument is supplied by the caller, not by this macro’s body.
-      // Nested invocations inside an argument may legally use this same macro.
-      // Preserve source provenance while excluding the current macro from the
-      // body-recursion check for the argument’s own syntax tree.
-      MacroExpansionFrame argument_frame = {
-        .macro = NULL,
-        .previous = active != NULL ? active->previous : NULL,
-        .trace = active != NULL ? active->trace : NULL,
-        .defer_scope = active != NULL ? active->defer_scope : NULL,
-      };
-      return emit_macro_node(
+    if (binding != NULL && !binding->implicit_argc) {
+      return emit_macro_argument(
         parser,
         binding->value,
         binding->value_bindings,
-        active != NULL ? &argument_frame : NULL,
+        active,
         result
       );
     }
@@ -2389,7 +2619,34 @@ static bool emit_macro_node(
   if (node->kind == EXPR_LIST) {
     const MacroNode *head = node->first_child;
     // A substituted function-name position can also designate a parser operation.
-    const MacroNode *resolved_head = macro_literal_argument(head, bindings);
+    const MacroNode *resolved_head = NULL;
+    if (!resolve_macro_argument_syntax(
+      parser,
+      head,
+      bindings,
+      0, // Start a new raw argument lookup.
+      &resolved_head
+    )) return false;
+
+    // Indexed argument substitution, like a formal name, emits raw syntax.
+    // Do not evaluate a selected runtime call merely to substitute it.
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "macro-get-arg") == 0
+    ) {
+      const MacroNode *argument = NULL;
+      const MacroBinding *argument_bindings = NULL;
+      if (!select_macro_argument(
+        parser,
+        node,
+        bindings,
+        0, // Direct substitution starts at the root of restricted evaluation.
+        &argument,
+        &argument_bindings
+      )) return false;
+      return emit_macro_argument(parser, argument, argument_bindings, active, result);
+    }
 
     // A template such as `(seq x y)` emits the substituted children in order,
     // without allocating a list node or introducing a runtime scope. The same
