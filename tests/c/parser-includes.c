@@ -191,10 +191,28 @@ int main(void) {
   assert(unmapped.expression_count == 0);
 
   const char *dynamic = "(include (str \"shared\" \".lisp\"))";
-  assert(!parse_source_with_includes(
+  assert(parse_source_with_includes(
     &unmapped, dynamic, strlen(dynamic), main_path, NULL, &error
   ));
-  assert(strstr(error, "literal string path") != NULL);
+  reset_interpreter(&unmapped);
+
+  // Resolve paths passed through macro arguments, and preserve include-once.
+  write_source(empty_path, "(instruction \"include-once\") 42");
+  const char *computed_include =
+    "(macro \"load\" (args \"file\") (include (str file \".lisp\"))) "
+    "(expand-macro \"load\" \"empty\") (include (str \"empty\" \".lisp\"))";
+  assert(parse_source_with_includes(
+    &unmapped, computed_include, strlen(computed_include), main_path, NULL, &error
+  ));
+  assert(unmapped.expression_count == 1);
+  assert(unmapped.storage.expressions[0].data == 42);
+  reset_interpreter(&unmapped);
+
+  const char *invalid = "(include (println \"unreachable\"))";
+  assert(!parse_source_with_includes(
+    &unmapped, invalid, strlen(invalid), main_path, NULL, &error
+  ));
+  assert(strstr(error, "parse-time string path") != NULL);
   const char *extra = "(include \"shared.lisp\" 42)";
   assert(!parse_source_with_includes(
     &unmapped, extra, strlen(extra), main_path, NULL, &error

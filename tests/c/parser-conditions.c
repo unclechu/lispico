@@ -275,7 +275,7 @@ int main(void) {
 
   // Lexically invalid or unterminated conditional syntax is still rejected,
   // even for excluded bodies. Semantic expressions inside are not validated.
-  check_failure(&interpreter, "(when-defined ENABLED 1)", &enabled, "literal string");
+  check_failure(&interpreter, "(when-defined ENABLED 1)", &enabled, "parse-time string");
   check_failure(&interpreter, "(when-defined \"\" 1)", &enabled, "nonempty");
   check_failure(&interpreter, "(when-not-defined \"ENABLED\" 1", &enabled, "Unterminated");
   check_failure(&interpreter, "(when-not-defined \"ENABLED\" \"unfinished)", &enabled, "Unterminated string");

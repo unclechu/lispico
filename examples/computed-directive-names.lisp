@@ -1,0 +1,15 @@
+(define (str "macro-" "name") "foo-bar")
+
+(macro (str "foo" "-bar") (args "a" "b" "c")
+  (+ a b c))
+
+(when-defined (str "macro-" "name")
+  (assert (== (expand-macro macro-name 10 20 12) 42)))
+
+(undefine (str "macro-" "name"))
+
+(macro "load" (args "file")
+  (include (str "include-files/" file ".lisp")))
+
+(when-not-defined (str "macro-" "name")
+  (+ 33 (expand-macro "load" "arguments")))

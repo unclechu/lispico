@@ -1,1 +1,1 @@
-(include (str "../include-files/" "functions.lisp"))
+(include (println "../include-files/functions.lisp"))

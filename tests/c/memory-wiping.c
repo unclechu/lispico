@@ -312,8 +312,9 @@ static const char metadata_source[] =
   "(define \"TEMP\" \"a\\0b\") (define \"TEMP\" (str TEMP \"c\")) "
   "(define \"HOST\" TEMP) (define \"COPY\" HOST) (undefine \"HOST\") "
   "(undefine \"TEMP\") (undefine \"COPY\") "
-  "(define \"FLAG\") (macro \"emit\" (args \"x\") (instruction \"macro-meta\" x)) "
-  "(expand-macro \"emit\" \"m\\0eta\") "
+  "(define \"FLAG\") (macro (str \"e\" \"mit\") (args \"x\") "
+  "(when-defined (str \"FL\" \"AG\") (instruction \"macro-meta\" x))) "
+  "(expand-macro (str \"e\" \"mit\") \"m\\0eta\") "
   "(instruction (str \"ho\" \"st\") "
   "(str \"arg\\x00\" \"tail\") (+ 20 22) -2 1.5) "
   "(instruction \"empty\" \"\") (str \"literal\" \"literal\" \"x\\0y\")";

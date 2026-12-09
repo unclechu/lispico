@@ -600,6 +600,8 @@ static bool parse_seq(Parser *parser, ParsedExpressions *result) {
   return success;
 }
 
+#include "parse-fragment-macros.h"
+
 // A selected condition contributes its body directly as siblings; no
 // expression node or implicit (do) scope is introduced. Excluded contents
 // are skipped without processing any nested parse-time operations.
@@ -614,18 +616,19 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
   for (size_t i = 0; i < keyword_length; ++i) advance(parser);
   if (!skip_layout(parser)) return false;
 
-  if (current_char(parser) != '"')
-    return parser_fail(parser, "Compile-time condition expects a literal string flag name");
-
-  char name[EXPR_TEXT_SIZE] = {'\0'};
-  size_t name_length = 0;
-  if (!parse_string_text(parser, &name, &name_length)) return false;
-  if (name_length == 0 || strlen(name) != name_length)
-    return parser_fail(parser, "Compile-time flag name must be nonempty and contain no null bytes");
-
+  char *name = NULL;
+  if (!parse_restricted_string(
+    parser,
+    "Compile-time condition expects a parse-time string flag name",
+    "Compile-time flag name must be nonempty and contain no null bytes",
+    &name
+  )) return false;
+  bool selected = flag_is_defined(parser, name) == defined_case;
+  wipe_memory(name, strlen(name) + 1u); // +1 includes the terminating NUL.
+  free(name);
   if (!skip_layout(parser)) return false;
 
-  if (flag_is_defined(parser, name) != defined_case) {
+  if (!selected) {
     if (!skip_excluded_condition(parser)) return false;
     *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
     return true;
@@ -638,8 +641,6 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
   parser->splice_depth--;
   return parsed;
 }
-
-#include "parse-fragment-macros.h"
 
 static bool include_fail_at(
   Parser *parser,
@@ -733,22 +734,22 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
 
   if (!skip_layout(parser)) return false;
 
-  if (current_char(parser) != '"')
-    return parser_fail(parser, "(include) expects one literal string path");
-
-  char name[EXPR_TEXT_SIZE] = {0};
-  size_t name_length = 0;
-  if (!parse_string_text(parser, &name, &name_length)) return false;
-  if (name_length == 0 || strlen(name) != name_length)
-    return parser_fail(parser, "(include) path must be nonempty and contain no null bytes");
-
-  if (!skip_layout(parser)) return false;
-
-  if (current_char(parser) != ')')
-    return parser_fail(parser, "(include) expects exactly one literal string path");
+  char *name = NULL;
+  if (!parse_restricted_string(
+    parser,
+    "(include) expects a parse-time string path",
+    "(include) path must be nonempty and contain no null bytes",
+    &name
+  )) return false;
+  bool success = false;
+  if (!skip_layout(parser)) goto cleanup;
+  if (current_char(parser) != ')') {
+    parser_fail(parser, "(include) expects exactly one string path expression");
+    goto cleanup;
+  }
   advance(parser); // `)`
 
-  return parse_include_file(
+  success = parse_include_file(
     parser,
     name,
     include_position,
@@ -756,6 +757,12 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
     include_column,
     result
   );
+  goto cleanup;
+
+  cleanup:
+    wipe_memory(name, strlen(name) + 1u); // +1 includes the terminating NUL.
+    free(name);
+    return success;
 }
 
 static bool parse_include_file(

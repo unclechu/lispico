@@ -1603,6 +1603,25 @@ static bool resolve_macro_literal(
   );
 }
 
+// Resolve a directive’s name or path without emitting an expression. The
+// caller retains the literal until its text has been consumed or copied.
+static bool resolve_directive_string(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  const char *invalid,
+  const char *invalid_bytes,
+  MacroLiteral *literal
+) {
+  if (node == NULL) return parser_fail(parser, invalid);
+  if (!resolve_macro_literal(parser, node, bindings, 0, invalid, literal)) return false;
+  if (literal->node.kind != EXPR_STRING || literal->node.text == NULL)
+    return parser_fail(parser, invalid);
+  if (literal->node.text_length == 0 || strlen(literal->node.text) != literal->node.text_length)
+    return parser_fail(parser, invalid_bytes);
+  return true;
+}
+
 // Both diagnostic forms consume their restricted expressions during parsing.
 // A successful assertion emits nothing; `error` always stops parsing.
 static bool emit_macro_diagnostic(
@@ -1962,16 +1981,23 @@ static bool emit_macro_definition(
   const MacroBinding *bindings
 ) {
   const MacroNode *name = node->first_child->next;
-  if (
-    name == NULL ||
-    name->kind != EXPR_STRING ||
-    name->text == NULL ||
-    name->text_length == 0 ||
-    strlen(name->text) != name->text_length
-  ) return parser_fail(parser, "Macro name must be a nonempty literal string");
-
-  if (find_macro(parser->macros, name->text) != NULL)
+  MacroLiteral literal = {0};
+  bool valid = resolve_directive_string(
+    parser,
+    name,
+    bindings,
+    "Macro name must resolve to a string",
+    "Macro name must be nonempty and contain no null bytes",
+    &literal
+  );
+  if (!valid) {
+    clean_macro_literal(&literal);
+    return false;
+  }
+  if (find_macro(parser->macros, literal.node.text) != NULL) {
+    clean_macro_literal(&literal);
     return parser_fail(parser, "Macro is already defined");
+  }
 
   // The list children are `macro`, `"inner"`, `(args "x")`, then `(+ x n)`.
   // The signature must be headed by the unquoted name `args` or `var-args`.
@@ -1985,14 +2011,19 @@ static bool emit_macro_definition(
       strcmp(signature->first_child->text, "args") != 0 &&
       strcmp(signature->first_child->text, "var-args") != 0
     )
-  ) return parser_fail(
-    parser,
-    "(macro) requires an (args …) declaration or a (var-args …) declaration"
-  );
+  ) {
+    clean_macro_literal(&literal);
+    return parser_fail(
+      parser,
+      "(macro) requires an (args …) declaration or a (var-args …) declaration"
+    );
+  }
 
   MacroDefinition *definition = malloc(sizeof(*definition));
-  if (definition == NULL)
+  if (definition == NULL) {
+    clean_macro_literal(&literal);
     return parser_fail(parser, "Unable to allocate macro definition");
+  }
   *definition = (MacroDefinition) {
     .location = node->location,
     .variadic = strcmp(signature->first_child->text, "var-args") == 0,
@@ -2000,8 +2031,14 @@ static bool emit_macro_definition(
   if (parser->macros->last == NULL) parser->macros->first = definition;
   else parser->macros->last->next = definition;
   parser->macros->last = definition;
-  if (!copy_macro_text(parser, name->text, name->text_length, &definition->name))
-    return false;
+  bool copied = copy_macro_text(
+    parser,
+    literal.node.text,
+    literal.node.text_length,
+    &definition->name
+  );
+  clean_macro_literal(&literal);
+  if (!copied) return false;
 
   // Build formal parameters from the string nodes after the `args` head.
   // In `(args "x" "y")`, only `x` and `y` enter the parameter list.
@@ -2778,7 +2815,7 @@ static bool emit_macro_node(
     }
 
     // Expand a nested call stored in the body, e.g. `(expand-macro "inner" x)`.
-    // The string node names the macro; subsequent siblings are actual arguments.
+    // Resolve only the name; subsequent siblings remain raw actual arguments.
     if (
       head != NULL &&
       head->kind == EXPR_NAME &&
@@ -2786,15 +2823,21 @@ static bool emit_macro_node(
     ) {
       parser->has_source_expressions = true;
       const MacroNode *name = head->next;
-      if (
-        name == NULL ||
-        name->kind != EXPR_STRING ||
-        name->text == NULL ||
-        name->text_length == 0 ||
-        strlen(name->text) != name->text_length
-      )
-        return parser_fail(parser, "(expand-macro) requires a literal string name");
-      const MacroDefinition *definition = find_macro(parser->macros, name->text);
+      MacroLiteral literal = {0};
+      bool valid = resolve_directive_string(
+        parser,
+        name,
+        bindings,
+        "(expand-macro) requires a parse-time string name",
+        "Macro name must be nonempty and contain no null bytes",
+        &literal
+      );
+      const MacroDefinition *definition =
+        valid
+          ? find_macro(parser->macros, literal.node.text)
+          : NULL;
+      clean_macro_literal(&literal);
+      if (!valid) return false;
       if (definition == NULL)
         return parser_fail(parser, "Macro is not defined before expansion");
       return expand_macro(
@@ -2822,7 +2865,7 @@ static bool emit_macro_node(
       (strcmp(head->text, "define") == 0 || strcmp(head->text, "undefine") == 0)
     ) return emit_parse_time_definition(parser, head, bindings);
     // Process a generated include such as `(include "other.lisp")` when
-    // include-aware parsing is enabled. Its path must be a literal string.
+    // include-aware parsing is enabled. Resolve its path in the caller’s context.
     if (
       head != NULL &&
       head->kind == EXPR_NAME &&
@@ -2831,30 +2874,36 @@ static bool emit_macro_node(
     ) {
       parser->has_source_expressions = true;
       const MacroNode *path = head->next;
-      if (
-        path == NULL ||
-        path->kind != EXPR_STRING ||
-        path->text == NULL ||
-        path->text_length == 0 ||
-        strlen(path->text) != path->text_length ||
-        path->next != NULL
-      ) return parser_fail(parser, "(include) expects exactly one literal string path");
-      // Resolve and attribute the include to the actual expansion site,
-      // rather than to the source file holding the macro’s template.
-      ExpressionSourceLocation site = macro_source_location(parser);
-      Parser included_parser = *parser;
-      included_parser.active_macro = active;
-      return parse_include_file(
-        &included_parser,
-        path->text,
-        site.byte_offset,
-        site.line,
-        site.column,
-        result
+      if (path == NULL || path->next != NULL)
+        return parser_fail(parser, "(include) expects exactly one string path expression");
+      MacroLiteral literal = {0};
+      bool success = resolve_directive_string(
+        parser,
+        path,
+        bindings,
+        "(include) expects a parse-time string path",
+        "(include) path must be nonempty and contain no null bytes",
+        &literal
       );
+      if (success) {
+        // Attribute relative includes to the expansion site, not the template.
+        ExpressionSourceLocation site = macro_source_location(parser);
+        Parser included_parser = *parser;
+        included_parser.active_macro = active;
+        success = parse_include_file(
+          &included_parser,
+          literal.node.text,
+          site.byte_offset,
+          site.line,
+          site.column,
+          result
+        );
+      }
+      clean_macro_literal(&literal);
+      return success;
     }
     // Select a generated compile-time branch, e.g. `(when-defined "DEBUG" x)`.
-    // The flag name must be literal; only the selected body is emitted, with
+    // Resolve the flag name; only the selected body is emitted, with
     // the current bindings and no additional list or runtime scope.
     if (
       head != NULL &&
@@ -2865,16 +2914,20 @@ static bool emit_macro_node(
       )
     ) {
       const MacroNode *name = head->next;
-      if (
-        name == NULL ||
-        name->kind != EXPR_STRING ||
-        name->text == NULL ||
-        name->text_length == 0 ||
-        strlen(name->text) != name->text_length
-      )
-        return parser_fail(parser, "Compile-time condition expects a literal string flag name");
+      MacroLiteral literal = {0};
+      bool valid = resolve_directive_string(
+        parser,
+        name,
+        bindings,
+        "Compile-time condition expects a parse-time string flag name",
+        "Compile-time flag name must be nonempty and contain no null bytes",
+        &literal
+      );
       bool wanted = strcmp(head->text, "when-defined") == 0;
-      if (flag_is_defined(parser, name->text) != wanted) return true;
+      bool selected = valid && (flag_is_defined(parser, literal.node.text) == wanted);
+      clean_macro_literal(&literal);
+      if (!valid) return false;
+      if (!selected) return true;
       return emit_macro_splice(parser, name->next, bindings, active, result);
     }
   }

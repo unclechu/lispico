@@ -133,8 +133,40 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
   return copy_macro_text(parser, text, length, &node->text);
 }
 
-// Parse `"foo"` in `(macro "foo" …)` or `(expand-macro "foo" …)`,
-// or a quoted formal name such as `"a"` in `(args "a" "b")`.
+// Parse and resolve one name/path operand, without parsing the directive body.
+// Copy the result before freeing the raw syntax or temporary restricted value.
+static bool parse_restricted_string(
+  Parser *parser,
+  const char *invalid,
+  const char *invalid_bytes,
+  char **text
+) {
+  if (!skip_layout(parser)) return false;
+  if (parser->position >= parser->length || current_char(parser) == ')')
+    return parser_fail(parser, invalid);
+  MacroNode *node = NULL;
+  MacroLiteral literal = {0};
+  bool success = parse_macro_node(parser, &node);
+  if (success) success = resolve_directive_string(
+    parser,
+    node,
+    NULL,
+    invalid,
+    invalid_bytes,
+    &literal
+  );
+  if (success) success = copy_macro_text(
+    parser,
+    literal.node.text,
+    literal.node.text_length,
+    text
+  );
+  clean_macro_literal(&literal);
+  free_macro_nodes(node);
+  return success;
+}
+
+// Parse a quoted formal parameter such as `"a"` in `(args "a" "b")`.
 // Return the decoded name without quotes; reject empty names and embedded NULs.
 static bool parse_macro_name(Parser *parser, char **name) {
   if (current_char(parser) != '"')
@@ -169,8 +201,13 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
   else parser->macros->last->next = definition;
   parser->macros->last = definition;
 
-  // Parse the literal name `"foo"` from `(macro "foo" (args …) …)`.
-  if (!parse_macro_name(parser, &definition->name)) return false;
+  // Resolve the name now; the newly declared parameters are not yet bound.
+  if (!parse_restricted_string(
+    parser,
+    "Macro name must resolve to a string",
+    "Macro name must be nonempty and contain no null bytes",
+    &definition->name
+  )) return false;
   if (find_macro(parser->macros, definition->name) != definition)
     return parser_fail(parser, "Macro is already defined");
 
@@ -267,9 +304,14 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
   for (size_t i = 0; i < sizeof(keyword) - 1u; ++i) advance(parser);
   if (!skip_layout(parser)) return false;
 
-  // Read `"foo"` and look up its earlier definition before parsing arguments.
+  // Resolve the name and look up its earlier definition before parsing arguments.
   char *name = NULL;
-  if (!parse_macro_name(parser, &name)) return false;
+  if (!parse_restricted_string(
+    parser,
+    "(expand-macro) requires a parse-time string name",
+    "Macro name must be nonempty and contain no null bytes",
+    &name
+  )) return false;
   const MacroDefinition *definition = find_macro(parser->macros, name);
   wipe_memory(name, strlen(name) + 1u); // +1 to include `\0`
   free(name);

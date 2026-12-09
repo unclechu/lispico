@@ -2759,7 +2759,8 @@ features:
 - <a id="parse-time-includes"></a>Parse-time includes
 
   Lispico programs can insert expressions from other source files with
-  `(include "PATH")`. The path must be a **literal string**, and the include
+  `(include PATH-EXPR)`. The path is a restricted parse-time expression
+  resolving to a nonempty string without embedded NUL bytes. The include
   is expanded during parsing, not evaluation. For example, if
   `lib/arguments.lisp` contains the expressions `2`, `3`, and `4`:
 
@@ -2781,7 +2782,9 @@ features:
   working directory. When the main source is stdin (`-` or `/dev/stdin`),
   includes in that source are relative to the current working directory.
   Absolute paths are also accepted. String escapes follow the normal Lispico
-  string syntax; empty paths and embedded null bytes are rejected.
+  string syntax; empty paths and embedded null bytes are rejected. For example,
+  `(include (str "lib/" "arguments.lisp"))` computes the path during parsing.
+  The path may also refer to a definition or a macro argument.
 
   Repeated includes produce repeated expressions, just like copying the same
   source text more than once. Circular includes are parsing errors. The POSIX
@@ -3875,31 +3878,32 @@ expressions** at any expression-list position without inserting an implicit
 `(do)` scope. The intended parse-time constructs are deliberately limited and
 visibly distinct from ordinary runtime calls:
 
-| Structural parser directive                | Purpose                                   |
-| ---                                        | ---                                       |
-| `(include "PATH")`                         | Splice source expressions from a file.    |
-| `(instruction NAME [ARG…])`                | Collect evaluated instruction metadata.   |
-| `(define KEY [VALUE])`                     | Create or replace a compile-time literal. |
-| `(undefine KEY)`                           | Remove a compile-time definition.         |
-| `(when-defined "NAME" EXPR…)`              | Splice a body if a definition exists.     |
-| `(when-not-defined "NAME" EXPR…)`          | Splice a body if a definition is absent.  |
-| `(macro "NAME" (args "PARAM"…) EXPR…)`     | Define a syntax template.                 |
-| `(macro "NAME" (var-args "PARAM"…) EXPR…)` | Define a variadic template.               |
-| `(expand-macro "NAME" EXPR…)`              | Substitute and splice a template.         |
-| `(macro-get-arg INDEX)`                    | Substitute an actual argument by index.   |
-| `(seq EXPR…)`                              | Splice expressions without a scope.       |
-| `(macro-if COND THEN [ELSE])`              | Select a branch during parsing.           |
-| `(macro-repeat COUNT EXPR…)`               | Expand a body a fixed number of times.    |
-| `(macro-while COND EXPR…)`                 | Expand a body while a condition is true.  |
-| `(error [STRING-EXPR…])`                   | Stop parsing with a diagnostic.           |
-| `(macro-assert COND [STRING-EXPR…])`       | Require a true condition.                 |
-| `(macro-defer EXPR…)`                      | Splice expressions after macro expansion. |
-| `(descend PARSE-TIME-EXPR)`                | Emit one restricted expression’s literal. |
+| Structural parser directive              | Purpose                                   |
+| ---                                      | ---                                       |
+| `(include PATH-EXPR)`                    | Splice source expressions from a file.    |
+| `(instruction NAME [ARG…])`              | Collect evaluated instruction metadata.   |
+| `(define KEY [VALUE])`                   | Create or replace a compile-time literal. |
+| `(undefine KEY)`                         | Remove a compile-time definition.         |
+| `(when-defined NAME EXPR…)`              | Splice a body if a definition exists.     |
+| `(when-not-defined NAME EXPR…)`          | Splice a body if a definition is absent.  |
+| `(macro NAME (args "PARAM"…) EXPR…)`     | Define a syntax template.                 |
+| `(macro NAME (var-args "PARAM"…) EXPR…)` | Define a variadic template.               |
+| `(expand-macro NAME EXPR…)`              | Substitute and splice a template.         |
+| `(macro-get-arg INDEX)`                  | Substitute an actual argument by index.   |
+| `(seq EXPR…)`                            | Splice expressions without a scope.       |
+| `(macro-if COND THEN [ELSE])`            | Select a branch during parsing.           |
+| `(macro-repeat COUNT EXPR…)`             | Expand a body a fixed number of times.    |
+| `(macro-while COND EXPR…)`               | Expand a body while a condition is true.  |
+| `(error [STRING-EXPR…])`                 | Stop parsing with a diagnostic.           |
+| `(macro-assert COND [STRING-EXPR…])`     | Require a true condition.                 |
+| `(macro-defer EXPR…)`                    | Splice expressions after macro expansion. |
+| `(descend PARSE-TIME-EXPR)`              | Emit one restricted expression’s literal. |
 
 The internal parse-time functions are listed below. Structural directives
-such as `include`, `macro`, `expand-macro`,
-and the legacy `when-defined` / `when-not-defined` retain
-their syntax-specific operands; they are not general value functions.
+resolve their name, key, path and value operands using the restricted
+parse-time evaluator. Macro parameter declarations and actual argument
+syntax, and the bodies of structural directives, retain their special
+syntax and expansion rules. Structural directives are not value functions.
 
 These are **parser operations, not native functions or evaluator special
 forms**. They do not execute at runtime and cannot be invoked through
@@ -4368,11 +4372,13 @@ respecting balanced parentheses, quoted strings, escapes, and nested comments,
 but its contents are not parsed as Lispico expressions. Its ordinary and parse-
 time operations have no side effects. Unterminated strings, comments, and
 unbalanced delimiters still fail parsing. Nesting conditions is allowed, and
-their flag-name arguments must be nonempty literal strings without embedded NUL
-bytes. No implicit `(do)` scope is introduced. Conditional forms can appear
-anywhere `(include)` is accepted, including within another expression’s
-argument list. A condition can produce zero expressions when its branch is
-disabled or its body is empty.
+their flag-name arguments are restricted expressions resolving to nonempty
+strings without embedded NUL bytes. Only the name is evaluated before
+selecting the branch. For example, `(when-defined (str "DE" "BUG") 42)`
+checks the global definition `DEBUG`. No implicit `(do)` scope is introduced.
+Conditional forms can appear anywhere `(include)` is accepted, including
+within another expression’s argument list. A condition can produce zero
+expressions when its branch is disabled or its body is empty.
 
 When a conditional branch is selected, parser-owned instructions such as
 `(instruction "include-once")` and `(include)` are processed normally, and
@@ -4441,7 +4447,22 @@ exact arity or `(var-args …)` for variadic arity:
 
 Everything after the argument declaration belongs to the macro’s body.
 Those expressions are expanded **as written**, without an implicit `(do)`
-wrapper. The macro name is a literal string and expansion is always explicit:
+wrapper. The macro name and the name passed to `expand-macro` are restricted
+expressions resolving to nonempty strings without embedded NUL bytes.
+Declaration names are resolved when the declaration is encountered, including
+when generated by another macro. Expansion names are resolved when the
+invocation is encountered. Only the name is evaluated; formal parameters
+remain literal strings and actual arguments remain raw syntax. Expansion is
+always explicit. For example, computed names work in both positions:
+
+```lisp
+(macro (str "foo" "-bar") (args "a" "b" "c")
+  (+ a b c))
+
+(expand-macro (str "foo" "-bar") 10 20 12) ; 42
+```
+
+Macros can emit multiple expressions:
 
 ```lisp
 (macro "foo" (args "a" "b")
