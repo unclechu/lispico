@@ -168,7 +168,8 @@ typedef struct EvalLoopFrame {
   struct EvalLoopFrame *previous;
 } EvalLoopFrame;
 
-// Storage supplied and owned by the host application.
+// Table buffers and current capacities. Host-owned by default; the growth
+// configuration can instead request interpreter-owned parser tables.
 typedef struct {
   Expression *expressions;
   uint32_t expression_capacity;
@@ -190,10 +191,21 @@ typedef struct {
   uint32_t deferred_expression_capacity;
 } InterpreterStorage;
 
+// Opt-in ownership and maximum capacities for parser tables. Initial capacities
+// are supplied through `InterpreterStorage`. A fixed table requires a zero
+// maximum here; its effective limit is its host-supplied capacity.
+typedef struct {
+  bool expressions_owned;
+  uint32_t expression_max_capacity;
+  bool expression_allocations_owned;
+  uint32_t expression_allocation_max_capacity;
+} InterpreterStorageGrowth;
+
 // State belonging to an individual interpreter instance.
 typedef struct Interpreter {
-  // Host-provided tables and their capacities.
+  // Configured tables, their current capacities and their ownership policy.
   InterpreterStorage storage;
+  InterpreterStorageGrowth storage_growth;
 
   // Number of used entries in each table.
   uint32_t expression_count;
@@ -270,6 +282,36 @@ bool configure_interpreter_storage(
   Interpreter *interpreter,
   const InterpreterStorage *storage
 );
+
+// Configure fixed and interpreter-owned tables together. NULL growth selects
+// the existing fixed-storage mode. Owned tables must have NULL input pointers
+// and nonzero initial capacities no greater than their configured maxima.
+// For owned expressions, a NULL source-location pointer with zero capacity
+// disables mapping; a capacity equal to `expression_capacity` enables it.
+// On failure, neither the interpreter nor any borrowed table is modified.
+// Automatic growth is not yet implemented; initial capacities remain hard limits.
+bool configure_interpreter_storage_with_growth(
+  Interpreter *interpreter,
+  const InterpreterStorage *storage,
+  const InterpreterStorageGrowth *growth
+);
+
+// Calculate a doubling-based capacity, clamped to maximum, sufficient for
+// required entries. Reject invalid capacities and allocation-size overflow.
+// Does not allocate or modify `*capacity` on failure.
+bool calculate_storage_growth_capacity(
+  uint32_t current,
+  uint32_t maximum,
+  uint32_t required,
+  size_t entry_size,
+  uint32_t *capacity
+);
+
+// Final cleanup of a quiescent interpreter. Wipe all configured tables and
+// release owned payloads and table buffers; never free borrowed table buffers.
+// Resets the interpreter for fresh configuration. Safe for NULL, zero-initialized
+// or already destroyed instances. External metadata/registries remain host-owned.
+void destroy_interpreter_storage(Interpreter *interpreter);
 
 // Attach a host-owned symbol table once, after a parser-only configuration.
 // A nonempty table cannot be replaced or resized. The host retains ownership.
