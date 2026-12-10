@@ -135,13 +135,14 @@ unnecessarily restricting expressive capabilities.
 
 See also: https://github.com/unclechu/lispico-confetti
 
-Lispico Confetti is an experimental alternative frontend for Lispico, using
+Lispico Confetti provides an alternative syntax for Lispico, using
 [Confetti](https://github.com/hgs3/confetti) for parsing. Confetti’s native
 directive and subdirective AST is translated into Lispico expressions and
 evaluated by the original interpreter and standard library.
 
-It’s the exact same Lispico engine re-used (original Lispico sources), just
-different parser with some extra translation syntactic sugar on top.
+Both syntaxes use the same Lispico engine (original Lispico sources).
+Lispico Confetti provides a different parser with additional syntactic sugar
+implemented through translation.
 
 ## Table of contents
 
