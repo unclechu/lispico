@@ -4,7 +4,6 @@
 #include <stdint.h>
 #include <unistd.h>
 #include <sys/wait.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -335,17 +334,19 @@ static void check_file_buffer_relocation(Interpreter *interpreter, size_t failin
     tracking = false;
   } else end_tracking();
 
-  // On an early failure the writer may receive SIGPIPE when stdin is restored.
+  // Drain the stream after an injected failure so the writer can finish and
+  // no unread bytes remain in stdin’s internal buffer for the next test.
+  if (failing_attempt == 1 || failing_attempt == 2) {
+    while (fgetc(stdin) != EOF) {}
+    assert(feof(stdin) && !ferror(stdin));
+  }
+
   assert(dup2(saved_stdin, STDIN_FILENO) == STDIN_FILENO);
   assert(close(saved_stdin) == 0);
   clearerr(stdin);
   int status;
   assert(waitpid(writer, &status, 0) == writer);
-  assert(
-    (WIFEXITED(status) && WEXITSTATUS(status) == 0) ||
-    ((failing_attempt == 1 || failing_attempt == 2) &&
-      WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE)
-  );
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 static uint32_t collect(Interpreter *interpreter) {
