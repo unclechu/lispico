@@ -289,7 +289,7 @@ bool configure_interpreter_storage(
 // For owned expressions, a NULL source-location pointer with zero capacity
 // disables mapping; a capacity equal to `expression_capacity` enables it.
 // On failure, neither the interpreter nor any borrowed table is modified.
-// Automatic growth is not yet implemented; initial capacities remain hard limits.
+// Owned parser tables grow on demand up to their respective configured maxima.
 bool configure_interpreter_storage_with_growth(
   Interpreter *interpreter,
   const InterpreterStorage *storage,
@@ -306,6 +306,13 @@ bool calculate_storage_growth_capacity(
   size_t entry_size,
   uint32_t *capacity
 );
+
+// Reserve parser table capacity without changing counts or expression indices.
+// Only owned tables may grow. Existing contents and pointers remain unchanged
+// on failure. Call during parsing or before evaluation, never while evaluating.
+// Do not retain pointers into the corresponding table across these calls.
+bool reserve_expression_storage(Interpreter *interpreter, uint32_t required);
+bool reserve_expression_allocation_storage(Interpreter *interpreter, uint32_t required);
 
 // Final cleanup of a quiescent interpreter. Wipe all configured tables and
 // release owned payloads and table buffers; never free borrowed table buffers.

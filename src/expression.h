@@ -60,6 +60,14 @@ typedef struct {
   uint32_t length; // String length or array element count
 } ExpressionAllocation;
 
+// Append one initialized expression, growing owned storage if necessary.
+// On failure, counts and the output index remain unchanged. Table pointers
+// may be invalidated on success; callers must retain indices instead.
+bool allocate_expression(Interpreter *interpreter, uint32_t kind, uint32_t *index);
+
+// Copy a payload into an independently owned allocation and register it.
+// Descriptor pointers can be invalidated by growth; payload addresses are
+// preserved until expression cleanup. Failure leaves the count and index intact.
 bool allocate_expression_data(
   Interpreter *interpreter,
   const void *source,
@@ -69,6 +77,7 @@ bool allocate_expression_data(
   uint32_t *allocation_index
 );
 
+// Borrow a descriptor only until the next operation that may grow its table.
 const ExpressionAllocation* get_expression_allocation(
   const Interpreter *interpreter,
   uint32_t index

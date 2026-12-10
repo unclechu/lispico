@@ -97,6 +97,11 @@ void print_source_include_trace(
   uint32_t source_id
 );
 
+// Reserve the registry-owned provenance pointer table up to the current
+// expression capacity. Call only for mapped macro expansions. Existing trace
+// objects and indices are preserved; failure leaves the table unchanged.
+bool reserve_expression_macro_traces(SourceRegistry *registry, uint32_t capacity);
+
 // Register one macro expansion and its parent. The returned pointer remains
 // valid until `clean_source_registry()`.
 // A NULL result signals allocation failure.

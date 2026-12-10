@@ -173,20 +173,14 @@ static bool skip_layout(Parser *parser) {
 
 static bool new_expression(Parser *parser, uint32_t kind, uint32_t *index) {
   Interpreter *interpreter = parser->interpreter;
-
-  if (interpreter->expression_count >= interpreter->storage.expression_capacity)
-    return parser_fail(parser, "Expression capacity exceeded");
-
-  *index = interpreter->expression_count;
-  interpreter->expression_count++;
-
-  interpreter->storage.expressions[*index] = (Expression) {
-    .kind = kind,
-    .first_child = EXPR_NONE,
-    .next = EXPR_NONE,
-  };
-
-  return true;
+  if (allocate_expression(interpreter, kind, index)) return true;
+  // Distinguish allocation failure below the configured maximum from reaching
+  // a fixed or dynamically growing table’s hard limit.
+  if (
+    interpreter->storage_growth.expressions_owned &&
+    interpreter->expression_count < interpreter->storage_growth.expression_max_capacity
+  ) return parser_fail(parser, "Unable to grow expression storage");
+  return parser_fail(parser, "Expression capacity exceeded");
 }
 
 // Allocate a `String` literal and register in `expression_allocations`
@@ -1078,11 +1072,8 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
       parser->includes != NULL &&
       parser->includes->registry != NULL
     ) {
-      if (!set_expression_macro_trace(
-        parser->includes->registry,
-        index,
-        parser->active_macro->trace
-      )) return parser_fail(parser, "Unable to record macro expression trace");
+      if (!record_macro_expression_trace(parser, index, parser->active_macro->trace))
+        return false;
     }
   }
 

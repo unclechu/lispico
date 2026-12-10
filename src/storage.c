@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "storage.h"
 #include "wipe-memory.h"
 
@@ -26,6 +28,120 @@ bool calculate_storage_growth_capacity(
         : (current * 2u);
   }
   *capacity = current;
+  return true;
+}
+
+// Prepare a zero-initialized replacement without releasing the original table.
+// Only live entries are copied; unused capacity must not retain stale data.
+// Callers validate the allocation size and keep ownership until commit.
+static void* allocate_table_replacement(
+  const void *data,
+  uint32_t count,
+  uint32_t capacity,
+  size_t entry_size
+) {
+  size_t size = (size_t)capacity * entry_size;
+  void *replacement = malloc(size);
+  if (replacement == NULL) return NULL;
+  wipe_memory(replacement, size);
+  if (count != 0) memcpy(replacement, data, (size_t)count * entry_size);
+  return replacement;
+}
+
+bool reserve_expression_storage(Interpreter *interpreter, uint32_t required) {
+  if (interpreter == NULL || !interpreter->configured) return false;
+  InterpreterStorage *storage = &interpreter->storage;
+  if (required <= storage->expression_capacity) return true;
+  if (!interpreter->storage_growth.expressions_owned) return false;
+
+  uint32_t capacity;
+  if (!calculate_storage_growth_capacity(
+    storage->expression_capacity,
+    interpreter->storage_growth.expression_max_capacity,
+    required,
+    sizeof(*storage->expressions),
+    &capacity
+  )) return false;
+
+  // Expressions and locations share the same index space. Prepare both
+  // replacements before releasing either original so a failed location
+  // allocation cannot leave the two capacities out of sync.
+  Expression *expressions = allocate_table_replacement(
+    storage->expressions,
+    interpreter->expression_count,
+    capacity,
+    sizeof(*expressions)
+  );
+  if (expressions == NULL) return false;
+
+  ExpressionSourceLocation *locations = NULL;
+  if (storage->expression_source_locations != NULL) {
+    // Configuration already validated the maximum location allocation size.
+    locations = allocate_table_replacement(
+      storage->expression_source_locations,
+      interpreter->expression_count,
+      capacity,
+      sizeof(*locations)
+    );
+    if (locations == NULL) {
+      wipe_memory(expressions, (size_t)capacity * sizeof(*expressions));
+      free(expressions);
+      return false;
+    }
+  }
+
+  // Neither table has outstanding parser pointers across reservation. Wipe
+  // the complete old allocations, including unused entries, before release.
+  wipe_memory(
+    storage->expressions,
+    (size_t)storage->expression_capacity * sizeof(*expressions)
+  );
+  free(storage->expressions);
+  if (locations != NULL) {
+    wipe_memory(
+      storage->expression_source_locations,
+      (size_t)storage->expression_source_location_capacity * sizeof(*locations)
+    );
+    free(storage->expression_source_locations);
+    storage->expression_source_locations = locations;
+    storage->expression_source_location_capacity = capacity;
+  }
+  storage->expressions = expressions;
+  storage->expression_capacity = capacity;
+  return true;
+}
+
+bool reserve_expression_allocation_storage(Interpreter *interpreter, uint32_t required) {
+  if (interpreter == NULL || !interpreter->configured) return false;
+  InterpreterStorage *storage = &interpreter->storage;
+  if (required <= storage->expression_allocation_capacity) return true;
+  if (!interpreter->storage_growth.expression_allocations_owned) return false;
+
+  uint32_t capacity;
+  if (!calculate_storage_growth_capacity(
+    storage->expression_allocation_capacity,
+    interpreter->storage_growth.expression_allocation_max_capacity,
+    required,
+    sizeof(*storage->expression_allocations),
+    &capacity
+  )) return false;
+
+  // Only the descriptors move; their individually allocated payloads and
+  // the indices stored in expressions remain unchanged.
+  ExpressionAllocation *allocations = allocate_table_replacement(
+    storage->expression_allocations,
+    interpreter->expression_allocation_count,
+    capacity,
+    sizeof(*allocations)
+  );
+  if (allocations == NULL) return false;
+  wipe_memory(
+    storage->expression_allocations,
+    (size_t)storage->expression_allocation_capacity * sizeof(*allocations)
+  );
+  free(storage->expression_allocations);
+  storage->expression_allocations = allocations;
+  storage->expression_allocation_capacity = capacity;
   return true;
 }
 

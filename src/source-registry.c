@@ -187,6 +187,30 @@ void print_source_include_trace(
   }
 }
 
+bool reserve_expression_macro_traces(SourceRegistry *registry, uint32_t capacity) {
+  if (registry == NULL || capacity == 0) return false;
+  if (capacity <= registry->expression_macro_trace_capacity) return true;
+  #if SIZE_MAX <= UINT32_MAX
+    if (capacity > (SIZE_MAX / sizeof(*registry->expression_macro_traces))) return false;
+  #endif
+
+  // The trace objects themselves stay in the registry’s ownership list.
+  // Only their expression-indexed pointers move; new entries start NULL.
+  size_t old_size =
+    (size_t)registry->expression_macro_trace_capacity * sizeof(*registry->expression_macro_traces);
+  size_t new_size = (size_t)capacity * sizeof(*registry->expression_macro_traces);
+  const MacroExpansionTrace **traces = resize_memory(
+    registry->expression_macro_traces,
+    old_size,
+    new_size
+  );
+  if (traces == NULL) return false;
+  wipe_memory((unsigned char*)traces + old_size, new_size - old_size);
+  registry->expression_macro_traces = traces;
+  registry->expression_macro_trace_capacity = capacity;
+  return true;
+}
+
 const MacroExpansionTrace* register_macro_expansion_trace(
   SourceRegistry *registry,
   uint32_t expression_capacity,
@@ -199,30 +223,16 @@ const MacroExpansionTrace* register_macro_expansion_trace(
   MacroExpansionTrace *trace = malloc(sizeof(*trace));
   if (trace == NULL) return NULL;
 
-  // Lazily create the expression-indexed array of trace pointers, not trace
-  // structures. If allocation fails, release the new trace and leave the registry unchanged.
-  if (registry->expression_macro_traces == NULL) {
-    #if SIZE_MAX <= UINT32_MAX
-      if (expression_capacity > (SIZE_MAX / sizeof(*registry->expression_macro_traces))) {
-        wipe_memory(trace, sizeof(*trace));
-        free(trace);
-        return NULL;
-      }
-    #endif
-
-    const MacroExpansionTrace **traces = calloc(
-      expression_capacity,
-      sizeof(*traces)
-    );
-
-    if (traces == NULL) {
-      wipe_memory(trace, sizeof(*trace));
-      free(trace);
-      return NULL;
-    }
-
-    registry->expression_macro_traces = traces;
-    registry->expression_macro_trace_capacity = expression_capacity;
+  // Lazily create the pointer table. Subsequent growth is deferred until a
+  // traced expression actually needs a new slot. Keep the new trace private
+  // until initial reservation succeeds; failure leaves the registry unchanged.
+  if (
+    registry->expression_macro_traces == NULL &&
+    !reserve_expression_macro_traces(registry, expression_capacity)
+  ) {
+    wipe_memory(trace, sizeof(*trace));
+    free(trace);
+    return NULL;
   }
 
   *trace = (MacroExpansionTrace) {

@@ -67,6 +67,22 @@ const ExpressionSourceLocation* get_expression_source_location(
   return location;
 }
 
+bool allocate_expression(Interpreter *interpreter, uint32_t kind, uint32_t *index) {
+  if (interpreter == NULL || !interpreter->configured || index == NULL) return false;
+  // EXPR_NONE is reserved as a sentinel, never a valid expression index.
+  if (interpreter->expression_count == EXPR_NONE) return false;
+  if (!reserve_expression_storage(interpreter, interpreter->expression_count + 1u)) return false;
+
+  *index = interpreter->expression_count;
+  interpreter->storage.expressions[*index] = (Expression) {
+    .kind = kind,
+    .first_child = EXPR_NONE,
+    .next = EXPR_NONE,
+  };
+  interpreter->expression_count++;
+  return true;
+}
+
 bool allocate_expression_data(
   Interpreter *interpreter,
   const void *source,
@@ -75,18 +91,17 @@ bool allocate_expression_data(
   uint32_t length,
   uint32_t *allocation_index
 ) {
-  ExpressionAllocation *expression_allocations = interpreter->storage.expression_allocations;
-
-  if (
-    interpreter->expression_allocation_count >=
-    interpreter->storage.expression_allocation_capacity
-  ) return false;
-
-  if (allocation_index == NULL) return false;
+  if (interpreter == NULL || !interpreter->configured || allocation_index == NULL) return false;
   if (size != 0 && source == NULL) return false;
+  uint32_t index = interpreter->expression_allocation_count;
+  if (index == UINT32_MAX) return false;
+  // Preserve the fixed-storage failure path without allocating any payload.
   if (
-    expression_allocations == NULL ||
-    interpreter->expression_allocation_count >= interpreter->storage.expression_allocation_capacity
+    index >= interpreter->storage.expression_allocation_capacity &&
+    (
+      !interpreter->storage_growth.expression_allocations_owned ||
+      index >= interpreter->storage_growth.expression_allocation_max_capacity
+    )
   ) return false;
 
   void *data = NULL;
@@ -97,9 +112,17 @@ bool allocate_expression_data(
     memcpy(data, source, size);
   }
 
-  uint32_t index = interpreter->expression_allocation_count;
+  // Copy the payload before relocating its descriptors. If reservation fails,
+  // the unregistered payload is still ours to wipe and release.
+  if (!reserve_expression_allocation_storage(interpreter, index + 1u)) {
+    if (data != NULL) {
+      wipe_memory(data, size);
+      free(data);
+    }
+    return false;
+  }
 
-  expression_allocations[index] = (ExpressionAllocation) {
+  interpreter->storage.expression_allocations[index] = (ExpressionAllocation) {
     .data = data,
     .size = size,
     .element_type = element_type,

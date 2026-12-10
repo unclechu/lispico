@@ -241,7 +241,7 @@ failure conditions.
       + Retain configured capacities during ordinary cleanup and provide
         explicit destruction of interpreter-owned tables.
 
-    + [ ] Phase 2 — Expression and expression allocation table growth
+    + [x] Phase 2 — Expression and expression allocation table growth
       + Share reservation and relocation logic between the frontends.
       + Preserve indices and the underlying individual expression data
         allocations when relocating the tables.
@@ -249,12 +249,14 @@ failure conditions.
         operation that may relocate them.
       + Leave the original storage unchanged on failed relocation.
 
-    + [ ] Phase 3 — Source locations and macro provenance
+    + [x] Phase 3 — Source locations and macro provenance
       + Grow expression and optional source-location tables as one
         transactional group (no location allocation when mapping is off).
       + Retain lazy allocation of macro provenance; grow its expression-
         indexed pointer table as needed, preserving existing trace objects.
       + Preserve source and expansion diagnostics across relocations.
+      + Implement together with Phase 2 so mapped macro expansion remains
+        correct as soon as parser table growth is enabled.
 
     + [ ] Phase 4 — Desktop integration and documentation
       + Enable dynamic parser storage by default for desktop hosts.
@@ -3827,13 +3829,13 @@ has an independently configurable capacity.
 The symbol table uses open addressing and requires a power-of-two capacity.
 
 The interpreter tracks used entries independently of the configured
-capacities. Exceeding a table’s capacity causes the corresponding parsing,
-registration, or evaluation operation to fail.
+capacities. Exceeding a fixed table’s capacity, or an owned parser table’s
+maximum capacity, causes the corresponding operation to fail.
 
 #### Dynamically growing parser storage design
 
-The ownership API and initial allocation are implemented (Phase 1). Automatic
-growth and the CLI options remain planned. See the
+The ownership API and automatic parser table growth are implemented
+(Phases 1–3). Desktop integration and CLI options remain planned. See the
 [implementation roadmap](#todo). The existing host-provided storage API is
 unchanged.
 
@@ -3842,9 +3844,9 @@ unchanged.
 | Initial table pointer           | Host-supplied       | `NULL`                     |
 | Initial capacity                | Host-supplied       | Configurable               |
 | Maximum capacity                | Initial capacity    | Configurable               |
-| Automatic growth                | No                  | Yes (planned)              |
+| Automatic growth                | No                  | Yes                        |
 | Automatic shrinking             | No                  | No                         |
-| Storage relocation              | No                  | Yes (planned)              |
+| Storage relocation              | No                  | Yes                        |
 | Wiping during cleanup           | Yes                 | Yes                        |
 | Freeing table buffers           | Host responsibility | Interpreter responsibility |
 | Capacity retained after cleanup | Yes                 | Yes                        |
@@ -3852,9 +3854,11 @@ unchanged.
 Expression storage and optional source locations share an ownership mode and
 capacity; expression allocation storage may independently be fixed or dynamic.
 A borrowed buffer cannot simultaneously be marked interpreter-owned. Macro
-provenance remains lazily allocated and is planned to grow with the expression
-capacity as needed. Growth will be limited to parsing; evaluation uses
-stationary tables.
+provenance remains lazily allocated and grows with the expression capacity
+as needed when associating a generated node with its expansion trace. An
+untraced expression can grow the expression table without extending the
+provenance table. Growth is limited to parsing; evaluation uses stationary
+tables.
 
 Planned desktop defaults:
 
@@ -3963,10 +3967,19 @@ call on a zero-initialized or already destroyed interpreter, and with `NULL`.
 External source registries, metadata, source buffers and host-owned table
 allocations must still be released by their respective owners.
 
-**Implementation status:** Phase 1 provides initial allocation, ownership,
-capacity validation, the checked doubling calculation and destruction. The
-parser still enforces the initial capacities as hard limits; no table grows
-automatically yet. The growth policy is stored for the following phases.
+**Implementation status:** Phases 1–3 provide interpreter-owned expression
+and allocation tables that grow on demand up to their configured maxima.
+Optional source locations grow transactionally with expressions; the macro
+provenance table is extended only when needed. Fixed tables retain their
+original hard limits. Desktop hosts still use fixed parser storage until
+Phase 4.
+
+During parsing, retain expression and allocation indices rather than pointers
+into growable tables. The current pointers and capacities are available in
+`interpreter.storage`; the original host configuration is not updated.
+Relocating the allocation descriptors does not move their payloads. A failed
+parse clears the expression program and its data allocations but may retain
+successfully increased table capacities for reuse.
 
 #### Resource limits
 
@@ -4072,7 +4085,9 @@ static storage, ignore this host instruction, or use a different memory layout
 without modifying the parser or evaluator. See
 [parse-time extensions](#parse-time-extensions).
 
-Automatic table growth is not yet supported. It is a separate planned feature.
+Automatic parser table growth is available through the ownership API described
+above. Enabling it in the desktop executable and exposing the CLI options
+remain planned.
 
 ## <a id="parse-time-extensions"></a>Parse-time extensions
 

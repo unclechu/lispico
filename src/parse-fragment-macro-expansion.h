@@ -2743,6 +2743,24 @@ static bool emit_macro_argument(
   );
 }
 
+// Associate provenance only after a final expression has been allocated.
+// An existing macro invocation may emit enough nodes to grow the expression
+// table without registering another invocation, so reserve again as needed.
+static bool record_macro_expression_trace(
+  Parser *parser,
+  uint32_t index,
+  const MacroExpansionTrace *trace
+) {
+  SourceRegistry *registry = parser->includes->registry;
+  if (
+    index >= registry->expression_macro_trace_capacity &&
+    !reserve_expression_macro_traces(registry, parser->interpreter->storage.expression_capacity)
+  ) return parser_fail(parser, "Unable to grow macro expression trace storage");
+  if (!set_expression_macro_trace(registry, index, trace))
+    return parser_fail(parser, "Unable to record macro expression trace");
+  return true;
+}
+
 // Expand a single temporary AST node into zero or more runtime expressions.
 // For `(+ x x)` with `x` bound to `(* 2 3)`, emit `(+ (* 2 3) (* 2 3))`.
 // Special parse-time forms are processed here instead of becoming runtime nodes.
@@ -3038,11 +3056,11 @@ static bool emit_macro_node(
   parser->has_source_expressions = true;
   uint32_t index = EXPR_NONE;
   if (!new_expression(parser, kind, &index)) return false;
-  Expression *expression = &parser->interpreter->storage.expressions[index];
-  expression->data = node->data;
+  parser->interpreter->storage.expressions[index].data = node->data;
   if (node->kind == EXPR_STRING || node->kind == EXPR_NAME) {
-    if (!allocate_text(parser, node->text, node->text_length, &expression->data))
-      return false;
+    uint32_t allocation;
+    if (!allocate_text(parser, node->text, node->text_length, &allocation)) return false;
+    parser->interpreter->storage.expressions[index].data = allocation;
   }
   // Preserve the template node’s location (or the supplied argument’s location)
   // and associate the runtime expression with the active expansion trace.
@@ -3054,8 +3072,7 @@ static bool emit_macro_node(
       parser->includes != NULL &&
       parser->includes->registry != NULL
     ) {
-      if (!set_expression_macro_trace(parser->includes->registry, index, active->trace))
-        return parser_fail(parser, "Unable to record macro expression trace");
+      if (!record_macro_expression_trace(parser, index, active->trace)) return false;
     }
   }
   *result = (ParsedExpressions) { .first = index, .last = index };
@@ -3076,7 +3093,8 @@ static bool emit_macro_node(
       child = child->next;
     }
     parser->depth--;
-    expression->first_child = children.first;
+    // Recursive emission may have relocated the expression table.
+    parser->interpreter->storage.expressions[index].first_child = children.first;
   }
   return true;
 }
