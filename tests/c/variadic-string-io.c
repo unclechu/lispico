@@ -147,6 +147,64 @@ int main(void) {
   assert(outcome.kind == EVAL_OK);
   check_file(filename, "", 0);
 
+  // Append mode must preserve every existing byte, including embedded NULs.
+  snprintf(source, sizeof(source), "(write-file \"%s\" \"A\\0B\")", filename);
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_OK);
+  snprintf(
+    source,
+    sizeof(source),
+    "(append-file \"%s\" \"C\" \"\" \"\\0D\")",
+    filename
+  );
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_OK);
+  assert(outcome.result.kind == SYM_EMPTY);
+  const char expected_appended[] = {'A', '\0', 'B', 'C', '\0', 'D'};
+  check_file(filename, expected_appended, sizeof(expected_appended));
+
+  // Empty fragments must not truncate an existing file.
+  snprintf(source, sizeof(source), "(append-file \"%s\" \"\" \"\")", filename);
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_OK);
+  check_file(filename, expected_appended, sizeof(expected_appended));
+
+  // Validate every fragment before appending anything to the destination.
+  snprintf(source, sizeof(source), "(append-file \"%s\" \"bad\" 123)", filename);
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_FAIL);
+  assert(strstr(outcome.as.fail_msg, "(append-file)") != NULL);
+  assert(strstr(outcome.as.fail_msg, "argument 3") != NULL);
+  check_file(filename, expected_appended, sizeof(expected_appended));
+
+  // A failed validation must not create a missing destination either.
+  assert(unlink(filename) == 0);
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_FAIL);
+  assert(access(filename, F_OK) == -1);
+
+  // An empty append still creates the destination when it does not exist.
+  snprintf(source, sizeof(source), "(append-file \"%s\" \"\")", filename);
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_OK);
+  check_file(filename, "", 0);
+
+  // Nonempty content also creates a missing file, then subsequent calls append.
+  assert(unlink(filename) == 0);
+  snprintf(source, sizeof(source), "(append-file \"%s\" \"first\")", filename);
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_OK);
+  check_file(filename, "first", 5);
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_OK);
+  check_file(filename, "firstfirst", 10);
+
+  // The shared writer must still truncate when invoked through (write-file).
+  snprintf(source, sizeof(source), "(write-file \"%s\" \"new\")", filename);
+  outcome = run_program(&interpreter, source);
+  assert(outcome.kind == EVAL_OK);
+  check_file(filename, "new", 3);
+
   // Failure messages concatenate directly into their bounded destination.
   outcome = run_program(&interpreter, "(fail \"a\" \"\" \"b\")");
   assert(outcome.kind == EVAL_FAIL);

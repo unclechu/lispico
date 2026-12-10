@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/append-file-non-string-filename.lisp:1:1: (append-file) expects a string filename, got type: TYPE_U32
+1 | (append-file 123 "data") ; Filename must be a string
+  | ↑

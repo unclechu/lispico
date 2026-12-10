@@ -75,6 +75,24 @@ if [[ $capture != SYM_EMPTY || -s "$TMP_DIR/file.stderr" ]]; then
   exit 1
 fi
 
+# Append two copies of a multi-chunk binary string to an existing file.
+# The original contents and all bytes of both copies must remain intact.
+(set -o xtrace; cat -- "$TMP_DIR/input" "$TMP_DIR/input" "$TMP_DIR/input" \
+  >"$TMP_DIR/expected-append")
+(set -o xtrace; timeout -- "$TIMEOUT" \
+  "$LISPICO_EXECUTABLE" -ps tests/file-io/append-to-file.lisp -- \
+  "$TMP_DIR/input" "$TMP_DIR/from-file" \
+  >"$TMP_DIR/append.stdout" 2>"$TMP_DIR/append.stderr")
+
+(set -o xtrace; cmp -- "$TMP_DIR/expected-append" "$TMP_DIR/from-file")
+capture=$(<"$TMP_DIR/append.stdout")
+if [[ $capture != SYM_EMPTY || -s "$TMP_DIR/append.stderr" ]]; then
+  >&2 printf '%s[FAIL]%s File I/O append test produced unexpected output\n' \
+    "$E_FAIL_COLOR" "$E_RESET_COLOR"
+  >&2 cat -- "$TMP_DIR/append.stderr"
+  exit 1
+fi
+
 # Empty streams still produce a valid, NUL-terminated zero-length string.
 (set -o xtrace; printf '' | timeout -- "$TIMEOUT" \
   "$LISPICO_EXECUTABLE" -ps tests/file-io/from-stdin.lisp -- "$TMP_DIR/empty" \

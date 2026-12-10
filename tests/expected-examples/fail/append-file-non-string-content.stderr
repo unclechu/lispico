@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/append-file-non-string-content.lisp:1:1: (append-file) expects a string content value at argument 2, got type: TYPE_U32
+1 | (append-file "/dev/null" 123) ; Content must be a string
+  | ↑

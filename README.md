@@ -2912,6 +2912,16 @@ features:
     + Returns an empty evaluation result (`SYM_EMPTY`) on success, like the
       printing functions.
 
+  * `(append-file FILENAME CONTENT…)` — Like `(write-file)`, but opens the
+    destination in binary append mode, preserving existing contents and
+    creating the file if it does not exist (similar to Bash’s `>>`).
+
+    + Uses the same argument validation, chunked output, stream handling,
+      error handling and empty evaluation result as `(write-file)`.
+    + An empty content string leaves an existing file unchanged, or creates
+      an empty file if it does not exist.
+    + A write failure may leave partially appended contents behind.
+
   All these functions require a nonempty string filename without embedded NUL
   bytes. Non-NUL-terminated slices are accepted through the host-side `CString`
   conversion helper. File I/O is not sandboxed: filesystem permissions and
@@ -2927,6 +2937,7 @@ features:
   (if (== read-file-status read-file-status-truncated)
     (println "Only the first 1024 bytes were read"))
   (write-file "backup.txt" contents)
+  (append-file "backup.txt" "\nEnd of backup\n")
   (write-file "/dev/stdout" "Hello" " from " "Lispico!\n")
   ```
 

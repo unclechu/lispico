@@ -605,12 +605,17 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     return return_value;
 }
 
-// (write-file) — Truncate/create a file and stream string fragments in small chunks.
-Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
+// (write-file) and (append-file) — Stream string fragments in small chunks.
+static Datum std_write_file_impl(
+  Interpreter *interpreter,
+  const Datum *args,
+  size_t argc,
+  bool append
+) {
   Datum return_value = { .kind = SYM_EMPTY };
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   CString filename_string = {0};
-  const char fn_name[] = "write-file";
+  const char *fn_name = append ? "append-file" : "write-file";
   FILE *file = NULL;
   bool borrowed_stream = false;
 
@@ -625,7 +630,7 @@ Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
   }
   if (!validate_file_name(&args[0], fn_name, &fail_msg, &filename_string)) goto fail;
 
-  // Check all fragments before opening/truncating the destination file.
+  // Check all fragments before creating, truncating or appending to the destination file.
   // The fragment strings are borrowed directly; no combined buffer is needed.
   for (size_t i = 1; i < argc; ++i) {
     if (args[i].kind != SYM_VARIABLE) {
@@ -673,7 +678,9 @@ Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     file = stderr;
     borrowed_stream = true;
   } else {
-    file = fopen(filename, "wb");
+    // Append mode creates missing files and preserves existing contents.
+    // Let the C library position writes at the end of the file.
+    file = fopen(filename, append ? "ab" : "wb");
   }
   if (file == NULL) {
     snprintf(
@@ -702,7 +709,7 @@ Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
   }
 
   // Flush host-owned streams, and close files opened here. Both operations
-  // can detect delayed write failures in the C library's output buffer.
+  // can detect delayed write failures in the C library’s output buffer.
   int close_result = borrowed_stream ? fflush(file) : fclose(file);
   file = NULL;
   if (close_result != 0) {
@@ -737,4 +744,12 @@ Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     report_evaluation_failure(interpreter, fail_msg);
     wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
+}
+
+Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_write_file_impl(interpreter, args, argc, false);
+}
+
+Datum std_append_file(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_write_file_impl(interpreter, args, argc, true);
 }

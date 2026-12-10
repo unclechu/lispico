@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/append-file-directory.lisp:1:1: (append-file) unable to open “tests” for writing: Is a directory
+1 | (append-file "tests" "data") ; A directory cannot be opened for writing
+  | ↑

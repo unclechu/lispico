@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/append-file-embedded-nul-filename.lisp:1:1: (append-file) invalid filename
+1 | (append-file "some\0file" "data") ; Filename cannot contain NUL bytes
+  | ↑
