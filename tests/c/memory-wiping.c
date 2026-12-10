@@ -2,6 +2,9 @@
 
 #include <assert.h>
 #include <stdint.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,7 +12,9 @@
 #include "../../src/c-string.h"
 #include "../../src/parse.h"
 #include "../../src/stdlib-gc.h"
+#include "../../src/stdlib-file-io.h"
 #include "../../src/storage.h"
+#include "../../src/source-registry.h"
 #include "../../src/wipe-memory.h"
 
 // The companion .env enables GNU-compatible linker wrappers for this test
@@ -73,7 +78,7 @@ void* __wrap_calloc(size_t count, size_t size) {
 }
 
 void* __wrap_realloc(void *data, size_t size) {
-  // These scenarios exercise explicit allocation and cleanup, not realloc.
+  // Secure relocation must use explicit allocation, wiping and release.
   // Refuse to silently lose a tracked allocation if the implementation changes.
   assert(!tracking);
   return __real_realloc(data, size);
@@ -150,6 +155,197 @@ static void check_wipe_memory(void) {
       assert(buffer[j] == (j != 0 && j <= sizes[i] ? 0 : POISON_BYTE));
   }
   wipe_memory(NULL, 0);
+}
+
+// Check relocation with poisoned unused capacity, including the failure path.
+// The wrappers inspect the old allocation before the real free() is called.
+static void check_resize_memory(void) {
+  begin_tracking(0);
+  unsigned char *data = resize_memory(NULL, 0, 17);
+  assert(data != NULL);
+  size_t initial_id = find_live(data, 17);
+  for (size_t i = 0; i < 17; ++i) data[i] = (unsigned char)(i + 1u);
+
+  unsigned char *grown = resize_memory(data, 17, 41);
+  assert(grown != NULL && tracked[initial_id].freed);
+  size_t grown_id = find_live(grown, 41);
+  assert(tracked[grown_id].address != tracked[initial_id].address);
+  for (size_t i = 0; i < 17; ++i) assert(grown[i] == i + 1u);
+
+  // Fail the next allocation. Neither the old bytes nor ownership may change.
+  fail_at = allocation_attempts + 1u;
+  assert(resize_memory(grown, 41, 83) == NULL);
+  assert(!tracked[grown_id].freed);
+  for (size_t i = 0; i < 17; ++i) assert(grown[i] == i + 1u);
+  assert(grown[40] == POISON_BYTE);
+  fail_at = 0;
+
+  // Reject ambiguous zero-size requests without allocating or freeing.
+  size_t attempts = allocation_attempts;
+  assert(resize_memory(grown, 41, 0) == NULL);
+  assert(resize_memory(NULL, 1, 8) == NULL);
+  assert(allocation_attempts == attempts && !tracked[grown_id].freed);
+
+  unsigned char *shrunk = resize_memory(grown, 41, 7);
+  assert(shrunk != NULL && tracked[grown_id].freed);
+  find_live(shrunk, 7);
+  for (size_t i = 0; i < 7; ++i) assert(shrunk[i] == i + 1u);
+  wipe_memory(shrunk, 7);
+  free(shrunk);
+  end_tracking();
+}
+
+// Fill a dynamic source registry, fail the next growth, then retry it.
+// Source IDs and borrowed source buffers must survive descriptor relocation.
+static void check_source_registry_growth(void) {
+  begin_tracking(0);
+  SourceRegistry registry = { .dynamic = true };
+  const char source[] = "source text";
+  uint32_t source_id = UINT32_MAX;
+  assert(register_source_file(&registry, "main", source, sizeof(source) - 1u, &source_id));
+  assert(source_id == 0);
+  uint32_t old_capacity = registry.capacity;
+  while (registry.count < old_capacity) {
+    assert(register_source_file(&registry, "include", source, sizeof(source) - 1u, &source_id));
+  }
+  SourceFile *old_files = registry.files;
+  size_t old_id = find_live(old_files, (size_t)old_capacity * sizeof(*old_files));
+  fail_at = allocation_attempts + 1u;
+  assert(!register_source_file(&registry, "next", source, sizeof(source) - 1u, &source_id));
+  assert(registry.files == old_files && registry.capacity == old_capacity);
+  assert(registry.count == old_capacity && !tracked[old_id].freed);
+  fail_at = 0;
+  assert(register_source_file(&registry, "next", source, sizeof(source) - 1u, &source_id));
+  assert(source_id == old_capacity && registry.capacity > old_capacity);
+  assert(tracked[old_id].freed);
+  for (uint32_t i = 0; i < registry.count; ++i) {
+    const SourceFile *file = get_source_file(&registry, i);
+    assert(file != NULL && file->source == source);
+    assert(file->length == sizeof(source) - 1u);
+  }
+  assert(strcmp(get_source_file(&registry, 0)->path, "main") == 0);
+  clean_source_registry(&registry);
+  assert(registry.files == NULL && registry.capacity == 0);
+  assert(strcmp(source, "source text") == 0);
+  end_tracking();
+}
+
+// Includes reserve a full source buffer even for short input. The wrappers
+// poison that unused capacity, so a wipe of only the visible text would fail.
+static void check_include_buffers(Interpreter *interpreter) {
+  char path[] = "/tmp/lispico-wiping-XXXXXX";
+  int fd = mkstemp(path);
+  assert(fd >= 0);
+  const char included[] = "(println \"included\")";
+  assert(write(fd, included, sizeof(included) - 1u) == (ssize_t)(sizeof(included) - 1u));
+  assert(close(fd) == 0);
+
+  char source[128];
+  int length = snprintf(source, sizeof(source), "(include \"%s\")", path);
+  assert(length > 0 && (size_t)length < sizeof(source));
+  ExpressionSourceLocation locations[256] = {0};
+  InterpreterStorage storage = interpreter->storage;
+  storage.expression_source_locations = locations;
+  storage.expression_source_location_capacity = 256;
+
+  for (size_t mapped = 0; mapped < 2; ++mapped) {
+    Interpreter mapped_interpreter = {0};
+    if (mapped != 0) assert(configure_interpreter_storage(&mapped_interpreter, &storage));
+    Interpreter *current = mapped != 0 ? &mapped_interpreter : interpreter;
+    SourceRegistry registry = { .dynamic = true };
+    char error[ERR_MSG_SIZE] = {0};
+    begin_tracking(0);
+    if (mapped != 0) {
+      uint32_t source_id = UINT32_MAX;
+      assert(register_source_file(&registry, "/tmp/main", source, (size_t)length, &source_id));
+    }
+    assert(parse_source_with_includes(
+      current,
+      source,
+      (size_t)length,
+      "/tmp/main",
+      mapped != 0 ? &registry : NULL,
+      &error
+    ));
+    if (mapped != 0) assert(registry.count == 2);
+    clean_expressions(current);
+    clean_source_registry(&registry);
+    end_tracking();
+  }
+  assert(unlink(path) == 0);
+}
+
+// Use a pipe instead of a regular file so fstat() cannot supply a size hint.
+// A 5000-byte stream forces one growth, followed by an optional shrink.
+static void check_file_buffer_relocation(Interpreter *interpreter, size_t failing_attempt) {
+  unsigned char contents[5000];
+  for (size_t i = 0; i < sizeof(contents); ++i) contents[i] = (unsigned char)(i % 256u);
+
+  int descriptors[2];
+  assert(pipe(descriptors) == 0);
+  int saved_stdin = dup(STDIN_FILENO);
+  assert(saved_stdin >= 0);
+  pid_t writer = fork();
+  assert(writer >= 0);
+  if (writer == 0) {
+    close(descriptors[0]);
+    size_t written = 0;
+    while (written < sizeof(contents)) {
+      ssize_t count = write(descriptors[1], contents + written, sizeof(contents) - written);
+      if (count <= 0) _exit(1);
+      written += (size_t)count;
+    }
+    close(descriptors[1]);
+    _exit(0);
+  }
+  assert(close(descriptors[1]) == 0);
+  assert(dup2(descriptors[0], STDIN_FILENO) == STDIN_FILENO);
+  assert(close(descriptors[0]) == 0);
+  clearerr(stdin);
+
+  const Datum filename = {
+    .kind = SYM_VARIABLE,
+    .as.value = {
+      .type = TYPE_STRING,
+      .as.string = {
+        .data = "/dev/stdin",
+        .length = sizeof("/dev/stdin") - 1u,
+        .nul_terminated = true,
+      },
+    },
+  };
+  begin_tracking(failing_attempt);
+  Datum result = std_read_file(interpreter, &filename, 1);
+  if (failing_attempt == 1 || failing_attempt == 2) {
+    assert(result.kind == SYM_EMPTY && live_count() == 0);
+  } else {
+    assert(result.kind == SYM_VARIABLE && result.as.value.type == TYPE_STRING);
+    String string = result.as.value.as.string;
+    assert(string.length == sizeof(contents) && string.nul_terminated);
+    assert(memcmp(string.data, contents, sizeof(contents)) == 0);
+    assert(string.data[sizeof(contents)] == '\0');
+    // The failed optional shrink retains the doubled 4097-byte buffer.
+    size_t capacity = failing_attempt == 3 ? 8194u : sizeof(contents) + 1u;
+    find_live(string.data, capacity);
+    assert(live_count() == 1);
+  }
+  clean_evaluation(interpreter);
+  if (failing_attempt == 1) {
+    assert(allocated_count == 0);
+    tracking = false;
+  } else end_tracking();
+
+  // On an early failure the writer may receive SIGPIPE when stdin is restored.
+  assert(dup2(saved_stdin, STDIN_FILENO) == STDIN_FILENO);
+  assert(close(saved_stdin) == 0);
+  clearerr(stdin);
+  int status;
+  assert(waitpid(writer, &status, 0) == writer);
+  assert(
+    (WIFEXITED(status) && WEXITSTATUS(status) == 0) ||
+    ((failing_attempt == 1 || failing_attempt == 2) &&
+      WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE)
+  );
 }
 
 static uint32_t collect(Interpreter *interpreter) {
@@ -465,6 +661,12 @@ int main(void) {
   Interpreter interpreter = {0};
   assert(configure_interpreter_storage(&interpreter, &storage));
   check_wipe_memory();
+  check_resize_memory();
+  check_source_registry_growth();
+  check_include_buffers(&interpreter);
+  // Avoid retaining unread stdio data between the intentionally failed reads.
+  assert(setvbuf(stdin, NULL, _IONBF, 0) == 0);
+  for (size_t i = 0; i <= 3; ++i) check_file_buffer_relocation(&interpreter, i);
   check_runtime_buffers(&interpreter);
   check_evaluated_buffers(&interpreter, false);
   check_evaluated_buffers(&interpreter, true);

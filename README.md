@@ -53,6 +53,7 @@ different parser with some extra translation syntactic sugar on top.
   * [**TODO** for next releases](#todo)
 - [Undefined behavior](#undefined-behavior)
 - [Host-provided interpreter storage](#host-provided-interpreter-storage)
+  * [Planned parser storage](#planned-dynamically-growing-parser-storage)
   * [Resource limits](#resource-limits)
 - [Command-line interface](#command-line-interface)
 - **[Usage examples](#usage-examples)**
@@ -211,49 +212,72 @@ failure conditions.
 
     * Provide examples how to use it on Raspberry Pico (making parser optional)
 
-  * Dynamically growing interpreter storage
+  * Memory-preserving allocation relocation
 
-    + Add optional automatic growth for interpreter tables when their
-      capacities are reached.
+    + [x] Add `resize_memory()` alongside `wipe_memory()`, allocating new
+      storage, copying the smaller size and wiping the entire old allocation
+      before freeing it. Failure leaves the original allocation unchanged.
+    + [x] Replace production `realloc()` calls in Lispico and Lispico
+      Confetti; preserve file-buffer growth and optional shrinking.
+    + [x] Relocate Confetti’s expression and source-site scratch tables
+      transactionally and wipe their entire allocations on release.
+    + [x] Wipe source registry descriptors, include buffer tails and other
+      parser allocations on release where the allocation size is known.
+    + [x] Use Confetti’s allocator callback to wipe its parser buffers
+      without modifying the dependency.
+    + [x] Extend wiping and allocation failure tests for the relocations.
 
-    + Support dynamic growth of:
-      + Expression table.
-      + Symbol table.
-      + Runtime allocation tracking table.
-      + Other expandable interpreter resources.
+  * Dynamically growing parser storage
 
-    + Allow the host to choose between fixed-capacity and dynamically growing
-      storage.
+    + [x] Phase 0 — Memory-preserving allocation relocation (above).
 
-    + Support configurable initial capacities and growth strategies.
+    + [ ] Phase 1 — Storage configuration and ownership
+      + Preserve the existing fixed-capacity, host-owned storage API.
+      + Add an explicit interpreter-owned mode, requiring NULL table
+        pointers, with independently configurable initial and maximum
+        capacities for expressions and expression allocations.
+      + Use multiplicative growth with overflow protection and clamping
+        to the configured maximum; no automatic shrinking.
+      + Retain expanded capacities during ordinary cleanup and provide
+        explicit destruction of interpreter-owned tables.
 
-    + Possible growth strategies:
-      + Fixed increments (e.g. 50 → 100 → 150 entries).
-      + Multiplicative growth (e.g. 50 → 100 → 200 entries).
-      + Custom growth policies provided by the host.
+    + [ ] Phase 2 — Expression and expression allocation table growth
+      + Share reservation and relocation logic between the frontends.
+      + Preserve indices and the underlying individual expression data
+        allocations when relocating the tables.
+      + Retain indices, not pointers into growable tables, across any
+        operation that may relocate them.
+      + Leave the original storage unchanged on failed relocation.
 
-    + Use a configurable allocator or allocation callbacks, allowing
-      platform-specific allocation strategies.
+    + [ ] Phase 3 — Source locations and macro provenance
+      + Grow expression and optional source-location tables as one
+        transactional group (no location allocation when mapping is off).
+      + Retain lazy allocation of macro provenance; grow its expression-
+        indexed pointer table as needed, preserving existing trace objects.
+      + Preserve source and expansion diagnostics across relocations.
 
-    + For dynamically allocated tables, use `realloc()` or equivalent
-      allocation mechanisms when growth is required.
+    + [ ] Phase 4 — Desktop integration and documentation
+      + Enable dynamic parser storage by default for desktop hosts.
+      + Default initial / maximum expression capacities: 4096 / 1048576.
+      + Default initial / maximum expression allocation capacities:
+        512 / 131072.
+      + Expose initial and maximum capacities and a fixed-storage switch
+        via the CLI. Keep growth policy an implementation detail.
+      + Keep embedded fixed-capacity storage supported.
 
-    + Preserve existing contents and expression indices when tables grow.
+    + [ ] Phase 5 — Comprehensive verification
+      + Test exact growth boundaries, maximum capacities, forced
+        relocation, allocation failures (including paired tables), macro
+        expansion and source mapping.
+      + Verify parser failure atomicity, interpreter reuse, wiping and
+        final destruction. Capacity may remain expanded after a failed parse.
+      + Run regression, sanitizer and leak-checking builds.
 
-    + Ensure symbol-table growth correctly handles hash-table resizing
-      and rehashing.
-
-    + Handle allocation failures gracefully without corrupting interpreter
-      state.
-
-    + Allow maximum capacities to be configured, even when dynamic growth
-      is enabled.
-
-    + Expose initial capacities, maximum capacities, and growth policies
-      through the desktop CLI where appropriate.
-
-    + Embedded hosts may disable growth entirely to guarantee bounded
-      memory consumption.
+    The symbol hash table remains fixed; programs can request a capacity
+    through `(instruction "symbols-capacity" N)` before the host attaches it.
+    Runtime evaluation does not relocate the parsed expression tables.
+    General allocator callbacks and custom growth policies are not part of
+    this feature. Parser capacities are host-controlled, not instructions.
 
 To keep the implementation simple, the language supports only a limited set of
 features:
@@ -3658,16 +3682,13 @@ features:
 
 - <a id="todo"></a>**TODO** for next releases
 
-  * Sub-process invocation stdlib functions (spawning, capturing)
-  * File reading & writing stdlib functions
+  * Data-types
+    + Pseudo-namespaces
+    + Linked lists (maybe cons-lists?)
+    + Untyped arrays (including nested arrays)
+
   * Streamed parsing + evaluation
   * REPL
-  * Linked lists (maybe cons-lists?)
-  * Untyped arrays (including nested arrays)
-
-  * Evaluator:
-    + More informative error messages
-    + Handle maximum evaluation recursion depth / stack exhaustion
 
   * Resumable evaluation and coroutines
 
@@ -3732,6 +3753,29 @@ features:
       + Interactive host-controlled execution.
       + External event handling and cooperative scheduling.
 
+  * Optional performance-oriented memory management mode
+
+    + Keep explicit, optimization-resistant memory wiping as the default.
+    + Consider an explicit, non-default build option for hosts that do not
+      handle sensitive program source or data and accept memory remanence.
+    + In that mode, allow `realloc()` or equivalent optimized relocation
+      where safe, and ordinary compiler-optimizable initialization (e.g.
+      `memset()` or zero initialization) instead of secure wiping.
+    + Separate initialization required for correctness from optional
+      erasure of released storage. Preserve bounds checks, ownership,
+      failure atomicity, cleanup and all language semantics in both modes.
+    + Document the loss of the memory-erasure guarantee, including possible
+      exposure through reused heap memory or memory dumps. Do not select
+      this mode automatically or let source programs enable it.
+    + Benchmark both modes and verify both configurations independently.
+
+  * Optional dynamically growing runtime allocation tracking storage
+
+    + Consider optional growth with configurable initial and maximum
+      capacities when a concrete use case arises.
+    + Preserve backing allocations, references and manual `(gc)` semantics.
+    + Verify GC, allocation adoption, evaluation failures and cleanup.
+
 ### Undefined behavior
 
 Note that number overflow/underflow is preserving C behavior:
@@ -3784,6 +3828,58 @@ The symbol table uses open addressing and requires a power-of-two capacity.
 The interpreter tracks used entries independently of the configured
 capacities. Exceeding a table’s capacity causes the corresponding parsing,
 registration, or evaluation operation to fail.
+
+#### Planned dynamically growing parser storage
+
+The following design is agreed but the growing interpreter storage API and
+CLI options are not implemented yet. See the [implementation roadmap](#todo).
+The existing host-provided storage API remains unchanged for now.
+
+| Property                        | Host-owned storage  | Interpreter-owned storage  |
+| ---                             | ---                 | ---                        |
+| Initial table pointer           | Host-supplied       | `NULL`                     |
+| Initial capacity                | Host-supplied       | Configurable               |
+| Maximum capacity                | Initial capacity    | Configurable               |
+| Automatic growth                | No                  | Yes                        |
+| Automatic shrinking             | No                  | No                         |
+| Storage relocation              | No                  | Yes                        |
+| Wiping during cleanup           | Yes                 | Yes                        |
+| Freeing table buffers           | Host responsibility | Interpreter responsibility |
+| Capacity retained after cleanup | Yes                 | Yes                        |
+
+Expression storage and optional source locations share an ownership mode and
+capacity; expression allocation storage may independently be fixed or dynamic.
+A borrowed buffer cannot simultaneously be marked interpreter-owned. Macro
+provenance remains lazily allocated and grows with the expression capacity as
+needed. Growth is limited to parsing; evaluation uses stationary tables.
+
+Planned desktop defaults:
+
+| Resource                    | Initial capacity    | Maximum capacity   |
+| ---                         | ---:                | ---:               |
+| Expressions                 | 4096                | 1048576            |
+| Expression allocations      | 512                 | 131072             |
+| Source locations (optional) | Expression capacity | Expression maximum |
+| Macro provenance (optional) | Lazy                | Expression maximum |
+
+Double capacities when necessary, clamping the last step to the configured
+maximum. Check integer and allocation-size overflow before allocating. Growth
+allocates replacement buffers, copies live contents, wipes the entire previous
+allocations and frees them; related tables must be allocated transactionally.
+Peak memory usage may exceed the final table size during relocation.
+
+Planned desktop options (not currently accepted):
+
+* `--expression-initial-capacity N`
+* `--expression-max-capacity N`
+* `--expression-allocation-initial-capacity N`
+* `--expression-allocation-max-capacity N`
+* `--fixed-expression-storage` — Use initial capacities as hard limits.
+
+Finite maximum capacities limit runaway expression-producing macros, but do
+not constitute a general parse-time execution or memory budget. Neither
+symbol-table growth nor runtime allocation table growth is included in this
+initial implementation.
 
 #### Resource limits
 
@@ -6447,7 +6543,11 @@ It checks runtime buffers, expression allocations, metadata, temporary parser
 allocations and recursive local snapshots on success and failure, including
 injected parser allocation failures. The wrappers are test-only, require a
 linker supporting `--wrap`, and do not alter the interpreter’s allocator API.
-The tracked scenarios do not exercise `realloc()` or constitute a general
+The suite also verifies `resize_memory()` on growth, shrinking, initial
+allocation and failure; source registry relocation; mapped and unmapped
+include buffers; and streaming file-buffer growth and optional shrinking.
+Tracked allocations are poisoned to check the full allocation, including
+unused capacity. A tracked `realloc()` call is rejected. This is not a general
 heap leak check; sanitizer and leak-checking builds are separate.
 
 ### Sanitizers and leak checking

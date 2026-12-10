@@ -857,6 +857,9 @@ static bool parse_include_file(
   uint32_t source_id = 0;
   bool retain_source = parser->interpreter->storage.expression_source_locations != NULL;
   if (retain_source) {
+    // The registry knows only the logical source length. Wipe the terminator
+    // and unused allocation tail before transferring ownership to it.
+    wipe_memory(source + length, (SOURCE_CAPACITY + 1u) - length);
     if (
       parser->includes->registry == NULL ||
       !register_owned_source_file(
@@ -956,7 +959,7 @@ static bool parse_include_file(
 
   // If source mapping is disabled then wipe the source from memory.
   if (!retain_source) {
-    wipe_memory(source, length + 1);
+    wipe_memory(source, SOURCE_CAPACITY + 1u);
     free(source);
     wipe_memory(path, strlen(path) + 1);
     free(path);
@@ -965,7 +968,7 @@ static bool parse_include_file(
   return success;
 
   source_fail:
-    wipe_memory(source, length);
+    wipe_memory(source, SOURCE_CAPACITY + 1u);
     free(source);
     goto close_fail;
 
@@ -980,7 +983,7 @@ static bool parse_include_file(
     return false;
 
   buffer_fail:
-    wipe_memory(source, length + 1);
+    wipe_memory(source, SOURCE_CAPACITY + 1u);
     free(source);
     goto fail;
 }

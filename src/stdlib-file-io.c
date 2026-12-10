@@ -474,7 +474,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
       }
 
       // Verify that doubling the capacity fits in size_t before multiplying.
-      // Otherwise an overflow could cause realloc() to allocate too few bytes.
+      // Otherwise an overflow could allocate too few bytes.
       if (capacity > SIZE_MAX / 2) {
         snprintf(fail_msg, sizeof(fail_msg), "(%s) file contents are too large", fn_name);
         goto fail;
@@ -486,7 +486,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
       // since MAX_BYTES may be equal to SIZE_MAX on a 32-bit host.
       if (has_max_bytes && max_bytes < SIZE_MAX && new_capacity > max_bytes + 1)
         new_capacity = max_bytes + 1;
-      char *grown = realloc(data, new_capacity);
+      char *grown = resize_memory(data, capacity, new_capacity);
       if (grown == NULL) goto allocation_failed;
 
       data = grown;
@@ -531,7 +531,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
   // Keep only the bytes that will be returned, plus their terminator.
   // Failure to shrink is harmless; the existing allocation remains valid.
   if (capacity != length + 1) {
-    char *shrunk = realloc(data, length + 1);
+    char *shrunk = resize_memory(data, capacity, length + 1);
     if (shrunk != NULL) {
       data = shrunk;
       capacity = length + 1;

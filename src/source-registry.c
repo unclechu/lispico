@@ -50,7 +50,11 @@ bool register_source_file(
     if (capacity > SIZE_MAX / sizeof(*registry->files)) return false;
 #endif
 
-    SourceFile *files = realloc(registry->files, (size_t)capacity * sizeof(*files));
+    SourceFile *files = resize_memory(
+      registry->files,
+      (size_t)registry->capacity * sizeof(*files),
+      (size_t)capacity * sizeof(*files)
+    );
     if (files == NULL) return false;
 
     registry->files = files;
@@ -128,7 +132,11 @@ void clean_source_registry(SourceRegistry *registry) {
       wipe_memory((void*)file->path, strlen(file->path) + 1);
       free((void*)file->path);
     }
-    if (registry->dynamic) free(registry->files);
+    if (registry->dynamic) {
+      // Wipe unused descriptor slots as well as registered source entries.
+      wipe_memory(registry->files, (size_t)registry->capacity * sizeof(*registry->files));
+      free(registry->files);
+    }
   }
   *registry = (SourceRegistry) {0};
 }
@@ -196,6 +204,7 @@ const MacroExpansionTrace* register_macro_expansion_trace(
   if (registry->expression_macro_traces == NULL) {
     #if SIZE_MAX <= UINT32_MAX
       if (expression_capacity > (SIZE_MAX / sizeof(*registry->expression_macro_traces))) {
+        wipe_memory(trace, sizeof(*trace));
         free(trace);
         return NULL;
       }
@@ -207,6 +216,7 @@ const MacroExpansionTrace* register_macro_expansion_trace(
     );
 
     if (traces == NULL) {
+      wipe_memory(trace, sizeof(*trace));
       free(trace);
       return NULL;
     }
