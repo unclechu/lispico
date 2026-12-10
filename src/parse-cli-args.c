@@ -577,6 +577,17 @@ CliParseStatus parse_cli_args(
       continue;
     }
 
+    if (strcmp(arg, "--print-storage-usage") == 0) {
+      options->print_storage_usage = true;
+      options->print_storage_usage_explicit = true;
+      continue;
+    }
+    if (strcmp(arg, "--no-print-storage-usage") == 0) {
+      options->print_storage_usage = false;
+      options->print_storage_usage_explicit = true;
+      continue;
+    }
+
     if (strcmp(arg, "--no-source-map") == 0) {
       options->with_source_map = false;
       continue;
@@ -909,6 +920,8 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "\n"
     "  -p, --print-result             Print the final evaluation result\n"
     "      --no-print-result          Suppress final-result printing\n"
+    "      --print-storage-usage      Print storage usage to stderr\n"
+    "      --no-print-storage-usage   Suppress storage usage printing\n"
     "\n"
     "  -DNAME, -D NAME                Define a compile-time flag (repeatable)\n"
     "  -DNAME=TYPE:VALUE              Define a compile-time value (last wins)\n"

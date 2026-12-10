@@ -4229,9 +4229,9 @@ previously collected metadata when parsing again, and leave the metadata empty
 on parsing failure. `free_program_metadata()` is safe to call repeatedly and
 never cleans parsed expressions or symbol storage. The existing parser entry
 points continue to work, discarding collected instructions automatically.
-The desktop executable collects and releases metadata and recognizes both
-`symbols-capacity` and `print-result`. Unknown host instructions are collected
-without being applied.
+The desktop executable collects and releases metadata and recognizes
+`symbols-capacity`, `print-result`, and `print-storage-usage`. Unknown host
+instructions are collected without being applied.
 
 The parser **does not interpret host-specific instruction meanings**. The
 host can ignore unknown instructions, apply known ones, or reject unsupported
@@ -4305,6 +4305,13 @@ The source instruction supplies a **default**: explicit `-p` or
 `--no-print-result` suppresses it, even if the source declares the instruction.
 When both CLI options are supplied, the last one wins. If neither CLI option
 nor the source instruction is present, the result is not printed.
+
+`(instruction "print-storage-usage")` requests a storage usage report from
+the desktop host. Like `print-result`, it takes no arguments, rejects
+duplicate declarations, and may be collected from includes or selected
+compile-time branches. The `--print-storage-usage` and
+`--no-print-storage-usage` CLI options override the instruction. See
+[Storage usage reporting](#storage-usage-reporting) for details.
 
 ### Include-once instruction (implemented)
 
@@ -5671,6 +5678,8 @@ Options:
 
   -p, --print-result             Print the final evaluation result
       --no-print-result          Suppress final-result printing
+      --print-storage-usage      Print storage usage to stderr
+      --no-print-storage-usage   Suppress storage usage printing
 
   -DNAME, -D NAME                Define a compile-time flag (repeatable)
   -DNAME=TYPE:VALUE              Define a compile-time value (last wins)
@@ -5883,8 +5892,10 @@ The process launcher is in `src/source-highlight.{c,h}`.
 `--debug-expressions` performs the entire parse, including includes and
 metaprogramming, then renders the resulting program to stdout without
 initializing runtime symbols or evaluating expressions. Parsing and output
-failures are reported to stderr. Host instruction validation and result
-printing are skipped in this mode. The normal parse-time `-D` options apply.
+failures are reported to stderr. Evaluation-specific host instruction
+validation and result printing are skipped in this mode. The storage usage
+instruction is still recognized and validated. The normal parse-time `-D`
+options apply.
 
 ```sh
 lispico -DDEBUG --debug-expressions program.lisp > expanded.lisp
@@ -5976,6 +5987,70 @@ display the result of normal evaluation or `(exit)`, using the usual
 the instruction. Explicit CLI options override the source instruction; when
 both CLI options are supplied, the last wins. These settings do not change the
 program’s exit status or evaluation error output.
+
+### Storage usage reporting
+
+Use `--print-storage-usage` or the zero-argument host instruction
+`(instruction "print-storage-usage")` to print a snapshot of the interpreter’s
+retained storage to stderr. Reporting is disabled by default. An explicit
+`--no-print-storage-usage` suppresses the report even when the program requests
+it; the last explicit CLI option wins.
+
+```lisp
+(instruction "print-storage-usage")
+(var "message" (str "hello" " world"))
+(println message)
+```
+
+```sh
+lispico --print-storage-usage program.lisp
+lispico --debug-expressions --print-storage-usage program.lisp > expanded.lisp
+```
+
+The report is printed after evaluation (including explicit exits and
+reported evaluation failures), before cleanup. With `--debug-expressions`, it
+is printed after rendering and includes only parser storage; the rendered
+program stays on stdout. Neither reporting nor suppressing it changes the
+program’s exit status. Parse failures or rejected host instructions do not
+produce a storage report.
+
+The report lists occupied entries, current allocated capacities (not the
+configured growth maxima), and used and allocated bytes for the expression,
+expression allocation, source-location, source-file and macro provenance
+tables. It also accounts for the main source buffer, retained included source
+buffers and their paths, individual macro trace records, and program
+instruction metadata. Included buffers are counted by their full allocation
+size, not just the length of their text. Optional unallocated tables report
+zero capacity.
+
+After evaluation, it also reports symbols (including built-ins and retained
+local symbol slots), runtime allocation tracking, deferred expressions and
+the evaluator’s jump cache, when compiled in. Expression and runtime payload
+sizes are taken from the respective allocation descriptors. This includes
+string terminators, array element storage, string-array descriptors and
+separately allocated string elements. Shared references, slices and
+repeated references to deduplicated literals are not counted again. Runtime
+allocations not yet reclaimed by `(gc)` remain included.
+
+Parser and runtime subtotals and a grand total use bytes below 1024, KiB from
+1024 bytes, and MiB from 1048576 bytes. KiB and MiB values include the exact
+byte count in parentheses. Only the reserved table sizes and backing
+allocations contribute to the total; occupied table sizes are informational.
+
+This is a storage snapshot, not the process’s resident memory or a peak-memory
+measurement. It excludes allocator overhead, temporary parser/evaluator
+allocations already released, stack frames, unrelated host resources and
+borrowed CLI data (including host-owned CLI array descriptors). The main
+source buffer is counted once even when source mapping is disabled.
+Rendering-only reports omit evaluator storage, including the host’s reserved
+runtime table buffers, since evaluation does not take place.
+
+Hosts can use the shared read-only `print_interpreter_storage_usage()` helper
+in `src/storage-usage.h` with their own stream and main source buffer sizes.
+For accurate source accounting, register owned source buffers with
+`register_owned_source_file_sized()`, which also records the full size for
+wiping on release. The existing unsized registration function records only
+the known logical source length.
 
 ### Initial variables
 
@@ -6622,6 +6697,12 @@ expressions, allocations, locations and expansion traces. The CLI tests
 also check default growth, custom and fixed capacities, and termination of
 expression-producing macro loops at the configured maximum, with and without
 source mapping.
+
+The `tests/c/storage-usage.c` suite checks exact storage accounting, shared
+literal and array references, source buffer capacities, macro provenance,
+metadata, runtime allocations, binary units and rendering-only reports.
+The CLI suite also verifies instruction handling, option precedence, output
+streams, reporting after evaluation failure, and grown capacities.
 
 The `tests/c/memory-wiping.c` suite verifies `wipe_memory()` directly and
 uses GNU-compatible linker wrappers (configured in `memory-wiping.env`)

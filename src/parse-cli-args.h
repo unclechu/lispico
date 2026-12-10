@@ -29,6 +29,8 @@ typedef struct {
   const char *debug_expressions_renderer; // NULL selects the executable’s native renderer.
   bool print_result;
   bool print_result_explicit; // True when a CLI option selected either state.
+  bool print_storage_usage;
+  bool print_storage_usage_explicit;
 
   // Desktop parser tables are interpreter-owned even in fixed-capacity mode.
   bool fixed_expression_storage;

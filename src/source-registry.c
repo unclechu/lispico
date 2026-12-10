@@ -82,8 +82,21 @@ bool register_owned_source_file(
   size_t length,
   uint32_t *source_id
 ) {
+  return register_owned_source_file_sized(registry, path, source, length, length, source_id);
+}
+
+bool register_owned_source_file_sized(
+  SourceRegistry *registry,
+  char *path,
+  char *source,
+  size_t length,
+  size_t allocation_size,
+  uint32_t *source_id
+) {
+  if (allocation_size < length || (source == NULL && allocation_size != 0)) return false;
   if (!register_source_file(registry, path, source, length, source_id)) return false;
   registry->files[*source_id].owned = true;
+  registry->files[*source_id].allocation_size = allocation_size;
   return true;
 }
 
@@ -126,7 +139,7 @@ void clean_source_registry(SourceRegistry *registry) {
       const SourceFile *file = &registry->files[i];
       if (!file->owned) continue;
       if (file->source != NULL) {
-        wipe_memory((void*)file->source, file->length);
+        wipe_memory((void*)file->source, file->allocation_size);
         free((void*)file->source);
       }
       wipe_memory((void*)file->path, strlen(file->path) + 1);

@@ -21,6 +21,8 @@ typedef struct {
   // location are retained only for diagnostics, never for evaluation.
   bool has_include_location;
   ExpressionSourceLocation include_location;
+
+  size_t allocation_size; // Size of the owned source buffer, including unused capacity.
 } SourceFile;
 
 // Source locations produced by macro expansion. One trace is shared by all
@@ -69,12 +71,24 @@ bool register_source_file(
 const SourceFile* get_source_file(const SourceRegistry *registry, uint32_t source_id);
 
 // Transfer ownership of the included file’s path and source to the registry.
-// On failure, the caller retains ownership of both buffers.
+// On failure, the caller retains ownership of both buffers. The unsized form
+// records only the known source length; use the sized form for larger buffers.
 bool register_owned_source_file(
   SourceRegistry *registry,
   char *path,
   char *source,
   size_t length,
+  uint32_t *source_id
+);
+
+// As above, but record the full owned buffer size for reporting and wiping.
+// The owned path is assumed to occupy strlen(path) + 1 bytes.
+bool register_owned_source_file_sized(
+  SourceRegistry *registry,
+  char *path,
+  char *source,
+  size_t length,
+  size_t allocation_size,
   uint32_t *source_id
 );
 
