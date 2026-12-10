@@ -212,75 +212,6 @@ failure conditions.
 
     * Provide examples how to use it on Raspberry Pico (making parser optional)
 
-  * Memory-preserving allocation relocation
-
-    + [x] Add `resize_memory()` alongside `wipe_memory()`, allocating new
-      storage, copying the smaller size and wiping the entire old allocation
-      before freeing it. Failure leaves the original allocation unchanged.
-    + [x] Replace production `realloc()` calls in Lispico and Lispico
-      Confetti; preserve file-buffer growth and optional shrinking.
-    + [x] Relocate Confetti’s expression and source-site scratch tables
-      transactionally and wipe their entire allocations on release.
-    + [x] Wipe source registry descriptors, include buffer tails and other
-      parser allocations on release where the allocation size is known.
-    + [x] Use Confetti’s allocator callback to wipe its parser buffers
-      without modifying the dependency.
-    + [x] Extend wiping and allocation failure tests for the relocations.
-
-  * Dynamically growing parser storage
-
-    + [x] Phase 0 — Memory-preserving allocation relocation (above).
-
-    + [x] Phase 1 — Storage configuration and ownership
-      + Preserve the existing fixed-capacity, host-owned storage API.
-      + Add an explicit interpreter-owned mode, requiring NULL table
-        pointers, with independently configurable initial and maximum
-        capacities for expressions and expression allocations.
-      + Implement the checked multiplicative capacity calculation with
-        overflow protection and clamping to the configured maximum.
-      + Retain configured capacities during ordinary cleanup and provide
-        explicit destruction of interpreter-owned tables.
-
-    + [x] Phase 2 — Expression and expression allocation table growth
-      + Share reservation and relocation logic between the frontends.
-      + Preserve indices and the underlying individual expression data
-        allocations when relocating the tables.
-      + Retain indices, not pointers into growable tables, across any
-        operation that may relocate them.
-      + Leave the original storage unchanged on failed relocation.
-
-    + [x] Phase 3 — Source locations and macro provenance
-      + Grow expression and optional source-location tables as one
-        transactional group (no location allocation when mapping is off).
-      + Retain lazy allocation of macro provenance; grow its expression-
-        indexed pointer table as needed, preserving existing trace objects.
-      + Preserve source and expansion diagnostics across relocations.
-      + Implement together with Phase 2 so mapped macro expansion remains
-        correct as soon as parser table growth is enabled.
-
-    + [x] Phase 4 — Desktop integration and documentation
-      + Enable dynamic parser storage by default for desktop hosts.
-      + Default initial / maximum expression capacities: 4096 / 1048576.
-      + Default initial / maximum expression allocation capacities:
-        512 / 131072.
-      + Expose initial and maximum capacities and a fixed-storage switch
-        via the CLI. Keep growth policy an implementation detail.
-      + Keep embedded fixed-capacity storage supported.
-
-    + [ ] Phase 5 — Comprehensive verification
-      + Test exact growth boundaries, maximum capacities, forced
-        relocation, allocation failures (including paired tables), macro
-        expansion and source mapping.
-      + Verify parser failure atomicity, interpreter reuse, wiping and
-        final destruction. Capacity may remain expanded after a failed parse.
-      + Run regression, sanitizer and leak-checking builds.
-
-    The symbol hash table remains fixed; programs can request a capacity
-    through `(instruction "symbols-capacity" N)` before the host attaches it.
-    Runtime evaluation does not relocate the parsed expression tables.
-    General allocator callbacks and custom growth policies are not part of
-    this feature. Parser capacities are host-controlled, not instructions.
-
 To keep the implementation simple, the language supports only a limited set of
 features:
 
@@ -3834,10 +3765,8 @@ maximum capacity, causes the corresponding operation to fail.
 
 #### Dynamically growing parser storage design
 
-The ownership API and automatic parser table growth are implemented
-(Phases 1–4). Desktop growth is enabled by default. See the
-[implementation roadmap](#todo). The existing host-provided storage API is
-unchanged.
+Desktop parser storage grows automatically by default. The existing
+host-provided fixed-capacity storage API is unchanged.
 
 | Property                        | Host-owned storage  | Interpreter-owned storage  |
 | ---                             | ---                 | ---                        |
@@ -3921,9 +3850,10 @@ lispico --fixed-expression-storage program.lisp
 ```
 
 Finite maximum capacities limit runaway expression-producing macros, but do
-not constitute a general parse-time execution or memory budget. Neither
-symbol-table growth nor runtime allocation table growth is included in this
-initial implementation.
+not constitute a general parse-time execution or memory budget. Parser
+capacities are host-controlled, not source instructions. The growth policy
+is fixed; custom growth policies and general allocator callbacks are not
+supported. Symbol and runtime allocation tables do not grow automatically.
 
 #### Interpreter-owned parser storage API
 
@@ -4003,13 +3933,6 @@ returned and no borrowed values or table pointers are in use. It is safe to
 call on a zero-initialized or already destroyed interpreter, and with `NULL`.
 External source registries, metadata, source buffers and host-owned table
 allocations must still be released by their respective owners.
-
-**Implementation status:** Phases 1–4 provide interpreter-owned expression
-and allocation tables that grow on demand up to their configured maxima.
-Optional source locations grow transactionally with expressions; the macro
-provenance table is extended only when needed. Fixed tables retain their
-original hard limits. Desktop hosts enable growth by default, with the
-optional CLI switch for fixed-capacity parser storage.
 
 During parsing, retain expression and allocation indices rather than pointers
 into growable tables. The current pointers and capacities are available in
@@ -6690,6 +6613,15 @@ CLI error behavior. `tests/run-source-highlight.sh` tests the `bat` preset
 with a fake executable, including tab conversion and silent fallback, as well
 as shell execution, context variables, environment overrides, and warnings.
 All are also run in CI.
+
+The `tests/c/storage-ownership.c` and `tests/c/parser-storage-growth.c`
+suites exercise fixed and owned tables, capacity boundaries, relocation,
+source mapping, macro provenance and parser reuse. The growth suite compares
+a large expanded program against a fixed-capacity reference, including its
+expressions, allocations, locations and expansion traces. The CLI tests
+also check default growth, custom and fixed capacities, and termination of
+expression-producing macro loops at the configured maximum, with and without
+source mapping.
 
 The `tests/c/memory-wiping.c` suite verifies `wipe_memory()` directly and
 uses GNU-compatible linker wrappers (configured in `memory-wiping.env`)
