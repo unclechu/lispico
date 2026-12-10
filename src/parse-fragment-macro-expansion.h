@@ -1247,10 +1247,77 @@ static bool evaluate_macro_numeric_function(
     return success;
 }
 
-// String queries return numeric literals, but unlike arithmetic they read the
-// actual string bytes. Keep the resolved operands alive until the calculation
-// finishes, including strings constructed by nested internal functions.
-static bool evaluate_macro_string_query(
+// Construct one owned parse-time string directly, without allocating runtime
+// storage or retaining any resolved byte operands.
+static bool construct_macro_string_from_chars(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  const MacroNode *first = node->first_child->next;
+  size_t length = 0;
+  for (const MacroNode *argument = first; argument != NULL; argument = argument->next) {
+    // The final AST stores a u32 length; allocation also needs a terminator.
+    if (length == UINT32_MAX || length == (SIZE_MAX - 1u))
+      return parser_fail(parser, "(str-from-chars) resulting string is too long");
+    length++;
+  }
+
+  char *text = malloc(length + 1u); // +1 for `\0`.
+  if (text == NULL)
+    return parser_fail(parser, "(str-from-chars) unable to allocate resulting string");
+
+  MacroLiteral operand = {0};
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  bool success = false;
+  unsigned char *bytes = (unsigned char *)text;
+  size_t index = 0;
+  for (const MacroNode *argument = first; argument != NULL; argument = argument->next) {
+    // Resolve each byte once, one recursive level below the constructor.
+    if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &operand))
+      goto cleanup;
+    Datum byte = {
+      .kind = SYM_VARIABLE,
+      .as.value = macro_scalar_value(&operand.node),
+    };
+    if (!check_str_from_chars_byte(&byte, &fail_msg)) {
+      wipe_memory(&byte, sizeof(byte));
+      parser_fail(parser, fail_msg);
+      goto cleanup;
+    }
+    bytes[index] = (unsigned char)byte.as.value.as.u32;
+    index++;
+    wipe_memory(&byte, sizeof(byte));
+    clean_macro_literal(&operand);
+  }
+
+  // Transfer ownership only after every byte has been resolved and validated.
+  text[length] = '\0';
+  result->node = (MacroNode) {
+    .kind = EXPR_STRING,
+    .text = text,
+    .text_length = length,
+    .location = node->location,
+  };
+  result->owned_text = text;
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&operand);
+    if (!success) {
+      wipe_memory(text, length + 1u); // +1 for `\0`.
+      free(text);
+    }
+    wipe_memory(fail_msg, sizeof(fail_msg));
+    return success;
+}
+
+// String queries and ranges read actual string bytes. Keep operands alive
+// through the calculation and materialization of any borrowed string view.
+static bool evaluate_macro_string_operation(
   Parser *parser,
   const MacroNode *node,
   NumericFunction function,
@@ -1258,9 +1325,9 @@ static bool evaluate_macro_string_query(
   uint32_t depth,
   MacroLiteral *result
 ) {
-  // All supported queries accept at most two operands: a string and an index.
-  MacroLiteral operands[2] = {0};
-  Datum args[2] = {0};
+  // A range accepts at most three operands: a string, an index and a length.
+  MacroLiteral operands[3] = {0};
+  Datum args[3] = {0};
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   bool success = false;
   size_t argc = 0;
@@ -1269,11 +1336,12 @@ static bool evaluate_macro_string_query(
     argc++;
 
   // For invalid arity the shared function reports an error without reading
-  // any arguments. Never write beyond the two temporary operand slots.
-  if (argc <= (sizeof(args) / sizeof(args[0]))) {
+  // any arguments. Never write beyond the temporary operand slots.
+  size_t max_argc = function == calculate_str_slice ? 3 : 2;
+  if (argc <= max_argc) {
     size_t index = 0;
     for (const MacroNode *argument = first; argument != NULL; argument = argument->next) {
-      // Resolve each operand one recursive level below the query.
+      // Resolve each operand one recursive level below the operation.
       if (!resolve_condition_operand(parser, argument, bindings, depth + 1u, &operands[index]))
         goto cleanup;
       args[index].kind = SYM_VARIABLE;
@@ -1288,9 +1356,21 @@ static bool evaluate_macro_string_query(
     goto cleanup;
   }
 
-  // Emit the same typed numeric value as runtime, with canonical spelling.
-  ParseTimeValue value = parse_time_numeric_value(calculated.as.value);
-  success = resolve_definition_value(parser, node, &value, result);
+  if (calculated.as.value.type == TYPE_STRING) {
+    // Runtime views may point inside an operand and lack a trailing NUL.
+    // Copy exactly the selected bytes into an independently owned literal
+    // before cleaning the operands, including temporary nested strings.
+    String string = calculated.as.value.as.string;
+    result->node = (MacroNode) {
+      .kind = EXPR_STRING,
+      .location = node->location,
+    };
+    success = set_macro_literal_text(parser, result, string.data, string.length);
+  } else {
+    // Emit the same typed numeric value as runtime, with canonical spelling.
+    ParseTimeValue value = parse_time_numeric_value(calculated.as.value);
+    success = resolve_definition_value(parser, node, &value, result);
+  }
   goto cleanup;
 
   cleanup:
@@ -1503,12 +1583,24 @@ static bool resolve_macro_literal_impl(
         return descend_macro_expression(parser, node, bindings, depth, result);
       if (strcmp(name, "str") == 0)
         return concatenate_macro_strings(parser, node, bindings, depth, result);
-      NumericFunction string_query = NULL;
-      if (strcmp(name, "str-len") == 0) string_query = calculate_str_len;
-      else if (strcmp(name, "str-size") == 0) string_query = calculate_str_size;
-      else if (strcmp(name, "str-char") == 0) string_query = calculate_str_char;
-      if (string_query != NULL)
-        return evaluate_macro_string_query(parser, node, string_query, bindings, depth, result);
+      if (strcmp(name, "str-from-chars") == 0)
+        return construct_macro_string_from_chars(parser, node, bindings, depth, result);
+      NumericFunction string_operation = NULL;
+      if (strcmp(name, "str-len") == 0) string_operation = calculate_str_len;
+      else if (strcmp(name, "str-size") == 0) string_operation = calculate_str_size;
+      else if (strcmp(name, "str-char") == 0) string_operation = calculate_str_char;
+      else if (strcmp(name, "str-slice") == 0) string_operation = calculate_str_slice;
+      else if (strcmp(name, "str-take") == 0) string_operation = calculate_str_take;
+      else if (strcmp(name, "str-drop") == 0) string_operation = calculate_str_drop;
+      if (string_operation != NULL)
+        return evaluate_macro_string_operation(
+          parser,
+          node,
+          string_operation,
+          bindings,
+          depth,
+          result
+        );
       if (strcmp(name, "get") == 0)
         return get_macro_value(parser, node, bindings, depth, result);
       if (strcmp(name, "env-var-has") == 0 || strcmp(name, "env-var-read") == 0)

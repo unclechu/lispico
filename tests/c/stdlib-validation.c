@@ -81,6 +81,13 @@ int main(void) {
   Interpreter interpreter = {0};
   assert(configure_interpreter_storage(&interpreter, &storage));
 
+  // The byte constructor accepts only u32 values in the byte range.
+  check_failure(&interpreter, "str-from-chars", " 65 256", "out of range");
+  check_failure(&interpreter, "str-from-chars", " 4294967295", "out of range");
+  check_failure(&interpreter, "str-from-chars", " 65 -1", "u32 bytes");
+  check_failure(&interpreter, "str-from-chars", " 65 1.0", "u32 bytes");
+  check_failure(&interpreter, "str-from-chars", " 65 \"x\"", "u32 bytes");
+
   // Modulo has its own binary implementation, unlike the variadic division
   // functions. Cover its zero-divisor checks and the signed remainder whose
   // corresponding quotient would overflow i32.

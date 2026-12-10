@@ -84,6 +84,77 @@ Datum std_str(Interpreter *interpreter, const Datum *args, size_t argc) {
     return return_value;
 }
 
+// Validate a byte without narrowing it or performing an implicit conversion.
+// Both runtime and parse-time string construction use this same rule.
+bool check_str_from_chars_byte(const Datum *argument, char (*fail_msg)[ERR_MSG_SIZE]) {
+  const char fn_name[] = "str-from-chars";
+  if (argument->kind != SYM_VARIABLE || argument->as.value.type != TYPE_U32) {
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) all arguments must be u32 bytes", fn_name);
+    return false;
+  }
+  if (argument->as.value.as.u32 > 255u) {
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) byte value is out of range (0–255)", fn_name);
+    return false;
+  }
+  return true;
+}
+
+// (str-from-chars) — Construct a mutable string from zero or more u32 bytes
+Datum std_str_from_chars(Interpreter *interpreter, const Datum *args, size_t argc) {
+  Datum return_value = { .kind = SYM_EMPTY };
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  const char fn_name[] = "str-from-chars";
+
+  // Validate every byte before allocating, so an invalid argument does not
+  // consume a runtime allocation slot. Reserve room for the trailing NUL.
+  if (argc == SIZE_MAX) {
+    snprintf(fail_msg, sizeof(fail_msg), "(%s) resulting string is too large", fn_name);
+    goto fail;
+  }
+  for (size_t i = 0; i < argc; ++i) {
+    if (!check_str_from_chars_byte(&args[i], &fail_msg)) goto fail;
+  }
+
+  char *data = allocate_runtime_data(interpreter, argc + 1u); // +1 for `\0`.
+  if (data == NULL) {
+    snprintf(
+      fail_msg,
+      sizeof(fail_msg),
+      "(%s) runtime allocation failed (OOM or allocation capacity reached)",
+      fn_name
+    );
+    goto fail;
+  }
+
+  // Use unsigned bytes to preserve values above 127 on signed-char hosts.
+  // Embedded NULs are ordinary content; only the extra byte is a terminator.
+  unsigned char *bytes = (unsigned char *)data;
+  for (size_t i = 0; i < argc; ++i) {
+    bytes[i] = (unsigned char)args[i].as.value.as.u32;
+  }
+  data[argc] = '\0';
+
+  return_value = (Datum) {
+    .kind = SYM_VARIABLE,
+    .as.value = {
+      .type = TYPE_STRING,
+      .as.string = {
+        .data = data,
+        .length = argc,
+        .base = data,
+        .immutable_ref = false,
+        .nul_terminated = true,
+      },
+    },
+  };
+  return return_value;
+
+  fail:
+    report_evaluation_failure(interpreter, fail_msg);
+    wipe_memory(fail_msg, sizeof(fail_msg));
+    return return_value;
+}
+
 // (str-size) — Return the byte length of a string as u32
 Datum calculate_str_size(
   const Datum *args,
@@ -723,35 +794,34 @@ typedef enum {
   STR_RANGE_DROP,
 } StringRangeOperation;
 
-static Datum std_str_range(
-  Interpreter *interpreter,
+static Datum calculate_str_range(
   const Datum *args,
   size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE],
   const char *fn_name,
   StringRangeOperation operation
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
-  char fail_msg[ERR_MSG_SIZE] = {'\0'};
 
   size_t expected_argc = operation == STR_RANGE_SLICE ? 3 : 2;
-  if (!validate_argc(interpreter, fn_name, &fail_msg, expected_argc, argc))
+  if (!check_argc(fn_name, fail_msg, expected_argc, argc))
     return return_value;
 
   if (args[0].kind != SYM_VARIABLE || args[0].as.value.type != TYPE_STRING) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects a string as the first argument", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects a string as the first argument", fn_name);
     goto fail;
   }
 
   String source = args[0].as.value.as.string;
   if (source.length != 0 && source.data == NULL) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid source string", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) invalid source string", fn_name);
     goto fail;
   }
 
   if (args[1].kind != SYM_VARIABLE || args[1].as.value.type != TYPE_U32) {
     snprintf(
-      fail_msg,
-      sizeof(fail_msg),
+      *fail_msg,
+      sizeof(*fail_msg),
       "(%s) expects a u32 %s",
       fn_name,
       operation == STR_RANGE_SLICE ? "starting index" : "byte count"
@@ -766,7 +836,7 @@ static Datum std_str_range(
   switch (operation) {
     case STR_RANGE_SLICE:
       if (args[2].kind != SYM_VARIABLE || args[2].as.value.type != TYPE_U32) {
-        snprintf(fail_msg, sizeof(fail_msg), "(%s) expects a u32 length", fn_name);
+        snprintf(*fail_msg, sizeof(*fail_msg), "(%s) expects a u32 length", fn_name);
         goto fail;
       }
       from = n;
@@ -784,26 +854,27 @@ static Datum std_str_range(
   }
 
   // Validate the entire range without overflowing `from + length`.
-  if (from > source.length || length > source.length - from) goto out_of_bounds;
+  if (from > source.length || length > (source.length - from)) goto out_of_bounds;
 
   // A view retains the original backing pointer, even when its visible data
   // begins inside that allocation. GC uses `base` to preserve runtime storage.
   // An unallocated empty string has no backing data to retain.
   if (source.data != NULL && source.base == NULL) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid source backing storage", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) invalid source backing storage", fn_name);
     goto fail;
   }
 
   // Pointer arithmetic is valid through the end of the source, including
   // an empty range at its end. Never perform arithmetic on a NULL pointer.
-  const char *data = source.data == NULL ? NULL : source.data + from;
+  const char *data = source.data == NULL ? NULL : (source.data + from);
 
   // Only a view reaching the source’s logical end can inherit its known
   // terminator. A prefix or middle slice must not assume `data[length]` is NUL.
-  bool nul_terminated =
+  bool nul_terminated = (
     data != NULL &&
     source.nul_terminated &&
-    length == source.length - from;
+    length == (source.length - from)
+  );
 
   return_value = (Datum) {
     .kind = SYM_VARIABLE,
@@ -822,26 +893,42 @@ static Datum std_str_range(
   return return_value;
 
   out_of_bounds:
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) requested range is out of bounds", fn_name);
+    snprintf(*fail_msg, sizeof(*fail_msg), "(%s) requested range is out of bounds", fn_name);
     goto fail;
 
   fail:
-    report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
-// (str-slice) — Return a read-only view of LENGTH bytes starting at FROM
-Datum std_str_slice(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_str_range(interpreter, args, argc, "str-slice", STR_RANGE_SLICE);
+// The shared calculations only borrow the source bytes. Runtime can return
+// these views directly, while the restricted evaluator must copy their bytes
+// before releasing the operands that own them.
+Datum calculate_str_slice(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  return calculate_str_range(args, argc, fail_msg, "str-slice", STR_RANGE_SLICE);
 }
 
-// (str-take) — Return a read-only view of the first N bytes
-Datum std_str_take(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_str_range(interpreter, args, argc, "str-take", STR_RANGE_TAKE);
+Datum calculate_str_take(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  return calculate_str_range(args, argc, fail_msg, "str-take", STR_RANGE_TAKE);
 }
 
-// (str-drop) — Return a read-only view after skipping the first N bytes
-Datum std_str_drop(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_str_range(interpreter, args, argc, "str-drop", STR_RANGE_DROP);
+Datum calculate_str_drop(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  return calculate_str_range(args, argc, fail_msg, "str-drop", STR_RANGE_DROP);
 }
+
+// The calculation wrapper also works for borrowed string views: it reports
+// failures and wipes the diagnostic without altering successful results.
+DEFINE_NUMERIC_RUNTIME_WRAPPER(str_slice)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(str_take)
+DEFINE_NUMERIC_RUNTIME_WRAPPER(str_drop)
