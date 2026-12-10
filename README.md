@@ -311,6 +311,12 @@ failure conditions.
 
 - **TODO** before removing WIP warning
 
+  * Standalone executable features:
+    + Basic scripting operations (`cd`, `pwd`, `dirname`, obtaining script path, etc.)
+    + Threading/concurrency (cross-thread communication API)
+    + Child process invocation and interaction (capturing output, disown, etc.)
+    + POSIX signals hooks/control
+
   * Using Lispico as a dynamic library option
 
   * Compilation parsed expressions to binary
