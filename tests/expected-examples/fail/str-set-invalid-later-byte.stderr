@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/str-set-invalid-later-byte.lisp:1:25: (str-set) byte must be between 0 and 255
+1 | (var "message" "Hello") (str-set "message" 0 "a" 65 256) ; Invalid later byte
+  |                         ↑

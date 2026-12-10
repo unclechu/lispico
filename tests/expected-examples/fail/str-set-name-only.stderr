@@ -1,0 +1,4 @@
+[FAIL] Evaluation failed: examples/fail/str-set-name-only.lisp:2:1: (str-set) expects at least 2 arguments
+1 | (var "message" "Hello")
+2 | (str-set "message") ; Requires an index or at least one replacement string
+  | ↑

@@ -384,6 +384,174 @@ Datum std_str_get(Interpreter *interpreter, const Datum *args, size_t argc) {
     return return_value;
 }
 
+// A variadic write normally copies fragments directly. If a later fragment
+// reads bytes overwritten by an earlier one, the write instead needs to
+// preserve the original source bytes across all fragments.
+typedef struct {
+  unsigned char *data;
+  size_t length;
+  const Datum *fragments;
+  size_t count;
+} StringWrite;
+
+// Return the source byte’s address, or NULL for a numeric byte argument.
+// The caller has already checked fragment types, lengths, and write bounds.
+static const unsigned char* string_write_source(
+  const StringWrite *write,
+  size_t index,
+  unsigned char *byte
+) {
+  for (size_t i = 0; i < write->count; ++i) {
+    const Value *value = &write->fragments[i].as.value;
+    if (value->type == TYPE_U32) {
+      if (index == 0) {
+        *byte = (unsigned char)value->as.u32;
+        return NULL;
+      }
+      index -= 1;
+    } else {
+      const String *string = &value->as.string;
+      if (index < string->length) return (const unsigned char *)string->data + index;
+      index -= string->length;
+    }
+  }
+  // Unreachable for a validated write index.
+  return NULL;
+}
+
+// A source within the write range is another byte that must retain its old
+// value until all dependent destination bytes have been written. `SIZE_MAX`
+// denotes an independent source (outside the range or a numeric byte).
+static size_t string_write_parent(const StringWrite *write, size_t index) {
+  unsigned char byte = 0;
+  const unsigned char *source = string_write_source(write, index, &byte);
+  uintptr_t start = (uintptr_t)write->data;
+  uintptr_t address = (uintptr_t)source;
+  if (source == NULL || address < start || (address - start) >= write->length) return SIZE_MAX;
+  return (size_t)(address - start);
+}
+
+// Find a dependent destination byte at or after `first`. A contiguous source
+// fragment can refer to a particular byte at most once, so scanning fragments
+// in destination order also enumerates children in ascending index order.
+// Integer addresses avoid relational pointer comparisons between allocations.
+static size_t string_write_child(
+  const StringWrite *write,
+  size_t parent,
+  size_t first,
+  size_t excluded
+) {
+  uintptr_t address = (uintptr_t)(write->data + parent);
+  size_t offset = 0;
+  for (size_t i = 0; i < write->count; ++i) {
+    const Value *value = &write->fragments[i].as.value;
+    if (value->type == TYPE_U32) {
+      offset += 1;
+      continue;
+    }
+    const String *string = &value->as.string;
+    uintptr_t start = (uintptr_t)string->data;
+    if (address >= start && (address - start) < string->length) {
+      size_t child = offset + (size_t)(address - start);
+      if (child >= first && child != excluded) return child;
+    }
+    offset += string->length;
+  }
+  return SIZE_MAX;
+}
+
+static void string_write_byte(const StringWrite *write, size_t index) {
+  unsigned char byte = 0;
+  const unsigned char *source = string_write_source(write, index, &byte);
+  write->data[index] = source == NULL ? byte : *source;
+}
+
+// Write a dependency tree in postorder: each byte’s dependents must consume
+// its original value before the byte itself is overwritten. Parent links
+// are implicit in the source fragments, allowing traversal without recursion
+// or a stack proportional to the string length. For a cycle, exclude the
+// incoming cycle edge and leave the root unchanged for the subsequent rotation.
+static size_t string_write_tree(const StringWrite *write, size_t root, size_t excluded) {
+  size_t count = 0;
+  size_t current = root;
+  size_t child = string_write_child(write, current, 0, excluded);
+  while (true) {
+    if (child != SIZE_MAX) {
+      current = child;
+      child = string_write_child(write, current, 0, SIZE_MAX);
+      continue;
+    }
+    if (current == root) {
+      if (excluded == SIZE_MAX) {
+        string_write_byte(write, current);
+        count += 1;
+      }
+      return count;
+    }
+    size_t parent = string_write_parent(write, current);
+    string_write_byte(write, current);
+    count += 1;
+    // Resume at the next sibling after returning to the parent.
+    child = string_write_child(
+      write,
+      parent,
+      current + 1,
+      parent == root ? excluded : SIZE_MAX
+    );
+    current = parent;
+  }
+}
+
+// Each cycle is handled once, at its smallest index. Floyd’s cycle detection
+// distinguishes cycle members from paths that merely lead into a cycle.
+static bool string_write_cycle_leader(const StringWrite *write, size_t index) {
+  size_t slow = index;
+  size_t fast = index;
+  do {
+    slow = string_write_parent(write, slow);
+    fast = string_write_parent(write, fast);
+    if (slow == SIZE_MAX || fast == SIZE_MAX || slow < index || fast < index) return false;
+    fast = string_write_parent(write, fast);
+    if (fast == SIZE_MAX || fast < index) return false;
+  } while (slow != fast);
+  return slow == index;
+}
+
+// Resolve cross-fragment aliasing as an in-place parallel assignment. The
+// dependency graph consists of trees ending at independent sources, or trees
+// leading into cycles. Consume the trees first and rotate each cycle with a
+// single saved byte. No heap allocation or variable-sized scratch buffer is
+// needed, even for arbitrarily large string views.
+static void write_overlapping_string_fragments(const StringWrite *write) {
+  size_t written = 0;
+  for (size_t i = 0; i < write->length && written < write->length; ++i) {
+    if (string_write_parent(write, i) == SIZE_MAX) {
+      written += string_write_tree(write, i, SIZE_MAX);
+    }
+  }
+  for (size_t i = 0; i < write->length && written < write->length; ++i) {
+    if (!string_write_cycle_leader(write, i)) continue;
+
+    // Find the cycle edge entering the leader so its dependent tree can
+    // exclude that edge, just as the subsequent cycle members do.
+    size_t previous = i;
+    while (string_write_parent(write, previous) != i) {
+      previous = string_write_parent(write, previous);
+    }
+    size_t current = i;
+    unsigned char saved = write->data[i];
+    do {
+      written += string_write_tree(write, current, previous);
+      size_t next = string_write_parent(write, current);
+      write->data[current] = next == i ? saved : write->data[next];
+      written += 1;
+      previous = current;
+      current = next;
+    } while (current != i);
+    wipe_memory(&saved, sizeof(saved));
+  }
+}
+
 // (str-set) — Modify bytes in a named string variable without allocation
 Datum std_str_set(Interpreter *interpreter, const Datum *args, size_t argc) {
   Datum return_value = { .kind = SYM_EMPTY };
@@ -391,8 +559,8 @@ Datum std_str_set(Interpreter *interpreter, const Datum *args, size_t argc) {
   const char fn_name[] = "str-set";
   char symbol_name[SYMBOL_NAME_SIZE] = {'\0'};
 
-  if (argc != 2 && argc != 3) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects 2 or 3 arguments", fn_name);
+  if (argc < 2) {
+    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects at least 2 arguments", fn_name);
     goto fail;
   }
 
@@ -438,87 +606,99 @@ Datum std_str_set(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  char *data = (char *)destination.data;
+  // The required second argument selects the overload. Only the indexed
+  // form can omit all fragments; an empty full replacement zero-fills.
+  bool indexed = false;
+  size_t index = 0;
+  size_t first = 1;
+  if (args[1].kind == SYM_VARIABLE && args[1].as.value.type == TYPE_U32) {
+    indexed = true;
+    index = args[1].as.value.as.u32;
+    first = 2;
+  } else if (args[1].kind != SYM_VARIABLE || args[1].as.value.type != TYPE_STRING) {
+    snprintf(
+      fail_msg,
+      sizeof(fail_msg),
+      "(%s) expects a u32 index or string as the second argument",
+      fn_name
+    );
+    goto fail;
+  }
+  if (index > destination.length) goto out_of_bounds;
 
-  if (argc == 2) {
-    // (str-set "NAME" STRING) — Replace from the beginning and zero-fill.
-    if (args[1].kind != SYM_VARIABLE || args[1].as.value.type != TYPE_STRING) {
-      snprintf(fail_msg, sizeof(fail_msg), "(%s) expects a string as the second argument", fn_name);
-      goto fail;
-    }
+  unsigned char *data = (unsigned char *)destination.data + index;
+  size_t length = 0;
+  bool overlapping = false;
 
-    String source = args[1].as.value.as.string;
-
-    if (source.length != 0 && source.data == NULL) {
-      snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid source string", fn_name);
-      goto fail;
-    }
-
-    if (source.length > destination.length) goto out_of_bounds;
-
-    // Copy first, then zero-fill the remaining bytes.
-    // memmove() also handles overlapping source and destination.
-    if (source.length != 0) memmove(data, source.data, source.length);
-    memset(data + source.length, '\0', destination.length - source.length);
-  } else {
-    // (str-set "NAME" INDEX BYTE/STRING)
-    if (args[1].kind != SYM_VARIABLE || args[1].as.value.type != TYPE_U32) {
-      snprintf(fail_msg, sizeof(fail_msg), "(%s) expects a u32 index", fn_name);
-      goto fail;
-    }
-
-    if (args[2].kind != SYM_VARIABLE) {
-      snprintf(fail_msg, sizeof(fail_msg), "(%s) expects a u32 byte or string", fn_name);
-      goto fail;
-    }
-
-    size_t index = args[1].as.value.as.u32;
-
-    switch (args[2].as.value.type) {
-      case TYPE_U32: {
-        // (str-set "NAME" INDEX BYTE) — Replace exactly one byte.
-        uint32_t byte = args[2].as.value.as.u32;
-
-        if (byte > 255) {
-          snprintf(fail_msg, sizeof(fail_msg), "(%s) byte must be between 0 and 255", fn_name);
-          goto fail;
-        }
-
-        if (index >= destination.length) goto out_of_bounds;
-
-        // data[index] = (char)(unsigned char)byte;
-        // For better portability between platforms.
-        // It makes storing values 128–255 explicit, even on platforms where
-        // plain `char` is signed.
-        ((unsigned char *)data)[index] = (unsigned char)byte;
-
-        break;
-      }
-
-      case TYPE_STRING: {
-        // (str-set "NAME" INDEX STRING) — Replace a range of bytes.
-        String source = args[2].as.value.as.string;
-
-        if (source.length != 0 && source.data == NULL) {
-          snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid source string", fn_name);
-          goto fail;
-        }
-
-        // Check the entire range before modifying the destination.
-        if (index > destination.length || source.length > destination.length - index)
-          goto out_of_bounds;
-
-        // Preserve the original string length and all untouched bytes.
-        // `memmove` handles overlapping source and destination.
-        if (source.length != 0) memmove(data + index, source.data, source.length);
-        break;
-      }
-
-      default:
-        snprintf(fail_msg, sizeof(fail_msg), "(%s) expects a u32 byte or string", fn_name);
+  // Validate every fragment and its contribution to the total range before
+  // changing any byte. Subtracting from remaining space avoids overflow.
+  for (size_t i = first; i < argc; ++i) {
+    if (args[i].kind == SYM_VARIABLE && args[i].as.value.type == TYPE_STRING) {
+      String source = args[i].as.value.as.string;
+      if (source.length != 0 && source.data == NULL) {
+        snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid source string", fn_name);
         goto fail;
+      }
+      if (source.length > (destination.length - index - length)) goto out_of_bounds;
+
+      // A single memmove handles overlap within a fragment. Only a source
+      // overlapping an earlier fragment’s destination needs special handling.
+      if (source.length != 0 && length != 0) {
+        uintptr_t start = (uintptr_t)data;
+        uintptr_t address = (uintptr_t)source.data;
+        if (
+          (address >= start && (address - start) < length) ||
+          (address < start && (start - address) < source.length)
+        ) overlapping = true;
+      }
+      length += source.length;
+    } else if (indexed && args[i].kind == SYM_VARIABLE && args[i].as.value.type == TYPE_U32) {
+      if (args[i].as.value.as.u32 > 255) {
+        snprintf(fail_msg, sizeof(fail_msg), "(%s) byte must be between 0 and 255", fn_name);
+        goto fail;
+      }
+      if (length == (destination.length - index)) goto out_of_bounds;
+      length += 1;
+    } else {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        indexed
+          ? "(%s) expects a u32 byte or string"
+          : "(%s) expects only strings without an index",
+        fn_name
+      );
+      goto fail;
     }
   }
+
+  if (overlapping) {
+    StringWrite write = {
+      .data = data,
+      .length = length,
+      .fragments = args + first,
+      .count = argc - first,
+    };
+    write_overlapping_string_fragments(&write);
+  } else {
+    // The usual case needs only one pass over the already validated fragments.
+    size_t offset = 0;
+    for (size_t i = first; i < argc; ++i) {
+      const Value *value = &args[i].as.value;
+      if (value->type == TYPE_U32) {
+        data[offset] = (unsigned char)value->as.u32;
+        offset += 1;
+      } else {
+        String source = value->as.string;
+        if (source.length != 0) memmove(data + offset, source.data, source.length);
+        offset += source.length;
+      }
+    }
+  }
+
+  // A full replacement zero-fills only after all fragments have been copied,
+  // since a source view may refer to bytes in the remaining destination tail.
+  if (!indexed) memset(data + length, '\0', destination.length - length);
 
   // Return the modified string variable, like (set).
   return_value = (Datum) { .kind = SYM_VARIABLE, .as.value = symbol->as.variable };

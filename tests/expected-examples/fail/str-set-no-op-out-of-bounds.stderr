@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/str-set-no-op-out-of-bounds.lisp:1:25: (str-set) string write is out of bounds
+1 | (var "message" "Hello") (str-set "message" 6) ; Even an empty range must be within bounds
+  |                         ↑

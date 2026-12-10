@@ -1,1 +1,1 @@
-(str-set) ; Requires two or three arguments
+(str-set) ; Requires a variable name and an index or string

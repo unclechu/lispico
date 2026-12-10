@@ -1,3 +1,3 @@
-[FAIL] Evaluation failed: examples/fail/str-set-invalid-replacement-type.lisp:1:25: (str-set) expects a string as the second argument
-1 | (var "message" "Hello") (str-set "message" 123) ; Two-argument form requires a string
+[FAIL] Evaluation failed: examples/fail/str-set-invalid-replacement-type.lisp:1:25: (str-set) expects only strings without an index
+1 | (var "message" "Hello") (str-set "message" "a" 123) ; Unindexed fragments must be strings
   |                         ↑

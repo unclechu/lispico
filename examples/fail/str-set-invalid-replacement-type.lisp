@@ -1,1 +1,1 @@
-(var "message" "Hello") (str-set "message" 123) ; Two-argument form requires a string
+(var "message" "Hello") (str-set "message" "a" 123) ; Unindexed fragments must be strings
