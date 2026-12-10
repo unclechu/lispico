@@ -39,7 +39,7 @@ let
     version = "0.0.0";
 
     meta = {
-      description = "A small, explicitly typed Lisp-like programming language interpreter";
+      description = "A general-purpose, explicitly typed Lisp-like scripting language interpreter";
       homepage = "https://github.com/unclechu/lispico";
       license = lib.licenses.mit;
       mainProgram = self.pname;

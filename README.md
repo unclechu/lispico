@@ -1,7 +1,8 @@
 # Lispico
 
-A small, explicitly typed Lisp-like programming language for desktops, designed
-for embedding in microcontrollers, game engines, and other applications.
+A general-purpose, explicitly typed Lisp-like scripting language designed for
+standalone execution and embedding in microcontrollers, game engines, and other
+applications.
 
 **WORK IN PROGRESS: Not all first-release features are implemented yet.**
 
@@ -9,13 +10,128 @@ This is not a conventional LISP interpreter. It borrows LISP’s S-expression
 syntax primarily for its parsing simplicity and compatibility with existing
 LISP syntax highlighting in code editors.
 
-Lispico is intended for dynamically parsing and evaluating DSL-like programs
-on embedded platforms such as the Raspberry Pi Pico, as part of firmware
-written in C. That’s also where the name comes from: LISP-like + Pico.
+Lispico aims to provide expressive programming and metaprogramming
+capabilities while retaining a straightforward execution model, explicit
+memory management, and host-controlled resource limits.
+
+Lispico was originally conceived for dynamically parsing and evaluating
+DSL-like programs on embedded platforms such as the Raspberry Pi Pico, as
+part of firmware written in C. That’s also where the name comes from:
+LISP-like + Pico.
+
+While retaining its embedded-oriented design, Lispico has evolved into a
+general-purpose scripting language suitable for both standalone execution
+and integration into host applications.
 
 See [examples](examples), they are also used as regression tests.
 
-## Lispico Confetti
+## Design philosophy
+
+Lispico favours providing mechanisms rather than imposing policies.
+It aims to give users and embedding hosts explicit control over program
+behaviour, resource management, and language extensibility, without
+unnecessarily restricting expressive capabilities.
+
+* **Embeddability.**
+  The interpreter is designed to be integrated into host applications,
+  including microcontroller firmware, game engines, and desktop
+  applications.
+
+* **Extensibility.**
+  Hosts can extend the language with native C functions and additional
+  symbols, exposing hardware capabilities, application state, or other
+  host-specific functionality.
+
+* **Customizable standard library.**
+  Hosts can extend, selectively register, or entirely replace the
+  standard library, including providing a minimal set of domain-specific
+  operations for specialized DSLs.
+
+* **Host-controlled resources.**
+  Hosts determine storage capacities, growth policies, and resource limits
+  according to their platform’s capabilities and application requirements.
+
+* **Explicit typing.**
+  Data types and conversions have deliberate, well-defined semantics.
+  The language avoids implicit type conversions where they could introduce
+  ambiguity or unintended behaviour.
+
+* **Simple syntax.**
+  S-expressions keep the native source grammar straightforward without
+  unnecessarily restricting the expressive capabilities of the language.
+
+* **User autonomy.**
+  The language favours freedom over unnecessary safeguards. Users are
+  allowed to redefine existing symbols, including core standard library
+  functions, even when doing so may break expected functionality.
+  The language does not attempt to protect users from every consequence
+  of their own deliberate decisions.
+
+* **Explicit memory management.**
+  Allocation, sharing, copying, mutability, and immutable references
+  have observable and deliberately controlled semantics.
+
+* **No imposed garbage collection strategy.**
+  The interpreter does not assume when garbage collection should occur.
+  Instead, it leaves the responsibility and control of garbage collection
+  invocation to the user, allowing strategies tailored to the particular
+  program and execution environment.
+
+* **Security-conscious memory handling.**
+  Memory is explicitly wiped before release by default, reducing the
+  possibility of residual program source and runtime data remaining
+  in released memory.
+
+* **Native AST-based metaprogramming.**
+  Parse-time macros operate on the language’s expression structures rather
+  than performing textual substitution, enabling structural program
+  generation and transformation as an integral part of the language.
+
+* **Parse-time computation.**
+  Restricted parse-time expressions, definitions, conditions, and loops
+  allow computations and program-generation decisions to be performed
+  before runtime evaluation.
+
+* **Resource-aware metaprogramming.**
+  Computational costs and program-generation complexity can be shifted
+  from runtime to parse time, allowing more efficient generated programs
+  for resource-constrained and low-performance embedded platforms.
+
+* **Compilability and pre-parsed program representation.**
+  The language is designed to support compilation, although not in the
+  conventional sense of generating machine code or bytecode. Instead,
+  compilation produces a compact, ready-to-evaluate representation of
+  a program, allowing the parsing and macro expansion stages to be
+  performed ahead of time on a more capable machine.
+
+  This is particularly useful for embedded platforms with limited
+  processing power, memory, or persistent storage. Such platforms can
+  execute pre-parsed programs without storing the original source code
+  or including the parser and macro expansion implementation in the
+  firmware.
+
+* **Predictable execution.**
+  The language avoids imposing hidden resource-management policies or
+  unnecessary implicit behaviour, allowing users to reason about
+  execution and allocation costs.
+
+* **Separation of concerns.**
+  Parsing, evaluation, source mapping, standard library functionality,
+  and host integration are distinct subsystems. Hosts can choose which
+  components are necessary for their particular use cases.
+
+* **Frontend independence.**
+  The execution engine is independent of the source language syntax,
+  allowing alternative language frontends, such as
+  [Lispico Confetti](#lispico-confetti),
+  to use the same underlying interpreter.
+
+* **Expressiveness without sacrificing host control.**
+  The language aims to provide general-purpose programming and
+  metaprogramming capabilities without compromising embeddability
+  or unnecessarily abstracting away resource management.
+
+## <a id="lispico-confetti"></a>Lispico Confetti
 
 See also: https://github.com/unclechu/lispico-confetti
 
@@ -212,8 +328,9 @@ failure conditions.
 
     * Provide examples how to use it on Raspberry Pico (making parser optional)
 
-To keep the implementation simple, the language supports only a limited set of
-features:
+Lispico deliberately favours a straightforward execution model, explicit types,
+and host-controlled resource management without unnecessarily restricting the
+expressive capabilities of the language.
 
 - Global symbols stored in a single host-provided, fixed-capacity hash-table.
 
