@@ -53,7 +53,7 @@ different parser with some extra translation syntactic sugar on top.
   * [**TODO** for next releases](#todo)
 - [Undefined behavior](#undefined-behavior)
 - [Host-provided interpreter storage](#host-provided-interpreter-storage)
-  * [Planned parser storage](#planned-dynamically-growing-parser-storage)
+  * [Parser storage growth](#dynamically-growing-parser-storage-design)
   * [Resource limits](#resource-limits)
 - [Command-line interface](#command-line-interface)
 - **[Usage examples](#usage-examples)**
@@ -258,7 +258,7 @@ failure conditions.
       + Implement together with Phase 2 so mapped macro expansion remains
         correct as soon as parser table growth is enabled.
 
-    + [ ] Phase 4 — Desktop integration and documentation
+    + [x] Phase 4 — Desktop integration and documentation
       + Enable dynamic parser storage by default for desktop hosts.
       + Default initial / maximum expression capacities: 4096 / 1048576.
       + Default initial / maximum expression allocation capacities:
@@ -3835,7 +3835,7 @@ maximum capacity, causes the corresponding operation to fail.
 #### Dynamically growing parser storage design
 
 The ownership API and automatic parser table growth are implemented
-(Phases 1–3). Desktop integration and CLI options remain planned. See the
+(Phases 1–4). Desktop growth is enabled by default. See the
 [implementation roadmap](#todo). The existing host-provided storage API is
 unchanged.
 
@@ -3844,9 +3844,9 @@ unchanged.
 | Initial table pointer           | Host-supplied       | `NULL`                     |
 | Initial capacity                | Host-supplied       | Configurable               |
 | Maximum capacity                | Initial capacity    | Configurable               |
-| Automatic growth                | No                  | Yes                        |
+| Automatic growth                | No                  | Up to configured maximum   |
 | Automatic shrinking             | No                  | No                         |
-| Storage relocation              | No                  | Yes                        |
+| Storage relocation              | No                  | When growing               |
 | Wiping during cleanup           | Yes                 | Yes                        |
 | Freeing table buffers           | Host responsibility | Interpreter responsibility |
 | Capacity retained after cleanup | Yes                 | Yes                        |
@@ -3857,10 +3857,17 @@ A borrowed buffer cannot simultaneously be marked interpreter-owned. Macro
 provenance remains lazily allocated and grows with the expression capacity
 as needed when associating a generated node with its expansion trace. An
 untraced expression can grow the expression table without extending the
-provenance table. Growth is limited to parsing; evaluation uses stationary
-tables.
+provenance table. The first mapped macro invocation creates the pointer table
+at the current expression capacity, even if it emits no runtime expressions.
+Later, a traced expression beyond that table’s capacity extends it to the
+current expression capacity. Each invocation has a registry-owned trace
+object, shared by its emitted expressions and linked to its enclosing trace.
+Resetting macro provenance frees the trace objects and clears the pointer
+table, retaining its capacity until registry destruction. Without source
+mapping, neither retained trace objects nor the pointer table are allocated.
+Growth is limited to parsing; evaluation uses stationary tables.
 
-Planned desktop defaults:
+Desktop defaults:
 
 | Resource                    | Initial capacity    | Maximum capacity   |
 | ---                         | ---:                | ---:               |
@@ -3875,13 +3882,43 @@ allocates replacement buffers, copies live contents, wipes the entire previous
 allocations and frees them; related tables must be allocated transactionally.
 Peak memory usage may exceed the final table size during relocation.
 
-Planned desktop options (not currently accepted):
+Desktop parser storage options:
 
-* `--expression-initial-capacity N`
-* `--expression-max-capacity N`
-* `--expression-allocation-initial-capacity N`
-* `--expression-allocation-max-capacity N`
-* `--fixed-expression-storage` — Use initial capacities as hard limits.
+* `--expression-initial-capacity N` — Initially allocate N expression slots.
+* `--expression-max-capacity N` — Maximum number of expression slots.
+* `--expression-allocation-initial-capacity N` — Initially allocate N
+  expression allocation descriptors.
+* `--expression-allocation-max-capacity N` — Maximum number of expression
+  allocation descriptors.
+* `--fixed-expression-storage` — Disable growth of both parser tables; use
+  the initial capacities as hard limits, ignoring the maximum options.
+
+Capacity options accept positive decimal `u32` values, either as a separate
+argument or with `=N`. Repeated options use the last value. In growing mode,
+each maximum must be at least its corresponding initial capacity. To lower a
+maximum below the default initial capacity, also lower the initial capacity.
+
+Both desktop modes use interpreter-owned parser buffers and release them at
+final destruction. Fixed mode sets each effective maximum to its initial
+capacity, preventing relocation without requiring another ownership mode.
+`--no-source-map` disables retained source locations and macro provenance
+independently of growth. Symbols, runtime allocations and deferred expression
+indices retain their existing fixed-capacity configuration.
+
+For example, start with small tables and let them grow up to custom limits:
+
+```sh
+lispico --expression-initial-capacity 128 \
+  --expression-max-capacity 65536 \
+  --expression-allocation-initial-capacity 32 \
+  --expression-allocation-max-capacity 8192 program.lisp
+```
+
+To retain the previous fixed default limits:
+
+```sh
+lispico --fixed-expression-storage program.lisp
+```
 
 Finite maximum capacities limit runaway expression-producing macros, but do
 not constitute a general parse-time execution or memory budget. Neither
@@ -3967,12 +4004,12 @@ call on a zero-initialized or already destroyed interpreter, and with `NULL`.
 External source registries, metadata, source buffers and host-owned table
 allocations must still be released by their respective owners.
 
-**Implementation status:** Phases 1–3 provide interpreter-owned expression
+**Implementation status:** Phases 1–4 provide interpreter-owned expression
 and allocation tables that grow on demand up to their configured maxima.
 Optional source locations grow transactionally with expressions; the macro
 provenance table is extended only when needed. Fixed tables retain their
-original hard limits. Desktop hosts still use fixed parser storage until
-Phase 4.
+original hard limits. Desktop hosts enable growth by default, with the
+optional CLI switch for fixed-capacity parser storage.
 
 During parsing, retain expression and allocation indices rather than pointers
 into growable tables. The current pointers and capacities are available in
@@ -3986,7 +4023,8 @@ successfully increased table capacities for reuse.
 The defaults and fixed implementation limits are defined in
 [`src/constants.h`](src/constants.h). Table capacities are host configuration
 values, not universal language limits. The desktop executable uses the
-following capacities by default:
+following initial or fixed capacities by default. The growing parser maxima
+are `EXPR_MAX_CAPACITY` (1048576) and `EXPR_ALLOCATION_MAX_CAPACITY` (131072):
 
 | Resource                                       | Constant                           | Default capacity |
 | ---                                            | ---                                | ---:             |
@@ -4076,8 +4114,9 @@ stack/heap memory and potentially unbounded loops when embedding Lispico.
   The host must copy their contents before the corresponding cleanup if they
   are needed afterward (see [evaluation cleanup](#evaluation-cleanup)).
 
-The desktop executable uses static storage for its expression and evaluator
-tables, and allocates its symbol table using `malloc()` **after parsing**. Its
+The desktop executable uses interpreter-owned expression tables and static
+storage for its runtime allocation and deferred expression tables. It
+allocates its symbol table using `malloc()` **after parsing**. Its
 symbol capacity is selected using `(instruction "symbols-capacity" N)`, or the
 default `SYMBOL_CAPACITY` when the instruction is absent. The desktop host frees
 the symbol table after evaluation cleanup. Embedded applications may provide
@@ -4085,9 +4124,9 @@ static storage, ignore this host instruction, or use a different memory layout
 without modifying the parser or evaluator. See
 [parse-time extensions](#parse-time-extensions).
 
-Automatic parser table growth is available through the ownership API described
-above. Enabling it in the desktop executable and exposing the CLI options
-remain planned.
+Automatic parser table growth is enabled in the desktop executable by default.
+The CLI options above configure its initial and maximum capacities or disable
+growth.
 
 ## <a id="parse-time-extensions"></a>Parse-time extensions
 
@@ -5715,6 +5754,18 @@ Options:
   -D NAME=TYPE:VALUE             Define a compile-time value (last wins)
       --define NAME              Long form of -D (also --define=NAME)
       --define NAME=TYPE:VALUE   Long form of -D (also --define=NAME=TYPE:VALUE)
+
+      --expression-initial-capacity N
+                                 Initial expressions (default: 4096)
+      --expression-max-capacity N
+                                 Maximum expressions (default: 1048576)
+      --expression-allocation-initial-capacity N
+                                 Initial allocations (default: 512)
+      --expression-allocation-max-capacity N
+                                 Maximum allocations (default: 131072)
+      --fixed-expression-storage
+                                 Disable growth; use initial capacities
+                                 Capacity options also accept NAME=N
 
       --no-source-map            Use expression indices instead of line and column
       --source-context-before N  Show N preceding source lines (default: 3)

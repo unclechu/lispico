@@ -493,6 +493,10 @@ CliParseStatus parse_cli_args(
 
   *options = (CliOptions) {
     .source_file = "/dev/stdin",
+    .expression_initial_capacity = EXPR_CAPACITY,
+    .expression_max_capacity = EXPR_MAX_CAPACITY,
+    .expression_allocation_initial_capacity = EXPR_ALLOCATION_CAPACITY,
+    .expression_allocation_max_capacity = EXPR_ALLOCATION_MAX_CAPACITY,
     .with_source_map = true,
     .source_context_before = 3u,
     .raw_args_start = argc,
@@ -577,6 +581,52 @@ CliParseStatus parse_cli_args(
       options->with_source_map = false;
       continue;
     }
+
+    if (strcmp(arg, "--fixed-expression-storage") == 0) {
+      options->fixed_expression_storage = true;
+      continue;
+    }
+
+    // All four capacity options accept positive decimal u32 values in either
+    // `NAME VALUE` or `NAME=VALUE` form. Validate relationships after parsing
+    // so option order does not matter and repeated options use their last value.
+    const struct {
+      const char *name;
+      uint32_t *capacity;
+    } capacity_options[] = {
+      { "--expression-initial-capacity", &options->expression_initial_capacity },
+      { "--expression-max-capacity", &options->expression_max_capacity },
+      {
+        "--expression-allocation-initial-capacity",
+        &options->expression_allocation_initial_capacity,
+      },
+      { "--expression-allocation-max-capacity", &options->expression_allocation_max_capacity },
+    };
+    bool capacity_option_matched = false;
+    for (size_t j = 0; j < (sizeof(capacity_options) / sizeof(capacity_options[0])); ++j) {
+      const char *name = capacity_options[j].name;
+      size_t length = strlen(name);
+      if (strncmp(arg, name, length) != 0) continue;
+
+      const char *value = NULL;
+      if (arg[length] == '\0') {
+        if ((i + 1) >= argc || argv[i + 1][0] == '-')
+          return cli_error(error, error_size, "option “%s” requires a capacity", name);
+        i++;
+        value = argv[i];
+      } else if (arg[length] == '=') {
+        // Skip the equals sign to access the value.
+        value = arg + length + 1u;
+      } else continue;
+
+      uint32_t capacity = 0;
+      if (!parse_array_index(value, &capacity) || capacity == 0)
+        return cli_error(error, error_size, "invalid capacity for %s", name);
+      *capacity_options[j].capacity = capacity;
+      capacity_option_matched = true;
+      break;
+    }
+    if (capacity_option_matched) continue;
 
     // The source-highlight mode is optional; environment defaults are resolved
     // by the desktop executable after the command line has been parsed.
@@ -791,6 +841,20 @@ CliParseStatus parse_cli_args(
     if (result != CLI_PARSE_OK) return result;
   }
 
+  // Fixed mode uses the initial capacities as hard limits, regardless of
+  // the supplied maximum options. Ownership is independent of growth.
+  if (!options->fixed_expression_storage) {
+    if (options->expression_initial_capacity > options->expression_max_capacity)
+      return cli_error(error, error_size, "expression initial capacity exceeds maximum capacity");
+    if (
+      options->expression_allocation_initial_capacity > options->expression_allocation_max_capacity
+    ) return cli_error(
+      error,
+      error_size,
+      "expression allocation initial capacity exceeds maximum capacity"
+    );
+  }
+
   if (options->debug_expressions_renderer != NULL && !options->debug_expressions)
     return cli_error(error, error_size, "renderer selection requires --debug-expressions");
   return CLI_PARSE_OK;
@@ -851,6 +915,18 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "  -D NAME=TYPE:VALUE             Define a compile-time value (last wins)\n"
     "      --define NAME              Long form of -D (also --define=NAME)\n"
     "      --define NAME=TYPE:VALUE   Long form of -D (also --define=NAME=TYPE:VALUE)\n"
+    "\n"
+    "      --expression-initial-capacity N\n"
+    "                                 Initial expressions (default: 4096)\n"
+    "      --expression-max-capacity N\n"
+    "                                 Maximum expressions (default: 1048576)\n"
+    "      --expression-allocation-initial-capacity N\n"
+    "                                 Initial allocations (default: 512)\n"
+    "      --expression-allocation-max-capacity N\n"
+    "                                 Maximum allocations (default: 131072)\n"
+    "      --fixed-expression-storage\n"
+    "                                 Disable growth; use initial capacities\n"
+    "                                 Capacity options also accept NAME=N\n"
     "\n"
     "      --no-source-map            Use expression indices instead of line and column\n"
     "      --source-context-before N  Show N preceding source lines (default: 3)\n"

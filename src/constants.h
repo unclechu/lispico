@@ -18,11 +18,17 @@ static_assert(
 
 // *** Expressions ***
 
-// Maximum expression storage capacity
+// Default initial expression capacity (also the default for fixed tables).
 #define EXPR_CAPACITY 4096u
+// Default desktop maximum: 2^20 expressions (256 times the initial capacity).
+#define EXPR_MAX_CAPACITY 1048576u
+static_assert((EXPR_CAPACITY * 256u) == EXPR_MAX_CAPACITY);
 
-// Maximum amount of allocated expression entries (e.g. strings or arrays)
+// Default initial capacity for allocated expression data (e.g. strings).
 #define EXPR_ALLOCATION_CAPACITY 512u
+// Default desktop maximum: 2^17 entries (256 times the initial capacity).
+#define EXPR_ALLOCATION_MAX_CAPACITY 131072u
+static_assert((EXPR_ALLOCATION_CAPACITY * 256u) == EXPR_ALLOCATION_MAX_CAPACITY);
 
 // Maximum limit for a string literal in an expression
 #define EXPR_TEXT_SIZE 256u
