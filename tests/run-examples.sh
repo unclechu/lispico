@@ -15,6 +15,7 @@ SCRIPT_DIR=$(dirname -- "${BASH_SOURCE[0]}")
 cd -- "$SCRIPT_DIR/.." # Switch to project root
 
 : "${LISPICO_EXECUTABLE:=./lispico}"
+: "${LISPICO_SKIP_HEAVY_EXAMPLES:=0}"
 
 # Keep existing plain-text expectations independent of an installed `bat`.
 export LISPICO_SOURCE_HIGHLIGHT=none
@@ -65,6 +66,13 @@ run_test() {
   local SOURCE="$1"
   local EXPECTED="$2"
   local NAME="${SOURCE#./}"
+
+  if (( LISPICO_SKIP_HEAVY_EXAMPLES == 1 )); then
+    if [[ "$NAME" == */count-to-one-million* ]]; then
+      >&2 printf '%s[SKIP]%s %s\n' "$E_SECONDARY_COLOR" "$E_RESET_COLOR" "$NAME"
+      return 0
+    fi
+  fi
 
   local EXPECTED_OUT_FILE=${EXPECTED}.stdout
   local EXPECTED_ERR_FILE=${EXPECTED}.stderr

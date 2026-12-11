@@ -15,6 +15,7 @@ SCRIPT_DIR=$(dirname -- "${BASH_SOURCE[0]}")
 cd -- "$SCRIPT_DIR/.." # Switch to project root
 
 : "${LISPICO_EXECUTABLE:=./lispico}"
+: "${LISPICO_SKIP_HEAVY_EXAMPLES:=0}"
 
 LISPICO_EXECUTABLE_NAME=${LISPICO_EXECUTABLE##*/}
 LISPICO_EXECUTABLE_DIR=$(dirname -- "$LISPICO_EXECUTABLE")
@@ -65,6 +66,13 @@ measure-example() {
   local SOURCE="$1"
   local NAME="${SOURCE#./}"
 
+  if (( LISPICO_SKIP_HEAVY_EXAMPLES == 1 )); then
+    if [[ "$NAME" == */count-to-one-million* ]]; then
+      >&2 printf '%s[SKIP]%s %s\n' "$E_SECONDARY_COLOR" "$E_RESET_COLOR" "$NAME"
+      return 0
+    fi
+  fi
+
   local exit_code=0
   local elapsed=0
   local peak_ram=0
@@ -80,7 +88,7 @@ measure-example() {
 
   read -r elapsed peak_ram < "$TMP_FILE"
 
-  printf '%-45s %12s %14s %10d\n' "$NAME" "${elapsed} s" "${peak_ram} KiB" "$exit_code"
+  printf '%-50s %12s %14s %10d\n' "$NAME" "${elapsed} s" "${peak_ram} KiB" "$exit_code"
 
   # Read the expected exit code, defaulting to zero.
   local example_name="${SOURCE##*/}"; example_name="${example_name%.lisp}"
@@ -105,8 +113,8 @@ echo
 echo 'Lispico benchmark'
 printf 'Executable: “%s”\n\n' "$LISPICO_EXECUTABLE"
 
-printf '%-45s %12s %14s %10s\n' 'Example' 'Elapsed' 'Peak RAM' 'Exit code'
-echo '———————————————————————————————————————————————————————————————————————————————————————'
+printf '%-50s %12s %14s %10s\n' 'Example' 'Elapsed' 'Peak RAM' 'Exit code'
+echo '—————————————————————————————————————————————————————————————————————————————————————————'
 
 # Make sure wildcards are expanded instead of converted into plain text
 shopt -s nullglob
@@ -124,7 +132,7 @@ else
   FAIL_HL=$O_SECONDARY_COLOR
 fi
 
-echo '———————————————————————————————————————————————————————————————————————————————————————'
+echo '—————————————————————————————————————————————————————————————————————————————————————————'
 printf 'Measured: %d, %sSuccessful: %d%s, %sFailed: %d%s\n\n' \
   "$(( passed + failed ))" \
   "$PASS_HL" "$passed" "$O_RESET_COLOR" \
