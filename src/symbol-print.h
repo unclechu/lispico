@@ -19,9 +19,17 @@ char* show_Array(Array array);
 // Borrow a standalone string’s textual prefix, retaining its backing storage.
 bool string_text_view(String source, String *result);
 
-// These three destinations use the same untyped value representation.
+// These destinations use the same untyped value representation.
 // The caller of `write_stringified_datum` supplies exactly `length` bytes;
 // no terminator is appended. None of these helpers allocates content memory.
 bool measure_stringified_datum(Datum datum, size_t *length);
 bool write_stringified_datum(Datum datum, char *data, size_t length);
+// Write up to `capacity` bytes and return the actual prefix length.
+// Truncation is successful; an invalid representation is not.
+bool write_stringified_datum_prefix(
+  Datum datum,
+  char *data,
+  size_t capacity,
+  size_t *written
+);
 bool print_stringified_datum(Datum datum, FILE *stream);

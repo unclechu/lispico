@@ -11,6 +11,7 @@
 #include "../../src/c-string.h"
 #include "../../src/parse.h"
 #include "../../src/stdlib-gc.h"
+#include "../../src/stdlib-assertions.h"
 #include "../../src/stdlib-file-io.h"
 #include "../../src/stdlib-show.h"
 #include "../../src/storage.h"
@@ -771,6 +772,23 @@ static void check_stringification_allocations(Interpreter *interpreter) {
   assert(interpreter->runtime_allocation_count == 1);
   clean_evaluation(interpreter);
   end_tracking();
+
+  // The diagnostic renderer must not allocate even when the first attempted
+  // allocation would fail. Array elements retain their full representation.
+  begin_tracking(1);
+  result = std_fail_poly(interpreter, &array, 1);
+  assert(result.kind == SYM_EMPTY && interpreter->eval_outcome.kind == EVAL_FAIL);
+  assert(
+    strcmp(
+      interpreter->eval_outcome.as.fail_msg,
+      "(fail-poly) evaluation failed: [\"secret\\0suffix\", \"\"]"
+    ) == 0
+  );
+  assert(allocated_count == 0 && allocation_attempts == 0);
+  assert(interpreter->runtime_allocation_count == 0);
+  // No allocations were made, so end_tracking() would reject this check.
+  tracking = false;
+  clean_evaluation(interpreter);
 
   // Failing the sole result allocation leaves no runtime allocation behind.
   begin_tracking(1);

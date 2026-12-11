@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "stdlib-assertions.h"
+#include "symbol-print.h"
 #include "storage.h"
 #include "wipe-memory.h"
 #include "evaluate.h"
@@ -127,4 +128,74 @@ Datum std_assert(Interpreter *interpreter, const Datum *args, size_t argc) {
 // (fail) — Unconditionally fail evaluation with zero or more string fragments.
 Datum std_fail(Interpreter *interpreter, const Datum *args, size_t argc) {
   return trigger_eval_failure(interpreter, args, argc, "fail", true);
+}
+
+// (fail-poly) — Unconditionally fail with native stringified message fragments.
+Datum std_fail_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
+  Datum return_value = { .kind = SYM_EMPTY };
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  bool has_message = false;
+
+  // Validate every argument before constructing the diagnostic, including
+  // fragments that would not fit in the evaluator’s fixed-size buffer.
+  for (size_t i = 0; i < argc; ++i) {
+    size_t length;
+    if (!measure_stringified_datum(args[i], &length)) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(fail-poly) cannot stringify argument %zu",
+        i + 1
+      );
+      goto fail;
+    }
+    if (length != 0) has_message = true;
+  }
+
+  snprintf(
+    fail_msg,
+    sizeof(fail_msg),
+    "%s",
+    has_message
+      ? "(fail-poly) evaluation failed: "
+      : "(fail-poly) evaluation failed"
+  );
+  if (!has_message) goto fail;
+
+  // Each standalone string ends at its own first NUL, not at the end of
+  // the entire message. The renderer preserves escaped NULs in arrays.
+  size_t used = strlen(fail_msg);
+  for (
+    size_t i = 0;
+    i < argc && used < (sizeof(fail_msg) - 1);
+    ++i
+  ) {
+    size_t written;
+    // Reserve one byte for the diagnostic’s trailing NUL. Large arrays and
+    // strings are rendered into the remaining space without a heap buffer.
+    if (
+      !write_stringified_datum_prefix(
+        args[i],
+        fail_msg + used,
+        (sizeof(fail_msg) - used) - 1,
+        &written
+      )
+    ) {
+      snprintf(
+        fail_msg,
+        sizeof(fail_msg),
+        "(fail-poly) cannot stringify argument %zu",
+        i + 1
+      );
+      goto fail;
+    }
+    used += written;
+    fail_msg[used] = '\0';
+  }
+  goto fail;
+
+  fail:
+    report_evaluation_failure(interpreter, fail_msg);
+    wipe_memory(fail_msg, sizeof(fail_msg));
+    return return_value;
 }

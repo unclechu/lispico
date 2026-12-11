@@ -143,6 +143,51 @@ int main(void) {
     "(fail) evaluation failed: ab"
   );
 
+  // Polymorphic messages follow native stringification, not diagnostic show.
+  check_program(&interpreter, "(fail-poly)", EVAL_FAIL, "(fail-poly) evaluation failed");
+  check_program(
+    &interpreter,
+    "(fail-poly \"\" \"\\0ignored\")",
+    EVAL_FAIL,
+    "(fail-poly) evaluation failed"
+  );
+  check_program(
+    &interpreter,
+    "(fail-poly \"Expected \" 3 \" items, got \" (arr \"a\" \"b\"))",
+    EVAL_FAIL,
+    "(fail-poly) evaluation failed: Expected 3 items, got [\"a\", \"b\"]"
+  );
+  check_program(
+    &interpreter,
+    "(fail-poly \"a\\0b\" -42 1.25 (arr \"c\\0d\"))",
+    EVAL_FAIL,
+    "(fail-poly) evaluation failed: a-421.25[\"c\\0d\"]"
+  );
+  check_program(
+    &interpreter,
+    "(fail-poly \"prefix\" (if false 1))",
+    EVAL_FAIL,
+    "(fail-poly) cannot stringify argument 2"
+  );
+  check_program(
+    &interpreter,
+    "(call \"fail-poly\" \"value: \" 42)",
+    EVAL_FAIL,
+    "(fail-poly) evaluation failed: value: 42"
+  );
+  check_program(
+    &interpreter,
+    "(apply \"fail-poly\" (arr 1 2 3))",
+    EVAL_FAIL,
+    "(fail-poly) evaluation failed: 123"
+  );
+  check_program(
+    &interpreter,
+    "(if false (fail-poly \"unexpected\" 123))",
+    EVAL_OK,
+    NULL
+  );
+
   // `(assert)` supports any number of eagerly checked string fragments.
   check_program(&interpreter, "(assert true)", EVAL_OK, NULL);
   check_program(&interpreter, "(assert false)", EVAL_FAIL, "(assert) assertion failed");

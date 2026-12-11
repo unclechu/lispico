@@ -39,6 +39,7 @@ typedef struct {
   size_t capacity;
   FILE *stream;
   size_t length;
+  bool truncate;
 } ValueRenderTarget;
 
 static bool render_bytes(ValueRenderTarget *target, const char *data, size_t length) {
@@ -46,8 +47,13 @@ static bool render_bytes(ValueRenderTarget *target, const char *data, size_t len
   if (data == NULL || length > (SIZE_MAX - target->length)) return false;
 
   if (target->data != NULL) {
-    if (length > (target->capacity - target->length)) return false;
-    memcpy(target->data + target->length, data, length);
+    size_t remaining = target->capacity - target->length;
+    if (length > remaining) {
+      if (!target->truncate) return false;
+      // A diagnostic needs only the prefix that fits its fixed buffer.
+      length = remaining;
+    }
+    if (length != 0) memcpy(target->data + target->length, data, length);
   } else if (target->stream != NULL) {
     // Bound each write even for very large borrowed strings.
     for (size_t offset = 0; offset < length;) {
@@ -276,6 +282,25 @@ bool write_stringified_datum(Datum datum, char *data, size_t length) {
     render_stringified_datum(&target, datum) &&
     target.length == length
   );
+}
+
+// Render only the prefix that fits, without allocating the complete text.
+// The caller reserves space for any trailing NUL separately.
+bool write_stringified_datum_prefix(
+  Datum datum,
+  char *data,
+  size_t capacity,
+  size_t *written
+) {
+  if (data == NULL) return false;
+  ValueRenderTarget target = {
+    .data = data,
+    .capacity = capacity,
+    .truncate = true,
+  };
+  if (!render_stringified_datum(&target, datum)) return false;
+  *written = target.length;
+  return true;
 }
 
 bool print_stringified_datum(Datum datum, FILE *stream) {

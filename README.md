@@ -2735,14 +2735,29 @@ expressive capabilities of the language.
     + `(fail "Expected " (type s 3) " items")` → Evaluation failure with
       message: `(fail) evaluation failed: Expected 3 items`
 
-    Both `(assert)` and `(fail)` build their diagnostics directly in the
+    + `(fail-poly [VALUE…])` — Like `(fail)`, but each message fragment
+      is rendered as if native runtime `(stringify)` had been applied to it,
+      without allocating the resulting strings. Accepts strings, numbers
+      and arrays, concatenated without separators. Empty evaluation results
+      and labels are not stringifiable. With no arguments or only empty
+      textual fragments, it reports `(fail-poly) evaluation failed`.
+
+    + `(fail-poly "Expected " 3 " items, got " (arr "a" "b"))` →
+      Evaluation failure with message:
+      `(fail-poly) evaluation failed: Expected 3 items, got ["a", "b"]`
+
+    All three functions build their diagnostics directly in the
     evaluator’s fixed-size `ERR_MSG_SIZE` buffer, without allocating a joined
     string. Messages exceeding the buffer are truncated; each function’s
-    diagnostic prefix consumes part of the buffer. An embedded NUL terminates
-    the visible diagnostic text. All arguments are evaluated and validated
-    before a failure is reported.
+    diagnostic prefix consumes part of the buffer. In `(assert)` and `(fail)`,
+    an embedded NUL terminates the entire visible diagnostic text. In
+    `(fail-poly)`, it terminates only the affected standalone string fragment;
+    subsequent fragments are still rendered. Quoted array elements preserve
+    their full contents using escape sequences. All arguments are evaluated
+    and validated before a failure is reported. `(fail-poly)` requires no
+    GC-controlled or temporary host-side content allocations.
 
-    Both functions are ordinary native functions. Their arguments are
+    All three are ordinary native functions. Their arguments are
     evaluated eagerly, including every `(assert)` message fragment even if
     the assertion succeeds. A dynamically constructed message can be made
     conditional by placing `(fail)` inside an `(if)` branch:
@@ -2756,8 +2771,8 @@ expressive capabilities of the language.
 
     On failure, Lispico reports the usual expression location and source
     excerpt, unlike `(exit)`, which terminates evaluation without reporting
-    an evaluation failure. Both `(assert)` and `(fail)` work through native
-    `(call)` and `(apply)` dispatch.
+    an evaluation failure. All three functions work through native `(call)`
+    and `(apply)` dispatch.
 
   * Type inspection
 

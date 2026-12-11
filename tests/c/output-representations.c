@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "../../src/evaluate.h"
+#include "../../src/stdlib-assertions.h"
 #include "../../src/stdlib-file-io.h"
 #include "../../src/stdlib-gc.h"
 #include "../../src/stdlib-print.h"
@@ -239,6 +240,58 @@ static void check_numeric_format(Interpreter *interpreter, Value value) {
   clean_evaluation(interpreter);
 }
 
+// The diagnostic buffer can be filled even when the sole GC slot is in use.
+static void check_failure_messages(Interpreter *interpreter, Datum array, Datum text) {
+  Datum args[] = {
+    text,
+    array,
+    byte_datum(42),
+  };
+  check_failure(
+    interpreter,
+    std_fail_poly,
+    args,
+    3,
+    "(fail-poly) evaluation failed: abc[\"abc\\0def\", \"\"]42"
+  );
+
+  // Compare the entire truncated diagnostic, including its terminating NUL.
+  char long_text[ERR_MSG_SIZE + 32];
+  memset(long_text, 'x', sizeof(long_text));
+  long_text[sizeof(long_text) - 1] = '\0';
+  args[0] = text_datum(long_text);
+  char expected[ERR_MSG_SIZE];
+  const char prefix[] = "(fail-poly) evaluation failed: ";
+  memset(expected, 'x', sizeof(expected));
+  memcpy(expected, prefix, sizeof(prefix) - 1);
+  expected[sizeof(expected) - 1] = '\0';
+  Datum result = std_fail_poly(interpreter, args, 3);
+  assert(result.kind == SYM_EMPTY);
+  assert(interpreter->eval_outcome.kind == EVAL_FAIL);
+  assert(memcmp(interpreter->eval_outcome.as.fail_msg, expected, sizeof(expected)) == 0);
+  assert(interpreter->runtime_allocation_count == 1);
+  interpreter->eval_outcome = (EvalOutcome) {0};
+
+  // A single oversized array element must also fit the bounded renderer.
+  String element = args[0].as.value.as.string;
+  args[0] = array_datum(TYPE_STRING, &element, 1);
+  // The representation begins with the opening bracket and quotation mark.
+  expected[sizeof(prefix) - 1] = '[';
+  expected[sizeof(prefix)] = '"';
+  result = std_fail_poly(interpreter, args, 3);
+  assert(result.kind == SYM_EMPTY);
+  assert(interpreter->eval_outcome.kind == EVAL_FAIL);
+  assert(memcmp(interpreter->eval_outcome.as.fail_msg, expected, sizeof(expected)) == 0);
+  assert(interpreter->runtime_allocation_count == 1);
+  interpreter->eval_outcome = (EvalOutcome) {0};
+
+  // Invalid later arguments still take precedence over message truncation.
+  args[2] = (Datum) { .kind = SYM_EMPTY };
+  check_failure(interpreter, std_fail_poly, args, 3, "cannot stringify argument 3");
+  args[2].kind = SYM_LABEL;
+  check_failure(interpreter, std_fail_poly, args, 3, "cannot stringify argument 3");
+}
+
 int main(void) {
   static Expression expressions[16] = {0};
   static ExpressionAllocation expression_allocations[16] = {0};
@@ -311,6 +364,7 @@ int main(void) {
   Datum array = array_datum(TYPE_STRING, strings, 2);
   check_streams(&interpreter, array, text);
   check_files(&interpreter, array, text);
+  check_failure_messages(&interpreter, array, text);
   check_failure(&interpreter, std_stringify, &array, 1, "allocation capacity reached");
   check_failure(&interpreter, std_stringify, &empty, 0, "expects exactly 1 argument");
   Datum missing = { .kind = SYM_EMPTY };
