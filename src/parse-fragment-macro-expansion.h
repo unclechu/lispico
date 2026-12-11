@@ -806,12 +806,12 @@ static bool evaluate_macro_environment_variable(
     return parser_fail(
       parser,
       read
-        ? "(env-var-read) expects 1 or 2 arguments"
-        : "(env-var-has) expects exactly one argument"
+        ? "(read-env-var) expects 1 or 2 arguments"
+        : "(has-env-var) expects exactly one argument"
     );
   const MacroNode *fallback = argument->next;
   if (fallback != NULL && fallback->next != NULL)
-    return parser_fail(parser, "(env-var-read) expects 1 or 2 arguments");
+    return parser_fail(parser, "(read-env-var) expects 1 or 2 arguments");
 
   MacroLiteral key = {0};
   MacroLiteral default_value = {0};
@@ -835,12 +835,12 @@ static bool evaluate_macro_environment_variable(
   }
 
   // Validate the default even when the variable has a nonempty value, matching
-  // runtime `(env-var-read)`. No later lookup can invalidate these literals.
+  // runtime `(read-env-var)`. No later lookup can invalidate these literals.
   if (fallback != NULL) {
     if (!resolve_condition_operand(parser, fallback, bindings, depth + 1u, &default_value))
       goto cleanup;
     if (default_value.node.kind != EXPR_STRING) {
-      parser_fail(parser, "(env-var-read) default must be a parse-time string");
+      parser_fail(parser, "(read-env-var) default must be a parse-time string");
       goto cleanup;
     }
   }
@@ -858,7 +858,7 @@ static bool evaluate_macro_environment_variable(
     snprintf(
       message,
       sizeof(message),
-      "(env-var-read) environment variable “%s” is not set",
+      "(read-env-var) environment variable “%s” is not set",
       key.node.text
     );
     parser_fail(parser, message);
@@ -1676,13 +1676,13 @@ static bool resolve_macro_literal_impl(
         );
       if (strcmp(name, "get") == 0)
         return get_macro_value(parser, node, bindings, depth, mode, result);
-      if (strcmp(name, "env-var-has") == 0 || strcmp(name, "env-var-read") == 0)
+      if (strcmp(name, "has-env-var") == 0 || strcmp(name, "read-env-var") == 0)
         return evaluate_macro_environment_variable(
           parser,
           node,
           bindings,
           depth,
-          strcmp(name, "env-var-read") == 0,
+          strcmp(name, "read-env-var") == 0,
           result
         );
       if (strcmp(name, "type-of") == 0)

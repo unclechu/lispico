@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/read-env-var-non-string-default.lisp:1:1: (read-env-var) expects a string default value, got type: TYPE_U32
+1 | (read-env-var "LISPICO_TEST_ENV_PRESENT" 123) ; Default must be a string, even when unused
+  | ↑

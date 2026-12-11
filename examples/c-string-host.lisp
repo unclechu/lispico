@@ -7,12 +7,12 @@
   "Hello from a file\nSecond line\n"))
 (write-file (str-take "/dev/null-more" 9) "ignored")
 
-(assert (env-var-has (str-take "LISPICO_TEST_ENV_PRESENT-more" 24)))
+(assert (has-env-var (str-take "LISPICO_TEST_ENV_PRESENT-more" 24)))
 (assert (==
-  (env-var-read (str-take "LISPICO_TEST_ENV_PRESENT-more" 24))
+  (read-env-var (str-take "LISPICO_TEST_ENV_PRESENT-more" 24))
   "Hello from environment"))
 (assert (==
-  (env-var-read (str-take "LISPICO_TEST_ENV_EMPTY-more" 22) "fallback")
+  (read-env-var (str-take "LISPICO_TEST_ENV_EMPTY-more" 22) "fallback")
   "fallback"))
 
 ; Suffix slices already known to end with NUL are borrowed by the C helper.

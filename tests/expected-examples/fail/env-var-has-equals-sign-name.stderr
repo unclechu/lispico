@@ -1,3 +1,0 @@
-[FAIL] Evaluation failed: examples/fail/env-var-has-equals-sign-name.lisp:1:1: (env-var-has) invalid environment variable name
-1 | (env-var-has "FOO=BAR") ; Names cannot contain '='
-  | ↑

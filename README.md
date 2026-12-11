@@ -3175,11 +3175,11 @@ expressive capabilities of the language.
   `src/stdlib-env-var.h` and calling `POPULATE_STDLIB_ENV_VAR()` when
   populating native functions (as `interpreter.c` does).
 
-  * `(env-var-has STRING)` — Return a `u32` boolean indicating whether an
+  * `(has-env-var STRING)` — Return a `u32` boolean indicating whether an
     environment variable exists. A variable set to an empty string counts as
     set, so this returns `true` even when its value is `""`.
 
-  * `(env-var-read STRING [STRING])` — Read an environment variable as a string.
+  * `(read-env-var STRING [STRING])` — Read an environment variable as a string.
     The second argument is an optional default string.
 
     + If the variable exists and is nonempty, return its value.
@@ -3197,9 +3197,9 @@ expressive capabilities of the language.
   Example:
 
   ```lisp
-  (env-var-has "HOME")
-  (var "home" (env-var-read "HOME" "/"))
-  (var "editor" (env-var-read "EDITOR" "vi"))
+  (has-env-var "HOME")
+  (var "home" (read-env-var "HOME" "/"))
+  (var "editor" (read-env-var "EDITOR" "vi"))
   ```
 
   ### C-string conversion for host applications
@@ -5216,8 +5216,8 @@ expressions. Use `descend` to emit a value in ordinary source.
 | `(str-slice STRING FROM LENGTH)` | Select an exact byte range.                   |
 | `(str-take STRING N)`            | Select the first N bytes.                     |
 | `(str-drop STRING N)`            | Skip the first N bytes.                       |
-| `(env-var-has KEY)`              | Test environment variable presence.           |
-| `(env-var-read KEY [DEFAULT])`   | Read an environment string.                   |
+| `(has-env-var KEY)`              | Test environment variable presence.           |
+| `(read-env-var KEY [DEFAULT])`   | Read an environment string.                   |
 
 The three string queries share their runtime counterparts’ implementations
 and return `u32` values. `str-len` counts bytes before the
@@ -5257,8 +5257,8 @@ modifies its operands.
 
 Both environment functions resolve their operands during parsing and return
 a value. The key must be a nonempty string without `=` or embedded
-NUL bytes. `env-var-has` returns a `u32` boolean, including true for an
-existing empty value. `env-var-read` returns a string snapshot; its
+NUL bytes. `has-env-var` returns a `u32` boolean, including true for an
+existing empty value. `read-env-var` returns a string snapshot; its
 optional string default is used for absent or empty values. Without a default,
 an absent variable fails parsing, whereas an existing empty value returns
 `""`. A supplied default is resolved and validated even when it is not used.
@@ -5268,8 +5268,8 @@ at runtime.
 
 ```lisp
 (define "KEY" (descend (str "HO" "ME")))
-(descend (env-var-has KEY))
-(descend (env-var-read KEY "/"))
+(descend (has-env-var KEY))
+(descend (read-env-var KEY "/"))
 ```
 
 `macro-assert` is a structural parse-time directive; it emits no expression

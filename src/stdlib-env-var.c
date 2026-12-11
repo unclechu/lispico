@@ -71,12 +71,12 @@ static bool validate_environment_variable_name(
   return true;
 }
 
-// (env-var-has) — Check whether an environment variable is set (including empty values)
-Datum std_env_var_has(Interpreter *interpreter, const Datum *args, size_t argc) {
+// (has-env-var) — Check whether an environment variable is set (including empty values)
+Datum std_has_env_var(Interpreter *interpreter, const Datum *args, size_t argc) {
   Datum return_value = { .kind = SYM_EMPTY };
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   CString name_string = {0};
-  const char fn_name[] = "env-var-has";
+  const char fn_name[] = "has-env-var";
 
   if (!validate_argc(interpreter, fn_name, &fail_msg, 1, argc)) return return_value;
 
@@ -100,12 +100,12 @@ Datum std_env_var_has(Interpreter *interpreter, const Datum *args, size_t argc) 
     return return_value;
 }
 
-// (env-var-read) — Read an environment variable, optionally falling back on unset or empty
-Datum std_env_var_read(Interpreter *interpreter, const Datum *args, size_t argc) {
+// (read-env-var) — Read an environment variable, optionally falling back on unset or empty
+Datum std_read_env_var(Interpreter *interpreter, const Datum *args, size_t argc) {
   Datum return_value = { .kind = SYM_EMPTY };
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   CString name_string = {0};
-  const char fn_name[] = "env-var-read";
+  const char fn_name[] = "read-env-var";
 
   if (argc < 1 || argc > 2) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) expects 1 or 2 arguments, got %zu", fn_name, argc);

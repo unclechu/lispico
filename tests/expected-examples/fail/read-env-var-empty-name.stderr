@@ -1,0 +1,3 @@
+[FAIL] Evaluation failed: examples/fail/read-env-var-empty-name.lisp:1:1: (read-env-var) invalid environment variable name
+1 | (read-env-var "" "fallback") ; Empty environment variable names are invalid
+  | ↑
