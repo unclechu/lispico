@@ -21,8 +21,15 @@
   (macro-assert (== (stringify (descend x)) "5")))
 (expand-macro "inspect" (+ 2 3))
 
-; Scalar spellings and direct value computations are unchanged.
+; Direct syntax, stored syntax and supplied syntax follow the same rules.
 (macro-assert (== (stringify 0x2A) "0x2A"))
-(macro-assert (== (stringify (+ 1 2)) "3"))
-(macro-assert (== (stringify (str "a" "b")) "ab"))
+(macro-assert (== (stringify (+ 1 2)) "(+ 1 2)"))
+(macro-assert (== (stringify (str "a" "b")) "(str \"a\" \"b\")"))
+(macro-assert (== (stringify (/ 1 0)) "(/ 1 0)"))
+(macro-assert (== (stringify (seq 1 2 3)) "1 2 3"))
+(macro-assert (== (stringify (seq)) ""))
+(macro-assert (== (stringify (descend (+ 1 2))) "3"))
+(macro-assert (== (stringify (descend (str "a" "b"))) "ab"))
+(define "+" 123)
+(macro-assert (== (stringify (+ 1 2)) "(+ 1 2)"))
 (println "AST stringification passed")

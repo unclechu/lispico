@@ -392,6 +392,16 @@ static bool transform_macro_literal(
           ? "(show) expects a literal"
           : "(stringify) expects a literal or expression";
 
+  // Like `type-of`, `stringify` inspects directly authored lists without
+  // reducing them. Only explicit reduction and substitution wrappers are
+  // processed. Names still use the ordinary binding lookup.
+  MacroLiteralMode mode =
+    conversion
+      ? MACRO_LITERAL_VALUE
+      : MACRO_LITERAL_CLASSIFY_SYNTAX;
+  if (!conversion && !show && argument->kind == EXPR_LIST)
+    mode = MACRO_LITERAL_CLASSIFY_ARGUMENT;
+
   // Resolving the operand introduces another level of recursive
   // literal resolution, so increment the depth to enforce the
   // parser’s recursion limit.
@@ -401,7 +411,7 @@ static bool transform_macro_literal(
     bindings,
     depth + 1u,
     invalid,
-    conversion ? MACRO_LITERAL_VALUE : MACRO_LITERAL_CLASSIFY_SYNTAX,
+    mode,
     &operand
   )) goto cleanup;
   result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };

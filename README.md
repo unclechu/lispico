@@ -5355,7 +5355,9 @@ observe the same namespace. The result is independent of the stored value.
 (descend (== (kind-of "FLAG") empty-kind)) ; 0
 (define "KEY" (descend (type name "FLAG")))
 (descend (!= (kind-of (stringify KEY)) empty-kind)) ; 1
-(descend (== (kind-of (stringify (type name "MISSING"))) empty-kind)) ; 1
+(descend (==
+  (kind-of (stringify (descend (type name "MISSING"))))
+  empty-kind)) ; 1
 (define "TYPE" (descend i32))
 (descend (type TYPE 42))
 (descend (type (get "s") 42)) ; "42"
@@ -5557,7 +5559,7 @@ looking up the symbol during parsing. For example:
 (var "smth" 42)
 (assert (== (descend (type name "smth")) 42))
 (assert (== (descend (type name (str "sm" "th"))) 42))
-(assert (== (descend (stringify (type name "smth"))) "smth"))
+(assert (== (descend (stringify (descend (type name "smth")))) "smth"))
 (assert (== ((descend (type name "+")) 1 2) 3))
 ```
 
@@ -5583,8 +5585,8 @@ reparsing numeric text; the future binary compiler will need to preserve it.
 #### `(stringify)` and source-spelling preservation
 
 `(stringify ARG)` is a **parse-time AST transformation**, not a runtime
-string conversion. It accepts a direct literal, a bound AST fragment, or a
-value produced by another supported parse-time transformation. Unreduced
+string conversion. It accepts a direct literal, a bound or supplied AST
+fragment, or an explicitly reduced value. Unreduced
 expression trees are rendered using the Lispico expression renderer shared
 with `--debug-expressions`, without evaluating their contents or emitting
 them into runtime storage.
@@ -5618,10 +5620,9 @@ spelling.
 
 Inside an unreduced expression tree, numbers and strings use the debug
 renderer’s canonical source representation, including escaping, indentation
-and reconstruction of typed literals. A direct, supported parse-time value
-function still computes its result as before. To stringify an unreduced
-arithmetic expression, store it in a definition or pass it as a macro
-argument; use `descend` to explicitly reduce such syntax before stringifying.
+and reconstruction of typed literals. Directly supplied expressions are
+rendered without reduction, just like stored and substituted expressions.
+Use `descend` to explicitly reduce an expression before stringifying it.
 
 ```lisp
 (define "FOO" (+ 1 2 bar))

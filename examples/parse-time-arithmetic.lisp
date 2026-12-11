@@ -3,7 +3,7 @@
 (define "HEIGHT" 25)
 (define "CAPACITY" (descend (* WIDTH HEIGHT)))
 (macro-assert (== CAPACITY 2000))
-(macro-assert (== (stringify (+ 1_000 2_000)) "3000"))
+(macro-assert (== (stringify (descend (+ 1_000 2_000))) "3000"))
 (macro-assert (== (show (pow 2 10)) "TYPE_U32(1024)"))
 (macro-assert (== (mod 15 4) 3))
 (macro-assert (or true (/ 1 0)))
