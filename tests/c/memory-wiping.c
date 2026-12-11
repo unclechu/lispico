@@ -1028,9 +1028,9 @@ int main(void) {
     {
       "(instruction \"partial\" \"secret\") \"allocated\" "
       "(define \"key\" (descend (str \"some-\" \"name\"))) (define key 42) "
-      "(macro-assert (== (get key) 42) (show (get key))) "
+      "(macro-assert (== (get key) 42) (show (descend (get key)))) "
       "(macro \"require\" (args \"key\") (macro-assert (== (get key) 0) "
-      "\"Got \" (show (get key)))) "
+      "\"Got \" (show (descend (get key))))) "
       "(expand-macro \"require\" (descend (str \"some-\" \"name\")))",
       "(macro-assert) assertion failed: Got TYPE_U32(42)"
     },
@@ -1059,9 +1059,14 @@ int main(void) {
     { "(instruction \"partial\" \"secret\") \"allocated\" (error)", "Parse-time error" },
     { "(macro \"abort\" (args) (error)) (expand-macro \"abort\")", "Parse-time error" },
     {
-      "(macro \"abort\" (args \"x\") (error (show \"a\\0b\") \" \" (show (type i32 x)) \" \" "
+      "(macro \"abort\" (args \"x\") (error (show \"a\\0b\") \" \" "
+      "(show (descend (type i32 x))) \" \" "
       "(stringify x))) (expand-macro \"abort\" 1_000)",
       "TYPE_STRING(\"a\\0b\") TYPE_I32(1000) 1_000",
+    },
+    {
+      "(define \"TREE\" (println \"sensitive AST\")) (error (show TREE))",
+      "TYPE_EXPR((println \"sensitive AST\"))"
     },
     {
       "(seq (instruction \"partial\" \"secret\") \"allocated\" "
@@ -1078,7 +1083,7 @@ int main(void) {
     },
     {
       "(instruction \"partial\" \"secret\") (descend (type name \"smth\"))\n"
-      "(macro \"abort\" (args \"x\") (error (show (type name x))))\n"
+      "(macro \"abort\" (args \"x\") (error (show (descend (type name x)))))\n"
       "(expand-macro \"abort\" (descend (str \"sm\" \"th\")))",
       "TYPE_NAME(smth)"
     },

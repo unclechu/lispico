@@ -104,7 +104,7 @@
 (assert (== (descend (str "a\0" "b")) "a\0b"))
 (assert (== (descend (str "a" (str "b" "c"))) "abc"))
 (assert (== (descend (type s (> 3 2))) "1"))
-(assert (== (descend (show (== 3 2))) "TYPE_U32(0)"))
+(assert (== (descend (show (descend (== 3 2)))) "TYPE_U32(0)"))
 (assert (== (descend (stringify (descend (or 0 1)))) "1"))
 (assert (== (descend (type i32 1)) (type i32 1)))
 (macro "describe" (args "arg1" "arg2")

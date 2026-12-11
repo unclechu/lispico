@@ -1635,7 +1635,7 @@ int main(void) {
       "(assert (== (+ 100 (descend (get target))) 223))\n"
       "(assert (== (descend (get (type name \"some-name\"))) 123))\n"
       "(define \"alias\" (descend (type name \"target\")))\n"
-      "(assert (== (descend (show (get alias))) \"TYPE_NAME(some-name)\"))\n"
+      "(assert (== (descend (show (descend (get alias)))) \"TYPE_NAME(some-name)\"))\n"
       "(assert (== (descend (get (get alias))) 123))\n"
       "(macro \"get-arg\" (args \"x\") (descend (get (type name \"x\"))))\n"
       "(assert (== (expand-macro \"get-arg\" 42) 42))\n"
@@ -1894,7 +1894,7 @@ int main(void) {
       "descend (type name \"smth\")) 42))\n"
       "(assert (== (descend (type name \"smth\")) 42))\n"
       "(assert (== (descend (stringify (descend (type name \"smth\")))) \"smth\"))\n"
-      "(assert (== (descend (show (type name \"smth\"))) \"TYPE_NAME(smth)\"))\n"
+      "(assert (== (descend (show (descend (type name \"smth\")))) \"TYPE_NAME(smth)\"))\n"
       "(assert (descend (== (type name \"smth\") (type name \"smth\"))))\n"
       "(macro \"kind\" (args \"x\") (descend (== (type-of x) name)))\n"
       "(macro \"forward\" (args \"x\" \"t\") (expand-macro \"kind\" (descend (type t x))))\n"
@@ -2376,7 +2376,7 @@ int main(void) {
       "(assert (== (descend (str \"a\\0\" \"b\")) \"a\\0b\"))\n"
       "(assert (== (descend (str \"a\" (str \"b\" \"c\"))) \"abc\"))\n"
       "(assert (== (descend (type s (> 3 2))) \"1\"))\n"
-      "(assert (== (descend (show (== 3 2))) \"TYPE_U32(0)\"))\n"
+      "(assert (== (descend (show (descend (== 3 2)))) \"TYPE_U32(0)\"))\n"
       "(assert (== (descend (stringify (descend (or 0 1)))) \"1\"))\n"
       "(assert (== (descend (type i32 1)) (type i32 1)))\n"
       "(macro \"describe\" (args \"arg1\" \"arg2\")\n"
@@ -2661,7 +2661,7 @@ int main(void) {
       "(assert (== (descend (show 1.25e+3)) \"TYPE_F32(1.25e+3)\"))\n"
       "(assert (== (descend (show missing)) \"TYPE_NAME(missing)\"))\n"
       "(assert (== (descend (show \"foo\")) \"TYPE_STRING(\\\"foo\\\")\"))\n"
-      "(assert (== (descend (show (type i32 123))) \"TYPE_I32(123)\"))\n"
+      "(assert (== (descend (show (descend (type i32 123)))) \"TYPE_I32(123)\"))\n"
       "(assert (== (descend (stringify (descend (type f32 123)))) \"123\"))\n"
       "(assert (== (descend (type s 1_000_000)) \"1000000\"))\n"
       "(assert (== (descend (type i32 -1.9)) -1))\n"
@@ -2669,7 +2669,7 @@ int main(void) {
       "(assert (== (descend (type f32 \"1.25e+3\")) 1250.0))\n"
       "(assert (== (descend (type s (type i32 123))) \"123\"))\n"
       "(assert (== (descend (type s \"a\\0b\")) \"a\\0b\"))\n"
-      "(assert (== (descend (show (type f32 1.25))) \"TYPE_F32(1.25)\"))\n"
+      "(assert (== (descend (show (descend (type f32 1.25)))) \"TYPE_F32(1.25)\"))\n"
       "(assert (== (descend (type s 0.1)) (type s 0.1)))\n"
       "(macro \"inner-literal\" (args \"x\") (descend (show x)))\n"
       "(macro \"forward-literal\" (args \"x\") (expand-macro \"inner-literal\" x))\n"
@@ -2683,7 +2683,7 @@ int main(void) {
       "(macro \"invoke-literal\" (args \"op\" \"arg\") (descend (op arg)))\n"
       "(assert (== (expand-macro \"invoke-literal\" show foo) \"TYPE_NAME(foo)\"))\n"
       "(when-defined \"OFF\" (descend (type u32 -1)))\n"
-      "(macro \"unused-literal\" (args) (descend (show (str-len \"abc\"))))\n"
+      "(macro \"unused-literal\" (args) (descend (show (descend (str-len \"abc\")))))\n"
       "(assert (== (descend (type u32 123)) (type u32 123)))\n"
       "(assert (== (descend (type i32 123)) (type i32 123)))\n"
       "(assert (== (descend (type f32 123)) (type f32 123)))\n"
@@ -2771,22 +2771,24 @@ int main(void) {
       0,
       mapped
     );
-    check_parse_failure(
+    check_program(
       &interpreter,
-      "(descend (show (println \"x\")))",
-      "expects a literal",
+      "(macro-assert (== (show (+ 1 2)) \"TYPE_EXPR((+ 1 2))\"))\n"
+      "(macro-assert (== (show (descend (+ 1 2))) \"TYPE_U32(3)\"))\n"
+      "(define \"TREE\" (/ 1 0))\n"
+      "(macro-assert (== (show TREE) \"TYPE_EXPR((/ 1 0))\"))\n"
+      "(macro-assert (== (show (println \"x\")) \"TYPE_EXPR((println \\\"x\\\"))\"))\n"
+      "(macro-assert (== (show (seq)) \"TYPE_EXPR()\"))\n"
+      "42",
+      NULL,
+      42,
+      0,
       mapped
     );
     check_parse_failure(
       &interpreter,
       "(descend (type i32 (println \"abc\")))",
       "expects a scalar literal",
-      mapped
-    );
-    check_parse_failure(
-      &interpreter,
-      "(descend (show (error \"must not execute\")))",
-      "(error) is not intended to be used inside parse-time expressions",
       mapped
     );
     check_parse_failure(

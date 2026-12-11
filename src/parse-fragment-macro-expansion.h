@@ -379,6 +379,7 @@ static bool transform_macro_literal(
   }
 
   MacroLiteral operand = {0};
+  MacroLiteral rendered = {0};
   bool success = false;
   char text[NUMBER_TEXT_CAPACITY] = {'\0'};
   char message[ERR_MSG_SIZE] = {'\0'};
@@ -389,17 +390,17 @@ static bool transform_macro_literal(
       : conversion
         ? "(type) expects a scalar literal"
         : show
-          ? "(show) expects a literal"
+          ? "(show) expects a literal or expression"
           : "(stringify) expects a literal or expression";
 
-  // Like `type-of`, `stringify` inspects directly authored lists without
-  // reducing them. Only explicit reduction and substitution wrappers are
-  // processed. Names still use the ordinary binding lookup.
+  // Like `type-of`, the text inspectors preserve directly authored lists.
+  // Only explicit reduction and substitution wrappers are processed.
+  // Names still use the ordinary binding lookup.
   MacroLiteralMode mode =
     conversion
       ? MACRO_LITERAL_VALUE
       : MACRO_LITERAL_CLASSIFY_SYNTAX;
-  if (!conversion && !show && argument->kind == EXPR_LIST)
+  if (!conversion && argument->kind == EXPR_LIST)
     mode = MACRO_LITERAL_CLASSIFY_ARGUMENT;
 
   // Resolving the operand introduces another level of recursive
@@ -416,26 +417,28 @@ static bool transform_macro_literal(
   )) goto cleanup;
   result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };
 
-  // Syntax inspection can return an unreduced list with no scalar spelling.
-  // Render it directly from the borrowed tree, without emitting expressions
-  // or evaluating any of its children. The result owns the rendered bytes.
-  if (
-    !conversion &&
-    !show &&
-    (operand.node.kind == EXPR_LIST || operand.node.kind == MACRO_NODE_RAW_LIST)
-  ) {
-    success = render_macro_syntax(
+  // Render unreduced trees without emitting expressions or evaluating their
+  // children. Stringify transfers the rendered text directly to the result;
+  // show keeps it temporarily for the same type wrapper used for scalar text.
+  bool expression = operand.node.kind == EXPR_LIST || operand.node.kind == MACRO_NODE_RAW_LIST;
+  if (!conversion && expression) {
+    MacroLiteral *output = show ? &rendered : result;
+    if (!render_macro_syntax(
       &operand.node,
       parser->syntax_renderer,
-      &result->owned_text,
-      &result->node.text_length,
+      &output->owned_text,
+      &output->node.text_length,
       &message
-    );
-    if (success) result->node.text = result->owned_text;
-    else parser_fail(parser, message);
-    goto cleanup;
-  }
-  if (operand.node.text == NULL) {
+    )) {
+      parser_fail(parser, message);
+      goto cleanup;
+    }
+    output->node.text = output->owned_text;
+    if (!show) {
+      success = true;
+      goto cleanup;
+    }
+  } else if (operand.node.text == NULL) {
     parser_fail(parser, invalid);
     goto cleanup;
   }
@@ -544,9 +547,15 @@ static bool transform_macro_literal(
     goto cleanup;
   }
 
-  const char *kind = value.type == TYPE_VOID ? "TYPE_NAME" : show_ValueType(value.type);
+  const char *kind =
+    expression
+      ? "TYPE_EXPR"
+      : value.type == TYPE_VOID
+        ? "TYPE_NAME"
+        : show_ValueType(value.type);
+  const MacroNode *shown_operand = expression ? &rendered.node : &operand.node;
   size_t prefix = strlen(kind);
-  size_t length = operand.node.text_length;
+  size_t length = shown_operand->text_length;
 
   // Ensure that neither the allocation size nor the stored string
   // length overflows its respective integer type.
@@ -577,7 +586,7 @@ static bool transform_macro_literal(
   //            ↓ Copy starts here
   //   TYPE_U32(1_000)
   //   ↳prefix↲     ↑ Copy ends here
-  memcpy(shown + prefix + 1u, operand.node.text, length);
+  memcpy(shown + (prefix + 1u), shown_operand->text, length);
 
   shown[total - 1u] = ')';
   shown[total] = '\0';
@@ -585,8 +594,10 @@ static bool transform_macro_literal(
   result->node.text = shown;
   result->node.text_length = total;
   success = true;
+  goto cleanup;
 
   cleanup:
+    clean_macro_literal(&rendered);
     clean_macro_literal(&operand);
     wipe_memory(text, sizeof(text));
     wipe_memory(message, sizeof(message));
