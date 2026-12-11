@@ -20,7 +20,7 @@ bool populate_stdlib(Interpreter *interpreter, char (*error_message)[ERR_MSG_SIZ
   /* Manual runtime garbage collection */ \
   POPULATE_STDLIB_GC(); \
   \
-  /* Debug value representation */ \
+  /* Textual and debug value representations */ \
   POPULATE_STDLIB_SHOW(); \
   \
   /* Sequences */ \

@@ -3,9 +3,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <inttypes.h>
-#include <limits.h>
 
 #include "symbol-print.h"
+#include "value-conversion.h"
+#include "wipe-memory.h"
 
 // Get a string representation of `SymbolKind` value
 const char* show_SymbolKind(SymbolKind kind) {
@@ -31,158 +32,177 @@ const char* show_ValueType(ValueType type) {
   }
 }
 
-// Render a quoted String, escaping embedded NULs and other special bytes.
-//
-// When `dest` is `NULL`, calculate the required length (excluding the terminator).
-// Otherwise, `dest` must have room for that length plus the `\0` terminator.
-// Preserves UTF-8 bytes while escaping ASCII control characters.
-static bool show_String_to_pointer(char *dest, String string, size_t *length) {
+// A single renderer can measure, fill a caller-owned buffer, or write directly
+// to a stream. The buffer capacity excludes its optional trailing NUL.
+typedef struct {
+  char *data;
+  size_t capacity;
+  FILE *stream;
+  size_t length;
+} ValueRenderTarget;
+
+static bool render_bytes(ValueRenderTarget *target, const char *data, size_t length) {
+  if (length == 0) return true;
+  if (data == NULL || length > (SIZE_MAX - target->length)) return false;
+
+  if (target->data != NULL) {
+    if (length > (target->capacity - target->length)) return false;
+    memcpy(target->data + target->length, data, length);
+  } else if (target->stream != NULL) {
+    // Bound each write even for very large borrowed strings.
+    for (size_t offset = 0; offset < length;) {
+      size_t remaining = length - offset;
+      size_t chunk = remaining > 4096 ? 4096 : remaining;
+      if (fwrite(data + offset, 1, chunk, target->stream) != chunk) return false;
+      offset += chunk;
+    }
+  }
+
+  target->length += length;
+  return true;
+}
+
+static bool render_text(ValueRenderTarget *target, const char *text) {
+  return render_bytes(target, text, strlen(text));
+}
+
+// Standalone textual strings end at their first NUL. A shortened view must
+// retain its backing allocation and restrict writes through the view, just
+// like str-take. Do not inspect bytes beyond the original visible range.
+bool string_text_view(String source, String *result) {
+  if (source.length != 0 && source.data == NULL) return false;
+  *result = source;
+  if (source.length == 0) return true;
+
+  const char *terminator = memchr(source.data, '\0', source.length);
+  if (terminator != NULL) {
+    if (source.base == NULL) return false;
+    result->length = (size_t)(terminator - source.data);
+    result->immutable_ref = true;
+    // The backing buffer is mutable through other references. Conservatively
+    // do not promise a terminator at the end of this shortened view.
+    result->nul_terminated = false;
+  }
+  return true;
+}
+
+// Quoted array elements and diagnostic strings preserve all bytes, including
+// embedded NULs. Stream regular byte runs together rather than byte by byte.
+static bool render_quoted_string(ValueRenderTarget *target, String string) {
   if (string.length != 0 && string.data == NULL) return false;
+  if (!render_text(target, "\"")) return false;
 
   static const char hex[] = "0123456789ABCDEF";
-  size_t pos = 1; // Opening quotation mark
-  if (dest != NULL) dest[0] = '"';
-
+  char escaped[4] = {'\\', 'x', '\0', '\0'};
+  size_t start = 0;
   for (size_t i = 0; i < string.length; ++i) {
     unsigned char byte = (unsigned char)string.data[i];
-    char escaped[4];
-    size_t escaped_length = 1;
+    const char *escape = NULL;
+    size_t escape_length = 2;
 
     switch (byte) {
-      // Render some special chars as common C-escapes (e.g. `\0` for the NUL).
-      case '\0': escaped[0] = '\\'; escaped[1] = '0'; escaped_length = 2; break;
-      case '\n': escaped[0] = '\\'; escaped[1] = 'n'; escaped_length = 2; break;
-      case '\r': escaped[0] = '\\'; escaped[1] = 'r'; escaped_length = 2; break;
-      case '\t': escaped[0] = '\\'; escaped[1] = 't'; escaped_length = 2; break;
-      case '"': escaped[0] = '\\'; escaped[1] = '"'; escaped_length = 2; break;
-      case '\\': escaped[0] = '\\'; escaped[1] = '\\'; escaped_length = 2; break;
+      case '\0': escape = "\\0"; break;
+      case '\n': escape = "\\n"; break;
+      case '\r': escape = "\\r"; break;
+      case '\t': escape = "\\t"; break;
+      case '"': escape = "\\\""; break;
+      case '\\': escape = "\\\\"; break;
       default:
-        // If it is a special character < 0x20
-        // (accounting for DEL 0x7F special character)
-        // then encode it as `\xFF` form where FF is ASCII hex position.
         if (byte < 0x20 || byte == 0x7F) {
-          escaped[0] = '\\';
-          escaped[1] = 'x';
           escaped[2] = hex[byte >> 4];
           escaped[3] = hex[byte & 0x0F];
-          escaped_length = 4;
-        } else {
-          // Regular ASCII character
-          escaped[0] = (char)byte;
+          escape = escaped;
+          escape_length = sizeof(escaped);
         }
         break;
     }
 
-    // Leave space for the closing quotation mark and the terminator.
-    if (pos > SIZE_MAX - escaped_length - 2) return false;
-    if (dest != NULL) memcpy(dest + pos, escaped, escaped_length);
-    pos += escaped_length;
+    if (escape == NULL) continue;
+    if (
+      !render_bytes(target, string.data + start, i - start) ||
+      !render_bytes(target, escape, escape_length)
+    ) goto fail;
+    start = i + 1;
   }
 
-  if (dest != NULL) {
-    dest[pos] = '"';
-    dest[pos + 1] = '\0';
-  }
+  if (
+    start < string.length &&
+    !render_bytes(target, string.data + start, string.length - start)
+  ) goto fail;
+  bool ok = render_text(target, "\"");
+  wipe_memory(escaped, sizeof(escaped));
+  return ok;
 
-  *length = pos + 1;
-  return true;
+  fail:
+    wipe_memory(escaped, sizeof(escaped));
+    return false;
 }
 
-// Make a printable string representation of a `String`.
-//
-// Wraps the string into quotation marks and escapes nonprintable bytes.
-// Will return `NULL` in case of failure (e.g. `malloc`).
-//
-// WARNING! Caller must free the allocated resulting string!
-char* show_String(String string) {
-  size_t shown_string_length;
-  if (!show_String_to_pointer(NULL, string, &shown_string_length)) return NULL;
-  if (shown_string_length >= SIZE_MAX) return NULL;
-  char *shown_string = malloc(shown_string_length + 1);
-  if (shown_string == NULL) return NULL; // Likely OOM
-  if (!show_String_to_pointer(shown_string, string, &shown_string_length)) {
-    free(shown_string);
-    return NULL;
-  }
-  return shown_string;
-}
+// Diagnostic rendering keeps the historical six-decimal float format.
+// Stringification instead uses exactly the scalar conversion’s spelling.
+static bool render_value(
+  ValueRenderTarget *target,
+  Value value,
+  bool diagnostic,
+  bool include_type,
+  bool quote_string
+) {
+  if (
+    include_type &&
+    (
+      !render_text(target, show_ValueType(value.type)) ||
+      !render_text(target, "(")
+    )
+  ) return false;
 
-// Writes a `Value` into the provided buffer.
-//
-// When `dest == NULL` and `capacity == 0`, only calculates
-// the required number of characters (excluding '\0').
-//
-// Returns the number of characters, or -1 on failure.
-static int show_Value_to_pointer(char *dest, size_t capacity, Value value, bool include_type) {
-  const char *shown_type = show_ValueType(value.type);
   switch (value.type) {
-    case TYPE_VOID: return include_type
-      ? snprintf(dest, capacity, "%s(void)", shown_type)
-      : snprintf(dest, capacity, "void");
-    case TYPE_U32: return include_type
-      ? snprintf(dest, capacity, "%s(%" PRIu32 ")", shown_type, value.as.u32)
-      : snprintf(dest, capacity, "%" PRIu32, value.as.u32);
-    case TYPE_I32: return include_type
-      ? snprintf(dest, capacity, "%s(%" PRId32 ")", shown_type, value.as.i32)
-      : snprintf(dest, capacity, "%" PRId32, value.as.i32);
-    case TYPE_F32: return include_type
-      ? snprintf(dest, capacity, "%s(%.6f)", shown_type, value.as.f32)
-      : snprintf(dest, capacity, "%.6f", value.as.f32);
-    case TYPE_STRING: {
-      String string = value.as.string;
-      size_t type_length = include_type ? strlen(shown_type) : 0;
+    case TYPE_VOID:
+      if (!diagnostic || !render_text(target, "void")) return false;
+      break;
 
-      size_t string_length;
-      if (!show_String_to_pointer(NULL, string, &string_length)) return -1;
-
-      // +2 for the parentheses when including the value type.
-      size_t overhead = type_length + (include_type ? 2 : 0);
-      if (string_length > (size_t)INT_MAX - overhead) return -1;
-      size_t length = overhead + string_length;
-
-      if (dest != NULL) {
-        if (capacity <= length) return -1;
-        size_t pos = 0;
-        if (include_type) {
-          memcpy(dest, shown_type, sizeof(char) * type_length);
-          pos += type_length;
-          dest[pos++] = '(';
-        }
-        if (!show_String_to_pointer(dest + pos, string, &string_length)) return -1;
-        pos += string_length;
-        if (include_type) dest[pos++] = ')'; // Overwrites `\0` from `show_String_to_pointer`
-        dest[pos] = '\0';
-      }
-
-      return (int)length;
+    case TYPE_U32:
+    case TYPE_I32:
+    case TYPE_F32: {
+      char text[NUMBER_TEXT_CAPACITY];
+      int length =
+        (diagnostic && value.type == TYPE_F32)
+          ? snprintf(text, sizeof(text), "%.6f", value.as.f32)
+          : format_scalar_number(text, sizeof(text), value);
+      bool ok = (
+        length >= 0 &&
+        (size_t)length < sizeof(text) &&
+        render_bytes(target, text, (size_t)length)
+      );
+      wipe_memory(text, sizeof(text));
+      if (!ok) return false;
+      break;
     }
-    default: return snprintf(dest, capacity, "( ! Unexpected ValueType for show_Value ! )");
+
+    case TYPE_STRING:
+      if (quote_string) {
+        if (!render_quoted_string(target, value.as.string)) return false;
+      } else {
+        String view;
+        if (
+          !string_text_view(value.as.string, &view) ||
+          !render_bytes(target, view.data, view.length)
+        ) return false;
+      }
+      break;
+
+    default:
+      return false;
   }
+
+  return !include_type || render_text(target, ")");
 }
 
-// Make a printable string representation of a `Value`.
-//
-// Will return `NULL` in case of failure (e.g. `malloc`).
-//
-// WARNING! Caller must free the allocated resulting string!
-char* show_Value(Value value) {
-  int length = show_Value_to_pointer(NULL, 0, value, true);
-  if (length < 0) return NULL;
-  size_t size = sizeof(char) * ((size_t)length + 1); // +1 for `\0`.
-  char *shown = malloc(size);
-  if (shown == NULL) return NULL; // Likely OOM
-  if (show_Value_to_pointer(shown, size, value, true) < 0) {
-    free(shown);
-    return NULL;
-  }
-  return shown;
-}
-
-// Write `Array` element (taken by its index) into `Value` pointer.
+// Borrow one element of a homogeneous array without allocating or copying
+// its backing storage. String elements are rendered as quoted literals.
 static bool write_Array_item_to_Value(const Array *array, uint32_t index, Value *value) {
   value->type = array->element_type;
   switch (array->element_type) {
-    case TYPE_VOID: return true; // Void does not have associated value
+    case TYPE_VOID: return true;
     case TYPE_U32:
       value->as.u32 = ((const uint32_t*)array->data)[index];
       return true;
@@ -195,86 +215,125 @@ static bool write_Array_item_to_Value(const Array *array, uint32_t index, Value 
     case TYPE_STRING:
       value->as.string = ((const String*)array->data)[index];
       return true;
-    default: return false; // Unexpected type ()
+    default: return false;
   }
 }
 
-// Make a printable string representation of an `Array` value.
-//
-// String elements are escaped, including embedded NUL bytes.
-// Will return `NULL` in case of failure (e.g. `malloc` or `snprintf` error).
-//
-// WARNING! Caller must free the allocated resulting string!
-char* show_Array(Array array) {
-  const char *shown_type = show_ValueType(array.element_type);
+static bool render_array(ValueRenderTarget *target, Array array, bool diagnostic) {
+  if (
+    array.element_type != TYPE_U32 &&
+    array.element_type != TYPE_I32 &&
+    array.element_type != TYPE_F32 &&
+    array.element_type != TYPE_STRING &&
+    !(diagnostic && array.element_type == TYPE_VOID)
+  ) return false;
+  if (array.length != 0 && array.data == NULL && array.element_type != TYPE_VOID) return false;
 
-  // Calculate prefix length.
-  const int prefix_length = snprintf(NULL, 0, "ARRAY(%s, [", shown_type);
-  if (prefix_length < 0) return NULL;
+  if (
+    diagnostic &&
+    (
+      !render_text(target, "ARRAY(") ||
+      !render_text(target, show_ValueType(array.element_type)) ||
+      !render_text(target, ", ")
+    )
+  ) return false;
+  if (!render_text(target, "[")) return false;
 
-  // Include two closing characters: "])".
-  size_t length = (size_t)prefix_length + 2;
-
-  // Calculate memory required for all elements.
   for (uint32_t i = 0; i < array.length; ++i) {
     Value element;
-    if (!write_Array_item_to_Value(&array, i, &element)) return NULL;
-    int part_length = show_Value_to_pointer(NULL, 0, element, false);
-    if (part_length < 0) return NULL;
-    if (i != 0) {
-      if (length > SIZE_MAX - 2) return NULL;
-      length += 2; // Comma and space between elements.
-    }
-    if ((size_t)part_length > SIZE_MAX - length) return NULL;
-    length += (size_t)part_length;
+    if (i != 0 && !render_text(target, ", ")) return false;
+    if (
+      !write_Array_item_to_Value(&array, i, &element) ||
+      !render_value(target, element, diagnostic, false, true)
+    ) return false;
   }
 
-  // Allocate resulting string, +1 for '\0'.
-  if (length == SIZE_MAX) return NULL;
-  const size_t size = sizeof(char) * (length + 1);
-  char *shown = malloc(size);
-  if (shown == NULL) return NULL; // Likely OOM
+  return render_text(target, diagnostic ? "])" : "]");
+}
 
-  // Write prefix.
-  int written = snprintf(shown, size, "ARRAY(%s, [", shown_type);
+static bool render_stringified_datum(ValueRenderTarget *target, Datum datum) {
+  switch (datum.kind) {
+    case SYM_VARIABLE: return render_value(target, datum.as.value, false, false, false);
+    case SYM_ARRAY: return render_array(target, datum.as.array, false);
+    default: return false;
+  }
+}
 
-  if (written < 0 || (size_t)written >= size) {
-    free(shown);
+bool measure_stringified_datum(Datum datum, size_t *length) {
+  ValueRenderTarget target = {0};
+  if (!render_stringified_datum(&target, datum)) return false;
+  *length = target.length;
+  return true;
+}
+
+bool write_stringified_datum(Datum datum, char *data, size_t length) {
+  if (data == NULL) return false;
+  ValueRenderTarget target = {
+    .data = data,
+    .capacity = length,
+  };
+  return (
+    render_stringified_datum(&target, datum) &&
+    target.length == length
+  );
+}
+
+bool print_stringified_datum(Datum datum, FILE *stream) {
+  if (stream == NULL) return false;
+  ValueRenderTarget target = { .stream = stream };
+  return render_stringified_datum(&target, datum);
+}
+
+// The diagnostic APIs still return host-owned, NUL-terminated strings.
+// Measure first, then render directly into the final allocation.
+static bool render_diagnostic(ValueRenderTarget *target, Datum datum, bool include_type) {
+  if (datum.kind == SYM_ARRAY) return render_array(target, datum.as.array, true);
+  return render_value(target, datum.as.value, true, include_type, true);
+}
+
+static char* allocate_diagnostic(Datum datum, bool include_type) {
+  ValueRenderTarget target = {0};
+  if (!render_diagnostic(&target, datum, include_type) || target.length == SIZE_MAX) return NULL;
+  size_t length = target.length;
+  char *data = malloc(length + 1); // Reserve the trailing NUL.
+  if (data == NULL) return NULL;
+
+  target = (ValueRenderTarget) {
+    .data = data,
+    .capacity = length,
+  };
+  if (!render_diagnostic(&target, datum, include_type) || target.length != length) {
+    wipe_memory(data, length + 1);
+    free(data);
     return NULL;
   }
+  data[length] = '\0';
+  return data;
+}
 
-  size_t pos = (size_t)written;
+char* show_String(String string) {
+  Datum datum = {
+    .kind = SYM_VARIABLE,
+    .as.value = {
+      .type = TYPE_STRING,
+      .as.string = string,
+    },
+  };
+  return allocate_diagnostic(datum, false);
+}
 
-  // Write array elements directly into allocated memory.
-  for (uint32_t i = 0; i < array.length; ++i) {
-    Value element;
-    if (!write_Array_item_to_Value(&array, i, &element)) {
-      free(shown);
-      return NULL;
-    }
+char* show_Value(Value value) {
+  Datum datum = {
+    .kind = SYM_VARIABLE,
+    .as.value = value,
+  };
+  return allocate_diagnostic(datum, true);
+}
 
-    // Add separator
-    if (i != 0) {
-      const char separator[] = ", ";
-      const size_t separator_length = strlen(separator);
-      // Not include `\0` terminator (automatically added to the string literal).
-      // So not taking `sizeof(separator)` because of this.
-      memcpy(shown + pos, separator, sizeof(char) * separator_length);
-      pos += separator_length;
-    }
-
-    int part_length = show_Value_to_pointer(shown + pos, size - pos, element, false);
-    if (part_length < 0) {
-      free(shown);
-      return NULL;
-    }
-
-    pos += (size_t)part_length;
-  }
-
-  // Write closing brackets and '\0' (string literals are terminated).
-  const char suffix[] = "])";
-  memcpy(shown + pos, suffix, sizeof(suffix));
-
-  return shown;
+char* show_Array(Array array) {
+  Datum datum = {
+    .kind = SYM_ARRAY,
+    .as.array = array,
+  };
+  return allocate_diagnostic(datum, false);
 }

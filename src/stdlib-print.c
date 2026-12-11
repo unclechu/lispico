@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "stdlib-print.h"
+#include "stdlib-output.h"
 #include "stdlib-validation-utils.h"
 #include "symbol-print.h"
 #include "evaluate.h"
@@ -190,16 +191,28 @@ const char* show_StdPrintVariant(StdPrintVariant variant) {
   }
 }
 
-// Generic standard library printing implementation (concatenates strings without allocation).
-Datum std_generic_print(
+// File output to a borrowed standard stream uses the same process-wide state
+// and lock as print calls, including when a write or flush fails.
+void lock_standard_output(FILE *stream) {
+  flockfile(stream);
+  standard_stream_state(stream)->used = true;
+}
+
+void unlock_standard_output(FILE *stream) {
+  funlockfile(stream);
+}
+
+// Share validation and stream handling across all three output families.
+static Datum std_print_impl(
   Interpreter *interpreter,
   StdPrintVariant variant,
   const Datum *args,
-  size_t argc
+  size_t argc,
+  OutputContentKind content_kind,
+  const char *fn_name
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
-  const char *fn_name = show_StdPrintVariant(variant);
 
   if (argc == 0 && (variant == STD_PRINT || variant == STD_EPRINT)) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) expects at least 1 argument", fn_name);
@@ -209,6 +222,11 @@ Datum std_generic_print(
   // Validate every argument before producing any output, so a later type
   // error does not leave a partial message on the stream.
   for (size_t i = 0; i < argc; ++i) {
+    if (content_kind != OUTPUT_STRING) {
+      if (!validate_output_content(args[i], content_kind, fn_name, i + 1, &fail_msg)) goto fail;
+      continue;
+    }
+
     if (args[i].kind != SYM_VARIABLE) {
       snprintf(
         fail_msg,
@@ -245,16 +263,20 @@ Datum std_generic_print(
 
   // Serialize output with other interpreters’ printing and buffering
   // configuration. The state belongs to stdout/stderr, never an Interpreter.
-  flockfile(stream);
-  standard_stream_state(stream)->used = true;
+  lock_standard_output(stream);
   for (size_t i = 0; i < argc; ++i) {
-    String string = args[i].as.value.as.string;
-    if (string.length == 0) continue;
-    fwrite(string.data, sizeof(char), string.length, stream);
+    // Preserve the print family’s existing I/O error semantics. Explicit
+    // flush operations and file-writing functions report stream failures.
+    if (content_kind == OUTPUT_STRING) {
+      String string = args[i].as.value.as.string;
+      if (string.length != 0) fwrite(string.data, 1, string.length, stream);
+    } else {
+      write_output_content(stream, args[i], content_kind);
+    }
   }
 
   if (variant == STD_PRINTLN || variant == STD_EPRINTLN) fputc('\n', stream);
-  funlockfile(stream);
+  unlock_standard_output(stream);
 
   return return_value;
 
@@ -262,6 +284,23 @@ Datum std_generic_print(
     report_evaluation_failure(interpreter, fail_msg);
     wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
+}
+
+// Retain the existing C interface for strict string printing.
+Datum std_generic_print(
+  Interpreter *interpreter,
+  StdPrintVariant variant,
+  const Datum *args,
+  size_t argc
+) {
+  return std_print_impl(
+    interpreter,
+    variant,
+    args,
+    argc,
+    OUTPUT_STRING,
+    show_StdPrintVariant(variant)
+  );
 }
 
 // (print)
@@ -282,4 +321,100 @@ Datum std_eprint(Interpreter *interpreter, const Datum *args, size_t argc) {
 // (eprintln)
 Datum std_eprintln(Interpreter *interpreter, const Datum *args, size_t argc) {
   return std_generic_print(interpreter, STD_EPRINTLN, args, argc);
+}
+
+// (print-chars)
+Datum std_print_chars(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_print_impl(
+    interpreter,
+    STD_PRINT,
+    args,
+    argc,
+    OUTPUT_CHARS,
+    "print-chars"
+  );
+}
+
+// (println-chars)
+Datum std_println_chars(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_print_impl(
+    interpreter,
+    STD_PRINTLN,
+    args,
+    argc,
+    OUTPUT_CHARS,
+    "println-chars"
+  );
+}
+
+// (eprint-chars)
+Datum std_eprint_chars(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_print_impl(
+    interpreter,
+    STD_EPRINT,
+    args,
+    argc,
+    OUTPUT_CHARS,
+    "eprint-chars"
+  );
+}
+
+// (eprintln-chars)
+Datum std_eprintln_chars(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_print_impl(
+    interpreter,
+    STD_EPRINTLN,
+    args,
+    argc,
+    OUTPUT_CHARS,
+    "eprintln-chars"
+  );
+}
+
+// (print-poly)
+Datum std_print_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_print_impl(
+    interpreter,
+    STD_PRINT,
+    args,
+    argc,
+    OUTPUT_POLY,
+    "print-poly"
+  );
+}
+
+// (println-poly)
+Datum std_println_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_print_impl(
+    interpreter,
+    STD_PRINTLN,
+    args,
+    argc,
+    OUTPUT_POLY,
+    "println-poly"
+  );
+}
+
+// (eprint-poly)
+Datum std_eprint_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_print_impl(
+    interpreter,
+    STD_EPRINT,
+    args,
+    argc,
+    OUTPUT_POLY,
+    "eprint-poly"
+  );
+}
+
+// (eprintln-poly)
+Datum std_eprintln_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_print_impl(
+    interpreter,
+    STD_EPRINTLN,
+    args,
+    argc,
+    OUTPUT_POLY,
+    "eprintln-poly"
+  );
 }

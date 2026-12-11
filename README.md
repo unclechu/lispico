@@ -2411,6 +2411,44 @@ expressive capabilities of the language.
       entire call holds one stream lock, so fragments from concurrent
       Lispico print calls cannot interleave with each other.
 
+      + Raw byte output: `(print-chars BYTE…)`, `(println-chars [BYTE…])`,
+        `(eprint-chars BYTE…)`, `(eprintln-chars [BYTE…])`.
+
+        Each argument must be `u32` in the inclusive range 0–255. The bytes
+        are written unchanged, including NULs, without constructing a
+        temporary string with `(str-from-chars)`.
+
+      + Polymorphic textual output: `(print-poly VALUE…)`,
+        `(println-poly [VALUE…])`, `(eprint-poly VALUE…)`,
+        `(eprintln-poly [VALUE…])`.
+
+        Each argument is rendered as if the native runtime `(stringify)`
+        function had been applied to it. Strings are written up to the
+        first NUL byte; numbers use the same formatting as `(type s)`;
+        arrays are rendered with brackets and comma-space separators.
+        String elements of arrays are quoted and escaped in their entirety.
+        Empty evaluation results and labels are not stringifiable.
+
+        Examples:
+
+        ```lisp
+        (println-chars 72 105) ; Hi
+        (println-poly "Position: " (arr 10 20)) ; Position: [10, 20]
+        (println-poly "Answer: " 42) ; Answer: 42
+        (println-poly "abc\0def" 123) ; abc123
+        ```
+
+        Both families follow the same argument-count, newline, stream-lock,
+        buffering and validation rules as the original printing functions.
+        All arguments are validated before any output; each call returns an
+        empty evaluation result (`SYM_EMPTY`). They do not allocate content
+        strings, either in the runtime allocation tracker or on the host
+        heap. Numeric formatting uses a bounded temporary stack buffer;
+        stdio may still allocate its own stream buffers.
+
+        Unlike `print-poly`, the original `print` and `print-chars` preserve
+        embedded NULs. Use them for binary output rather than textual output.
+
       + Flush buffered output explicitly:
         + `(flush-stdout)` — Flush stdout using C’s `fflush()`.
         + `(flush-stderr)` — Flush stderr using C’s `fflush()`.
@@ -2752,6 +2790,42 @@ expressive capabilities of the language.
         (you can check that a variable is an array of `u32`:
         `(assert (and (== (kind-of "foo") arr-kind) (== (arr-type "foo") u32)) "Must be an array of u32")`)
 
+  * Runtime textual value representation
+
+    + `(stringify VALUE)` — Return the textual representation of one scalar
+      value or array, without the type and symbol-kind annotations of `show`.
+
+      + Numbers (`u32`, `i32`, `f32`) use the same formatting as `(type s)`.
+      + Strings are returned unchanged if their visible bytes contain no
+        NUL. Otherwise, the result is a read-only view of the bytes before
+        the first NUL, retaining the original backing allocation. No copy
+        or runtime allocation is needed in either case. Apply `(copy)` to
+        the result when an independent mutable string is needed.
+      + Arrays are represented as `[VALUE, VALUE, …]`, using the same
+        numeric formatting for their elements. String elements are quoted
+        and escaped, including all bytes after an embedded NUL. An empty
+        array is represented as `[]`.
+      + Empty evaluation results, labels and unsupported values cause
+        evaluation failure.
+
+      ```lisp
+      (stringify 0xFF) ; "255"
+      (stringify "hello\0world") ; "hello"
+      (stringify (arr 1 2 3)) ; "[1, 2, 3]"
+      (stringify (arr "aa" "bb")) ; "[\"aa\", \"bb\"]"
+      (stringify (arr "a\0b")) ; "[\"a\\0b\"]"
+      ```
+
+      Numbers and arrays produce one GC-controlled string allocation. The
+      result is rendered directly into that allocation, without an
+      intermediate representation on the host heap. String views use the
+      same backing-storage and ownership rules as `str-take`. The original
+      string’s size and contents remain unchanged.
+
+      `stringify` is intended for text. For an exact byte-preserving scalar
+      string conversion, use `(type s)`. The runtime `stringify` function is
+      independent of the parse-time function of the same name.
+
   * Debug value representation
 
     + `(show VALUE)` — Return a string containing the same debug representation
@@ -3045,6 +3119,31 @@ expressive capabilities of the language.
     + An empty content string leaves an existing file unchanged, or creates
       an empty file if it does not exist.
     + A write failure may leave partially appended contents behind.
+
+  * `(write-file-chars FILENAME BYTE…)` and
+    `(append-file-chars FILENAME BYTE…)` — Write raw `u32` bytes (0–255)
+    without constructing an intermediate string. Embedded NULs and all
+    other byte values are preserved.
+
+  * `(write-file-poly FILENAME VALUE…)` and
+    `(append-file-poly FILENAME VALUE…)` — Write each value using the native
+    runtime `stringify` representation, without materializing the resulting
+    strings. Numbers and arrays are formatted directly into the stream;
+    standalone strings stop at their first NUL, while string elements in
+    arrays are quoted and escaped in full.
+
+    ```lisp
+    (write-file-chars "data.bin" 0x01 0x00 0xFF)
+    (append-file-poly "output.txt" "Values: " (arr 1 2 3) "\n")
+    ```
+
+    Like the original file writers, the `*-chars` and `*-poly` variants
+    require at least one content argument in addition to the filename,
+    validate every argument before opening the destination, write without
+    separators, report I/O failures, and return `SYM_EMPTY`. They do not
+    allocate content buffers. A temporary host-side filename copy or stdio
+    buffer may still be required. Use the original writers or `*-chars`
+    when arbitrary binary bytes, including embedded NULs, must be preserved.
 
   All these functions require a nonempty string filename without embedded NUL
   bytes. Non-NUL-terminated slices are accepted through the host-side `CString`

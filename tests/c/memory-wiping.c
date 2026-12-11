@@ -12,6 +12,7 @@
 #include "../../src/parse.h"
 #include "../../src/stdlib-gc.h"
 #include "../../src/stdlib-file-io.h"
+#include "../../src/stdlib-show.h"
 #include "../../src/storage.h"
 #include "../../src/source-registry.h"
 #include "../../src/wipe-memory.h"
@@ -699,6 +700,88 @@ static void check_runtime_buffers(Interpreter *interpreter) {
   end_tracking();
 }
 
+// The final string is the only allocation made by runtime stringification.
+// Output can use the same representation without allocating that string.
+static void check_stringification_allocations(Interpreter *interpreter) {
+  const char secret[] = "secret\0suffix";
+  String elements[] = {
+    {
+      .data = secret,
+      .base = secret,
+      .length = sizeof(secret) - 1,
+      .nul_terminated = true,
+    },
+    {0},
+  };
+  Datum array = {
+    .kind = SYM_ARRAY,
+    .as.array = {
+      .element_type = TYPE_STRING,
+      .data = elements,
+      .base = elements,
+      .length = 2,
+    },
+  };
+  const char expected[] = "[\"secret\\0suffix\", \"\"]";
+
+  begin_tracking(0);
+  Datum result = std_stringify(interpreter, &array, 1);
+  assert(interpreter->eval_outcome.kind == EVAL_OK);
+  assert(result.kind == SYM_VARIABLE && result.as.value.type == TYPE_STRING);
+  String rendered = result.as.value.as.string;
+  assert(rendered.length == (sizeof(expected) - 1));
+  assert(memcmp(rendered.data, expected, sizeof(expected)) == 0);
+  assert(allocated_count == 1 && allocation_attempts == 1);
+  assert(interpreter->runtime_allocation_count == 1);
+  find_live(rendered.data, sizeof(expected));
+
+  // A terminated filename requires no temporary C-string copy. The C
+  // library may allocate internal stream buffers, but no project-side
+  // allocations should be made for any content representation.
+  const char destination[] = "/dev/null";
+  Datum args[] = {
+    {
+      .kind = SYM_VARIABLE,
+      .as.value = {
+        .type = TYPE_STRING,
+        .as.string = {
+          .data = destination,
+          .base = destination,
+          .length = sizeof(destination) - 1,
+          .nul_terminated = true,
+        },
+      },
+    },
+    array,
+    {
+      .kind = SYM_VARIABLE,
+      .as.value = { .type = TYPE_F32, .as.f32 = 1.25f },
+    },
+  };
+  result = std_write_file_poly(interpreter, args, 3);
+  assert(result.kind == SYM_EMPTY && interpreter->eval_outcome.kind == EVAL_OK);
+  result = std_append_file_poly(interpreter, args, 3);
+  assert(result.kind == SYM_EMPTY && interpreter->eval_outcome.kind == EVAL_OK);
+  args[1].kind = SYM_VARIABLE;
+  args[1].as.value = (Value) { .type = TYPE_U32, .as.u32 = 0 };
+  args[2].as.value = (Value) { .type = TYPE_U32, .as.u32 = 255 };
+  result = std_write_file_chars(interpreter, args, 3);
+  assert(result.kind == SYM_EMPTY && interpreter->eval_outcome.kind == EVAL_OK);
+  assert(allocated_count == 1 && allocation_attempts == 1);
+  assert(interpreter->runtime_allocation_count == 1);
+  clean_evaluation(interpreter);
+  end_tracking();
+
+  // Failing the sole result allocation leaves no runtime allocation behind.
+  begin_tracking(1);
+  result = std_stringify(interpreter, &array, 1);
+  assert(result.kind == SYM_EMPTY && interpreter->eval_outcome.kind == EVAL_FAIL);
+  assert(allocated_count == 0 && allocation_attempts == 1);
+  assert(interpreter->runtime_allocation_count == 0);
+  tracking = false;
+  clean_evaluation(interpreter);
+}
+
 static void check_evaluated_buffers(Interpreter *interpreter, bool fail) {
   begin_tracking(0);
   const char *source = fail
@@ -969,6 +1052,7 @@ int main(void) {
   assert(setvbuf(stdin, NULL, _IONBF, 0) == 0);
   for (size_t i = 0; i <= 3; ++i) check_file_buffer_relocation(&interpreter, i);
   check_runtime_buffers(&interpreter);
+  check_stringification_allocations(&interpreter);
   check_evaluated_buffers(&interpreter, false);
   check_evaluated_buffers(&interpreter, true);
   check_saved_locals(&interpreter, false);

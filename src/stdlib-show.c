@@ -128,3 +128,72 @@ Datum std_show(Interpreter *interpreter, const Datum *args, size_t argc) {
     wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
+
+// (stringify VALUE) — Render a scalar or array without diagnostic annotations.
+Datum std_stringify(Interpreter *interpreter, const Datum *args, size_t argc) {
+  Datum result = { .kind = SYM_EMPTY };
+  char fail_msg[ERR_MSG_SIZE] = {'\0'};
+  const char fn_name[] = "stringify";
+  char *data = NULL;
+  size_t length = 0;
+
+  if (!validate_argc(interpreter, fn_name, &fail_msg, 1, argc)) return result;
+
+  // Strings retain their original backing storage, even when shortening to
+  // the first NUL produces a read-only view. No allocation is necessary.
+  if (args[0].kind == SYM_VARIABLE && args[0].as.value.type == TYPE_STRING) {
+    String view;
+    if (!string_text_view(args[0].as.value.as.string, &view)) goto render_failed;
+    result = args[0];
+    result.as.value.as.string = view;
+    return result;
+  }
+
+  // Render directly into the sole resulting allocation. Adopt it only after
+  // successful rendering, so a failed render does not consume a GC slot.
+  if (!measure_stringified_datum(args[0], &length) || length == SIZE_MAX) goto render_failed;
+  if (
+    interpreter->runtime_allocation_count >= interpreter->storage.runtime_allocation_capacity
+  ) goto allocation_failed;
+  data = malloc(length + 1); // +1 for NUL
+  if (data == NULL) goto allocation_failed;
+  if (!write_stringified_datum(args[0], data, length)) goto render_failed;
+  data[length] = '\0';
+  // +1 to include NUL
+  if (!adopt_runtime_data(interpreter, data, length + 1)) goto allocation_failed;
+
+  return (Datum) {
+    .kind = SYM_VARIABLE,
+    .as.value = {
+      .type = TYPE_STRING,
+      .as.string = {
+        .data = data,
+        .base = data,
+        .length = length,
+        .nul_terminated = true,
+      },
+    },
+  };
+
+  render_failed:
+    snprintf(fail_msg, sizeof(fail_msg), "(%s) cannot stringify value", fn_name);
+    goto fail;
+
+  allocation_failed:
+    snprintf(
+      fail_msg,
+      sizeof(fail_msg),
+      "(%s) runtime allocation failed (OOM or allocation capacity reached)",
+      fn_name
+    );
+    goto fail;
+
+  fail:
+    if (data != NULL) {
+      wipe_memory(data, length + 1); // +1 to include NUL past string length
+      free(data);
+    }
+    report_evaluation_failure(interpreter, fail_msg);
+    wipe_memory(fail_msg, sizeof(fail_msg));
+    return result;
+}

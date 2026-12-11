@@ -90,6 +90,7 @@ case "$1" in
       tests/c/storage-ownership.c
       tests/c/storage-usage.c
       tests/c/variadic-str-set.c
+      tests/c/output-representations.c
       tests/c/parser-storage-growth.c
       tests/c/memory-wiping.c
     )

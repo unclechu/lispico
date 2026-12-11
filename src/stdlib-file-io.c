@@ -9,6 +9,8 @@
 #include <unistd.h>
 
 #include "stdlib-file-io.h"
+#include "stdlib-output.h"
+#include "stdlib-print.h"
 #include "c-string.h"
 #include "stdlib-validation-utils.h"
 #include "symbol-print.h"
@@ -610,12 +612,13 @@ static Datum std_write_file_impl(
   Interpreter *interpreter,
   const Datum *args,
   size_t argc,
-  bool append
+  bool append,
+  OutputContentKind content_kind,
+  const char *fn_name
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   CString filename_string = {0};
-  const char *fn_name = append ? "append-file" : "write-file";
   FILE *file = NULL;
   bool borrowed_stream = false;
 
@@ -631,8 +634,13 @@ static Datum std_write_file_impl(
   if (!validate_file_name(&args[0], fn_name, &fail_msg, &filename_string)) goto fail;
 
   // Check all fragments before creating, truncating or appending to the destination file.
-  // The fragment strings are borrowed directly; no combined buffer is needed.
+  // No content conversion or combined buffer allocation is needed.
   for (size_t i = 1; i < argc; ++i) {
+    if (content_kind != OUTPUT_STRING) {
+      if (!validate_output_content(args[i], content_kind, fn_name, i + 1, &fail_msg)) goto fail;
+      continue;
+    }
+
     if (args[i].kind != SYM_VARIABLE) {
       snprintf(
         fail_msg,
@@ -694,23 +702,21 @@ static Datum std_write_file_impl(
     goto fail;
   }
 
-  // Stream all fragments consecutively in bounded chunks, preserving
-  // embedded NUL bytes and never allocating a concatenated content buffer.
-  // A short write is an I/O failure; partial files may remain on disk.
+  // Serialize all output to borrowed standard streams with print calls.
+  // Ordinary files remain exclusively owned by this invocation.
+  if (borrowed_stream) lock_standard_output(file);
+
+  // Stream each fragment without materializing a converted or combined
+  // string. A short write is an I/O failure; partial files may remain.
   for (size_t i = 1; i < argc; ++i) {
-    String content = args[i].as.value.as.string;
-    for (size_t offset = 0; offset < content.length;) {
-      size_t remaining = content.length - offset;
-      size_t chunk_size = remaining > FILE_IO_CHUNK_SIZE ? FILE_IO_CHUNK_SIZE : remaining;
-      size_t written = fwrite(content.data + offset, 1, chunk_size, file);
-      if (written != chunk_size) goto write_failed;
-      offset += written;
-    }
+    if (!write_output_content(file, args[i], content_kind)) goto write_failed;
   }
 
   // Flush host-owned streams, and close files opened here. Both operations
   // can detect delayed write failures in the C library’s output buffer.
   int close_result = borrowed_stream ? fflush(file) : fclose(file);
+  int close_error = errno;
+  if (borrowed_stream) unlock_standard_output(file);
   file = NULL;
   if (close_result != 0) {
     snprintf(
@@ -719,7 +725,7 @@ static Datum std_write_file_impl(
       "(%s) unable to flush or close “%s” after writing: %s",
       fn_name,
       filename,
-      strerror(errno)
+      strerror(close_error)
     );
     goto fail;
   }
@@ -740,16 +746,63 @@ static Datum std_write_file_impl(
 
   fail:
     clean_c_string(&filename_string);
-    if (file != NULL && !borrowed_stream) fclose(file);
+    if (file != NULL) {
+      if (borrowed_stream) unlock_standard_output(file);
+      else fclose(file);
+    }
     report_evaluation_failure(interpreter, fail_msg);
     wipe_memory(fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
 Datum std_write_file(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_write_file_impl(interpreter, args, argc, false);
+  return std_write_file_impl(interpreter, args, argc, false, OUTPUT_STRING, "write-file");
 }
 
 Datum std_append_file(Interpreter *interpreter, const Datum *args, size_t argc) {
-  return std_write_file_impl(interpreter, args, argc, true);
+  return std_write_file_impl(interpreter, args, argc, true, OUTPUT_STRING, "append-file");
+}
+
+Datum std_write_file_chars(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_write_file_impl(
+    interpreter,
+    args,
+    argc,
+    false,
+    OUTPUT_CHARS,
+    "write-file-chars"
+  );
+}
+
+Datum std_append_file_chars(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_write_file_impl(
+    interpreter,
+    args,
+    argc,
+    true,
+    OUTPUT_CHARS,
+    "append-file-chars"
+  );
+}
+
+Datum std_write_file_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_write_file_impl(
+    interpreter,
+    args,
+    argc,
+    false,
+    OUTPUT_POLY,
+    "write-file-poly"
+  );
+}
+
+Datum std_append_file_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
+  return std_write_file_impl(
+    interpreter,
+    args,
+    argc,
+    true,
+    OUTPUT_POLY,
+    "append-file-poly"
+  );
 }
