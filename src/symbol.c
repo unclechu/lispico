@@ -99,13 +99,13 @@ Symbol* symbol_lookup_scoped(Interpreter *interpreter, const char *name) {
   ) {
     char local_name[SYMBOL_NAME_SIZE] = {'\0'};
     if (!local_symbol_name(scope->expression_index, name, &local_name)) {
-      wipe_memory(local_name, sizeof(local_name));
+      memory_shred(&interpreter->memory, local_name, sizeof(local_name));
       continue;
     }
 
     // Regular symbol lookup using prefixed name.
     Symbol *symbol = symbol_lookup(interpreter, local_name);
-    wipe_memory(local_name, sizeof(local_name));
+    memory_shred(&interpreter->memory, local_name, sizeof(local_name));
     if (symbol != NULL) return symbol;
   }
 
@@ -134,7 +134,7 @@ Symbol* symbol_lookup_introspection(Interpreter *interpreter, const char *name) 
     (label_length > 0 && (size_t)label_length < sizeof(label_name))
       ? symbol_lookup(interpreter, label_name)
       : NULL;
-  wipe_memory(label_name, sizeof(label_name));
+  memory_shred(&interpreter->memory, label_name, sizeof(label_name));
 
   if (function != NULL && function->kind == SYM_LABEL) return function;
   return symbol;
@@ -239,7 +239,8 @@ void clean_symbols(Interpreter *interpreter) {
   interpreter->symbol_count = 0;
 
   if (interpreter->storage.symbols != NULL)
-    wipe_memory(
+    memory_reset(
+      &interpreter->memory,
       interpreter->storage.symbols,
       (size_t)interpreter->storage.symbol_capacity * sizeof(*interpreter->storage.symbols)
     );

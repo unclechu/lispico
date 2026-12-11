@@ -35,7 +35,7 @@ Datum std_last_val(Interpreter *interpreter, const Datum*, size_t argc) {
       fn_name
     );
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
   }
 
@@ -54,7 +54,7 @@ Datum std_get_context(Interpreter *interpreter, const Datum*, size_t argc) {
   if (interpreter->context_frame == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(get-context) requires an active (with-context)");
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
   }
 
@@ -184,7 +184,7 @@ Datum std_get_arg(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -225,7 +225,7 @@ static uint32_t validate_loop_depth(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return 0;
 }
 

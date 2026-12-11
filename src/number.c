@@ -140,7 +140,12 @@ bool is_number_start(String text) {
 // - `1.e3` with target type `TYPE_I32` → `NUMBER_PARSE_INVALID`
 // - `1\0x` (3 bytes text length) with target type `TYPE_VOID` → `NUMBER_PARSE_INVALID`
 //
-NumberParseResult parse_number_text(String text, ValueType target_type, Value *result) {
+NumberParseResult parse_number_text_with_memory(
+  const MemoryState *memory,
+  String text,
+  ValueType target_type,
+  Value *result
+) {
   if (text.length < 1 || text.data == NULL) return NUMBER_PARSE_INVALID;
   if (text.length >= NUMBER_TEXT_CAPACITY) return NUMBER_PARSE_TOO_LONG;
 
@@ -244,7 +249,7 @@ NumberParseResult parse_number_text(String text, ValueType target_type, Value *r
           errno == ERANGE ? NUMBER_PARSE_OUT_OF_RANGE : // Float literal out of range
           end != buffer + buffer_length ? NUMBER_PARSE_INVALID : // C parser could not parse
           NUMBER_PARSE_OK;
-        wipe_memory(buffer, sizeof(buffer)); // Do not wipe before checking `end`
+        memory_shred(memory, buffer, sizeof(buffer)); // Do not wipe before checking `end`
         end = NULL;
         if (status != NUMBER_PARSE_OK) return status;
         result->type = TYPE_F32;
@@ -264,7 +269,7 @@ NumberParseResult parse_number_text(String text, ValueType target_type, Value *r
           // i32 literal out of range
           (number < INT32_MIN || number > INT32_MAX) ? NUMBER_PARSE_OUT_OF_RANGE :
           NUMBER_PARSE_OK;
-        wipe_memory(buffer, sizeof(buffer)); // Do not wipe before checking `end`
+        memory_shred(memory, buffer, sizeof(buffer)); // Do not wipe before checking `end`
         end = NULL;
         if (status != NUMBER_PARSE_OK) return status;
         result->type = TYPE_I32;
@@ -283,7 +288,7 @@ NumberParseResult parse_number_text(String text, ValueType target_type, Value *r
           end != buffer + buffer_length ? NUMBER_PARSE_INVALID : // C parser could not parse
           number > UINT32_MAX ? NUMBER_PARSE_OUT_OF_RANGE : // u32 literal out of range
           NUMBER_PARSE_OK;
-        wipe_memory(buffer, sizeof(buffer)); // Do not wipe before checking `end`
+        memory_shred(memory, buffer, sizeof(buffer)); // Do not wipe before checking `end`
         end = NULL;
         if (status != NUMBER_PARSE_OK) return status;
         result->type = TYPE_U32;
@@ -292,7 +297,11 @@ NumberParseResult parse_number_text(String text, ValueType target_type, Value *r
       }
 
       default:
-        wipe_memory(buffer, sizeof(buffer));
+        memory_shred(memory, buffer, sizeof(buffer));
         return NUMBER_PARSE_INVALID;
     }
+}
+
+NumberParseResult parse_number_text(String text, ValueType target_type, Value *result) {
+  return parse_number_text_with_memory(NULL, text, target_type, result);
 }

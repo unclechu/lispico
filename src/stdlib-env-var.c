@@ -12,6 +12,7 @@
 // Validate an environment variable name for `getenv()` and obtain a
 // terminated host string. Embedded NUL bytes and equal signs are rejected.
 static bool validate_environment_variable_name(
+  Interpreter *interpreter,
   const Datum *arg,
   const char *fn_name,
   char (*fail_msg)[ERR_MSG_SIZE],
@@ -58,7 +59,7 @@ static bool validate_environment_variable_name(
     return false;
   }
 
-  if (!string_to_c_string(string, result)) {
+  if (!string_to_c_string_with_memory(&interpreter->memory, string, result)) {
     snprintf(
       *fail_msg,
       ERR_MSG_SIZE,
@@ -80,7 +81,13 @@ Datum std_has_env_var(Interpreter *interpreter, const Datum *args, size_t argc) 
 
   if (!validate_argc(interpreter, fn_name, &fail_msg, 1, argc)) return return_value;
 
-  if (!validate_environment_variable_name(&args[0], fn_name, &fail_msg, &name_string)) goto fail;
+  if (!validate_environment_variable_name(
+    interpreter,
+    &args[0],
+    fn_name,
+    &fail_msg,
+    &name_string
+  )) goto fail;
 
   // getenv() returns NULL only when the variable is absent; "" is still set.
   bool is_set = getenv(name_string.data) != NULL;
@@ -90,13 +97,13 @@ Datum std_has_env_var(Interpreter *interpreter, const Datum *args, size_t argc) 
     .as.value = { .type = TYPE_U32, .as.u32 = is_set ? 1 : 0 },
   };
 
-  clean_c_string(&name_string);
+  clean_c_string_with_memory(&interpreter->memory, &name_string);
   return return_value;
 
   fail:
-    clean_c_string(&name_string);
+    clean_c_string_with_memory(&interpreter->memory, &name_string);
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -146,7 +153,13 @@ Datum std_read_env_var(Interpreter *interpreter, const Datum *args, size_t argc)
     }
   }
 
-  if (!validate_environment_variable_name(&args[0], fn_name, &fail_msg, &name_string)) goto fail;
+  if (!validate_environment_variable_name(
+    interpreter,
+    &args[0],
+    fn_name,
+    &fail_msg,
+    &name_string
+  )) goto fail;
 
   const char *environment_value = getenv(name_string.data);
   if (environment_value == NULL && argc == 1) {
@@ -211,12 +224,12 @@ Datum std_read_env_var(Interpreter *interpreter, const Datum *args, size_t argc)
     },
   };
 
-  clean_c_string(&name_string);
+  clean_c_string_with_memory(&interpreter->memory, &name_string);
   return return_value;
 
   fail:
-    clean_c_string(&name_string);
+    clean_c_string_with_memory(&interpreter->memory, &name_string);
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }

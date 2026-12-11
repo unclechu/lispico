@@ -32,7 +32,7 @@ Datum std_immutable_ref(Interpreter *interpreter, const Datum *args, size_t argc
   invalid:
     snprintf(fail_msg, sizeof(fail_msg), "(%s) expects a string or array", fn_name);
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return (Datum) { .kind = SYM_EMPTY };
 }
 
@@ -127,6 +127,6 @@ Datum std_copy(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return result;
 }

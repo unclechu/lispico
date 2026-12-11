@@ -71,7 +71,7 @@ Datum std_call(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -141,7 +141,7 @@ Datum std_apply(Interpreter *interpreter, const Datum *args, size_t argc) {
         value->as.string = ((const String *)tail->data)[i];
         if (value->as.string.length != 0 && value->as.string.data == NULL) {
           snprintf(fail_msg, sizeof(fail_msg), "(%s) invalid string array element", fn_name);
-          wipe_memory(expanded_args, sizeof(expanded_args));
+          memory_shred(&interpreter->memory, expanded_args, sizeof(expanded_args));
           goto fail;
         }
         break;
@@ -163,8 +163,8 @@ Datum std_apply(Interpreter *interpreter, const Datum *args, size_t argc) {
   return_value = std_call(interpreter, expanded_args, roots.count);
 
   interpreter->gc_roots = roots.previous;
-  wipe_memory(&roots, sizeof(roots));
-  wipe_memory(expanded_args, sizeof(expanded_args));
+  memory_shred(&interpreter->memory, &roots, sizeof(roots));
+  memory_shred(&interpreter->memory, expanded_args, sizeof(expanded_args));
   return return_value;
 
   unsupported_array_element_type_fail:
@@ -173,6 +173,6 @@ Datum std_apply(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }

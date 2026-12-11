@@ -1,5 +1,7 @@
 #pragma once
 
+#include "memory-operations.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -20,3 +22,7 @@ bool string_to_c_string(String source, CString *result);
 
 // Wipe and free only caller-owned data. Borrowed data is never modified.
 void clean_c_string(CString *string);
+
+bool string_to_c_string_with_memory(const MemoryState *memory, String source, CString *result);
+
+void clean_c_string_with_memory(const MemoryState *memory, CString *string);

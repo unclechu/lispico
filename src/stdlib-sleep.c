@@ -103,7 +103,7 @@ static Datum std_sleep_generic(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 

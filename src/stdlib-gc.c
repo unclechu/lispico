@@ -59,7 +59,7 @@ static void mark_reachable_runtime_data(Interpreter *interpreter) {
     }
 
     mark_datum_runtime_data(interpreter, &value);
-    wipe_memory(&value, sizeof(value));
+    memory_shred(&interpreter->memory, &value, sizeof(value));
   }
 
   // Recursive `(do)` activations temporarily suspend local symbols in
@@ -77,7 +77,7 @@ static void mark_reachable_runtime_data(Interpreter *interpreter) {
       else if (saved->kind == SYM_ARRAY)
         value.as.array = saved->as.array;
       mark_datum_runtime_data(interpreter, &value);
-      wipe_memory(&value, sizeof(value));
+      memory_shred(&interpreter->memory, &value, sizeof(value));
     }
   }
 
@@ -122,8 +122,8 @@ Datum std_gc(Interpreter *interpreter, const Datum*, size_t argc) {
     }
 
     // Unreachable allocation: wipe its entire tracked capacity before freeing.
-    wipe_memory(allocation->data, allocation->size);
-    free(allocation->data);
+    memory_shred(&interpreter->memory, allocation->data, allocation->size);
+    memory_deallocate(&interpreter->memory, allocation->data);
 
     // Move the last entry into the released slot, keeping the table packed.
     uint32_t last_index = --interpreter->runtime_allocation_count;

@@ -24,7 +24,8 @@ int format_scalar_number(char *text, size_t capacity, Value source) {
 
 // Pure scalar conversion shared by runtime (type) and parse-time (type).
 // A converted string borrows either the source string or the caller’s buffer.
-bool convert_scalar_value(
+bool convert_scalar_value_with_memory(
+  const MemoryState *memory,
   Value source,
   ValueType target_type,
   char (*text)[NUMBER_TEXT_CAPACITY],
@@ -36,7 +37,12 @@ bool convert_scalar_value(
 
   // String to number conversion
   if (source.type == TYPE_STRING && target_type != TYPE_STRING) {
-    NumberParseResult status = parse_number_text(source.as.string, target_type, &converted);
+    NumberParseResult status = parse_number_text_with_memory(
+      memory,
+      source.as.string,
+      target_type,
+      &converted
+    );
 
     switch (status) {
       case NUMBER_PARSE_OK: goto success;
@@ -171,6 +177,25 @@ bool convert_scalar_value(
     return false;
 }
 
+bool convert_scalar_value(
+  Value source,
+  ValueType target_type,
+  char (*text)[NUMBER_TEXT_CAPACITY],
+  Value *result,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  return convert_scalar_value_with_memory(
+    NULL,
+    source,
+    target_type,
+    text,
+    result,
+    fn_name,
+    fail_msg
+  );
+}
+
 // (type) — Explicit scalar type conversion
 Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
   Datum return_value = { .kind = SYM_EMPTY };
@@ -213,7 +238,15 @@ Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
   }
 
   Value converted = {0};
-  if (!convert_scalar_value(source, target_type, &text, &converted, fn_name, &fail_msg))
+  if (!convert_scalar_value_with_memory(
+    &interpreter->memory,
+    source,
+    target_type,
+    &text,
+    &converted,
+    fn_name,
+    &fail_msg
+  ))
     goto fail;
 
   if (target_type == TYPE_STRING && source.type != TYPE_STRING) {
@@ -233,13 +266,13 @@ Datum std_type(Interpreter *interpreter, const Datum *args, size_t argc) {
     converted.as.string.base = data;
   }
 
-  wipe_memory(text, sizeof(text));
+  memory_shred(&interpreter->memory, text, sizeof(text));
   return (Datum) { .kind = SYM_VARIABLE, .as.value = converted };
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
-    wipe_memory(text, sizeof(text));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, text, sizeof(text));
     return return_value;
 }
 
@@ -275,7 +308,7 @@ Datum std_type_of(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -307,6 +340,6 @@ Datum std_kind_of(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }

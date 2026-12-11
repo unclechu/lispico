@@ -58,7 +58,7 @@ static bool copy_macro_text(
   char **output
 ) {
   if (length >= SIZE_MAX) return parser_fail(parser, "Macro text exceeds allocation limit");
-  char *copy = malloc(length + 1u); // +1 for `\0`
+  char *copy = memory_allocate(&parser->interpreter->memory, length + 1u); // +1 for `\0`
   if (copy == NULL) return parser_fail(parser, "Unable to allocate macro text");
   memcpy(copy, text, length);
   copy[length] = '\0';
@@ -117,12 +117,12 @@ typedef struct {
   char *owned_text;
 } MacroLiteral;
 
-static void clean_macro_literal(MacroLiteral *literal) {
+static void clean_macro_literal(const MemoryState *memory, MacroLiteral *literal) {
   if (literal->owned_text != NULL) {
-    wipe_memory(literal->owned_text, literal->node.text_length + 1u); // +1 for `\0`
-    free(literal->owned_text);
+    memory_shred(memory, literal->owned_text, literal->node.text_length + 1u); // +1 for `\0`
+    memory_deallocate(memory, literal->owned_text);
   }
-  wipe_memory(literal, sizeof(*literal));
+  memory_reset(memory, literal, sizeof(*literal));
 }
 
 static bool set_macro_literal_text(
@@ -245,7 +245,7 @@ static bool select_macro_argument(
       invocation->argument_count
     );
     parser_fail(parser, message);
-    wipe_memory(message, sizeof(message));
+    memory_shred(&parser->interpreter->memory, message, sizeof(message));
     goto cleanup;
   }
 
@@ -257,7 +257,7 @@ static bool select_macro_argument(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&index);
+    clean_macro_literal(&parser->interpreter->memory, &index);
     return success;
 }
 
@@ -364,7 +364,7 @@ static bool inspect_macro_operand(
       char message[ERR_MSG_SIZE] = {0};
       snprintf(message, sizeof(message), "(%s) %s", function, reason);
       bool failed = parser_fail(parser, message);
-      wipe_memory(message, sizeof(message));
+      memory_shred(&parser->interpreter->memory, message, sizeof(message));
       return failed;
     }
   }
@@ -406,7 +406,7 @@ static bool transform_macro_literal(
     // Resolve the target in the same environment as the value, one level
     // below the conversion. The initial type definitions are not reserved.
     if (!resolve_macro_literal(parser, argument, bindings, depth + 1u, invalid_type, &type)) {
-      clean_macro_literal(&type);
+      clean_macro_literal(&parser->interpreter->memory, &type);
       return false;
     }
 
@@ -422,7 +422,7 @@ static bool transform_macro_literal(
         default: break;
       }
     }
-    clean_macro_literal(&type);
+    clean_macro_literal(&parser->interpreter->memory, &type);
     if (!target_name && target == TYPE_VOID) return parser_fail(parser, invalid_type);
     argument = argument->next;
   } else if (argument == NULL || argument->next != NULL) {
@@ -471,7 +471,8 @@ static bool transform_macro_literal(
   bool expression = operand.node.kind == EXPR_LIST || operand.node.kind == MACRO_NODE_RAW_LIST;
   if (!conversion && expression) {
     MacroLiteral *output = show ? &rendered : result;
-    if (!render_macro_syntax(
+    if (!render_macro_syntax_with_memory(
+      &parser->interpreter->memory,
       &operand.node,
       parser->syntax_renderer,
       &output->owned_text,
@@ -534,7 +535,15 @@ static bool transform_macro_literal(
       goto cleanup;
     }
     Value converted = {0};
-    if (!convert_scalar_value(value, target, &text, &converted, name, &message)) {
+    if (!convert_scalar_value_with_memory(
+      &parser->interpreter->memory,
+      value,
+      target,
+      &text,
+      &converted,
+      name,
+      &message
+    )) {
       parser_fail(parser, message);
       goto cleanup;
     }
@@ -579,7 +588,7 @@ static bool transform_macro_literal(
 
   if (value.type == TYPE_STRING) {
     // The runtime formatter uses the exact same quoted/escaped representation.
-    char *shown = show_Value(value);
+    char *shown = show_Value_with_memory(&parser->interpreter->memory, value);
     if (shown == NULL) {
       parser_fail(parser, "(show) unable to render string");
       goto cleanup;
@@ -620,7 +629,7 @@ static bool transform_macro_literal(
   // The terminating NUL byte is not included in the string length.
   size_t total = prefix + length + 2u;
 
-  char *shown = malloc(total + 1u); // +1 for `\0`.
+  char *shown = memory_allocate(&parser->interpreter->memory, total + 1u); // +1 for `\0`.
   if (shown == NULL) {
     parser_fail(parser, "(show) unable to allocate rendered literal");
     goto cleanup;
@@ -645,10 +654,10 @@ static bool transform_macro_literal(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&rendered);
-    clean_macro_literal(&operand);
-    wipe_memory(text, sizeof(text));
-    wipe_memory(message, sizeof(message));
+    clean_macro_literal(&parser->interpreter->memory, &rendered);
+    clean_macro_literal(&parser->interpreter->memory, &operand);
+    memory_shred(&parser->interpreter->memory, text, sizeof(text));
+    memory_shred(&parser->interpreter->memory, message, sizeof(message));
     return success;
 }
 
@@ -729,7 +738,7 @@ static bool resolve_macro_condition(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&operand);
+    clean_macro_literal(&parser->interpreter->memory, &operand);
     return success;
 }
 
@@ -826,8 +835,8 @@ static bool evaluate_macro_comparison(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&a);
-    clean_macro_literal(&b);
+    clean_macro_literal(&parser->interpreter->memory, &a);
+    clean_macro_literal(&parser->interpreter->memory, &b);
     return success;
 }
 
@@ -875,7 +884,7 @@ static bool evaluate_macro_kind_of(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&key);
+    clean_macro_literal(&parser->interpreter->memory, &key);
     return success;
 }
 
@@ -950,7 +959,7 @@ static bool evaluate_macro_environment_variable(
       key.node.text
     );
     parser_fail(parser, message);
-    wipe_memory(message, sizeof(message));
+    memory_shred(&parser->interpreter->memory, message, sizeof(message));
     goto cleanup;
   }
 
@@ -975,8 +984,8 @@ static bool evaluate_macro_environment_variable(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&default_value);
-    clean_macro_literal(&key);
+    clean_macro_literal(&parser->interpreter->memory, &default_value);
+    clean_macro_literal(&parser->interpreter->memory, &key);
     return success;
 }
 
@@ -1022,7 +1031,7 @@ static bool evaluate_macro_type_of(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&operand);
+    clean_macro_literal(&parser->interpreter->memory, &operand);
     return success;
 }
 
@@ -1050,7 +1059,10 @@ static bool concatenate_macro_strings(
     argument != NULL;
     argument = argument->next
   ) {
-    MacroStringFragment *fragment = malloc(sizeof(*fragment));
+    MacroStringFragment *fragment = memory_allocate(
+      &parser->interpreter->memory,
+      sizeof(*fragment)
+    );
     if (fragment == NULL) {
       parser_fail(parser, "(str) unable to allocate string fragment");
       goto cleanup;
@@ -1083,7 +1095,7 @@ static bool concatenate_macro_strings(
     total += length;
   }
 
-  char *text = malloc(total + 1u); // +1 for `\0`.
+  char *text = memory_allocate(&parser->interpreter->memory, total + 1u); // +1 for `\0`.
   if (text == NULL) {
     parser_fail(parser, "(str) unable to allocate resulting string");
     goto cleanup;
@@ -1114,9 +1126,9 @@ static bool concatenate_macro_strings(
     // The literal cleanup handles both, and every fragment is then wiped.
     while (first != NULL) {
       MacroStringFragment *next = first->next;
-      clean_macro_literal(&first->literal);
-      wipe_memory(first, sizeof(*first));
-      free(first);
+      clean_macro_literal(&parser->interpreter->memory, &first->literal);
+      memory_shred(&parser->interpreter->memory, first, sizeof(*first));
+      memory_deallocate(&parser->interpreter->memory, first);
       first = next;
     }
     return success;
@@ -1213,7 +1225,7 @@ static bool resolve_definition_value(
     parser_fail(parser, "Unable to format parse-time definition value");
   else
     success = set_macro_literal_text(parser, result, text, (size_t)length);
-  wipe_memory(text, sizeof(text));
+  memory_shred(&parser->interpreter->memory, text, sizeof(text));
   return success;
 }
 
@@ -1238,7 +1250,7 @@ static bool evaluate_macro_numeric_function(
 
   Datum *args = NULL;
   if (argc != 0) {
-    args = calloc(argc, sizeof(*args));
+    args = memory_allocate_initialized(&parser->interpreter->memory, argc, sizeof(*args));
     if (args == NULL)
       return parser_fail(parser, "Unable to allocate parse-time numeric arguments");
   }
@@ -1263,7 +1275,7 @@ static bool evaluate_macro_numeric_function(
     else
       args[index].as.value = value;
     index++;
-    clean_macro_literal(&operand);
+    clean_macro_literal(&parser->interpreter->memory, &operand);
   }
 
   Datum calculated = function(args, argc, &fail_msg);
@@ -1279,12 +1291,12 @@ static bool evaluate_macro_numeric_function(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&operand);
+    clean_macro_literal(&parser->interpreter->memory, &operand);
     if (args != NULL) {
-      wipe_memory(args, argc * sizeof(*args));
-      free(args);
+      memory_shred(&parser->interpreter->memory, args, argc * sizeof(*args));
+      memory_deallocate(&parser->interpreter->memory, args);
     }
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&parser->interpreter->memory, fail_msg, sizeof(fail_msg));
     return success;
 }
 
@@ -1306,7 +1318,7 @@ static bool construct_macro_string_from_chars(
     length++;
   }
 
-  char *text = malloc(length + 1u); // +1 for `\0`.
+  char *text = memory_allocate(&parser->interpreter->memory, length + 1u); // +1 for `\0`.
   if (text == NULL)
     return parser_fail(parser, "(str-from-chars) unable to allocate resulting string");
 
@@ -1324,14 +1336,14 @@ static bool construct_macro_string_from_chars(
       .as.value = macro_scalar_value(&operand.node),
     };
     if (!check_str_from_chars_byte(&byte, &fail_msg)) {
-      wipe_memory(&byte, sizeof(byte));
+      memory_shred(&parser->interpreter->memory, &byte, sizeof(byte));
       parser_fail(parser, fail_msg);
       goto cleanup;
     }
     bytes[index] = (unsigned char)byte.as.value.as.u32;
     index++;
-    wipe_memory(&byte, sizeof(byte));
-    clean_macro_literal(&operand);
+    memory_shred(&parser->interpreter->memory, &byte, sizeof(byte));
+    clean_macro_literal(&parser->interpreter->memory, &operand);
   }
 
   // Transfer ownership only after every byte has been resolved and validated.
@@ -1347,12 +1359,12 @@ static bool construct_macro_string_from_chars(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&operand);
+    clean_macro_literal(&parser->interpreter->memory, &operand);
     if (!success) {
-      wipe_memory(text, length + 1u); // +1 for `\0`.
-      free(text);
+      memory_shred(&parser->interpreter->memory, text, length + 1u); // +1 for `\0`.
+      memory_deallocate(&parser->interpreter->memory, text);
     }
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&parser->interpreter->memory, fail_msg, sizeof(fail_msg));
     return success;
 }
 
@@ -1416,10 +1428,10 @@ static bool evaluate_macro_string_operation(
 
   cleanup:
     // The Datum strings borrow their bytes from the resolved literals.
-    wipe_memory(args, sizeof(args));
+    memory_shred(&parser->interpreter->memory, args, sizeof(args));
     for (size_t i = 0; i < (sizeof(operands) / sizeof(operands[0])); ++i)
-      clean_macro_literal(&operands[i]);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+      clean_macro_literal(&parser->interpreter->memory, &operands[i]);
+    memory_shred(&parser->interpreter->memory, fail_msg, sizeof(fail_msg));
     return success;
 }
 
@@ -1456,7 +1468,7 @@ static bool get_macro_value(
     &key
   )) goto cleanup;
   if (key.node.kind == EXPR_LIST || key.node.kind == MACRO_NODE_RAW_LIST) {
-    clean_macro_literal(&key);
+    clean_macro_literal(&parser->interpreter->memory, &key);
     if (!resolve_macro_literal(
       parser,
       argument,
@@ -1507,7 +1519,7 @@ static bool get_macro_value(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&key);
+    clean_macro_literal(&parser->interpreter->memory, &key);
     return success;
 }
 
@@ -1667,7 +1679,7 @@ static bool resolve_macro_literal_impl(
         char message[ERR_MSG_SIZE] = {0};
         snprintf(message, sizeof(message), "(%s) is not a parse-time function", lookup_name);
         bool failed = parser_fail(parser, message);
-        wipe_memory(message, sizeof(message));
+        memory_shred(&parser->interpreter->memory, message, sizeof(message));
         return failed;
       }
       if (kind == SYM_NATIVE_FUNCTION && capability == PARSE_NATIVE_STRUCTURAL) {
@@ -1679,7 +1691,7 @@ static bool resolve_macro_literal_impl(
           name
         );
         bool failed = parser_fail(parser, message);
-        wipe_memory(message, sizeof(message));
+        memory_shred(&parser->interpreter->memory, message, sizeof(message));
         return failed;
       }
       if (strcmp(name, "macro-get-arg") == 0) {
@@ -1900,12 +1912,12 @@ static bool emit_macro_diagnostic(
   ) {
     MacroLiteral literal = {0};
     if (!resolve_macro_literal(parser, argument, bindings, 0, invalid, &literal)) {
-      clean_macro_literal(&literal);
+      clean_macro_literal(&parser->interpreter->memory, &literal);
       goto cleanup;
     }
     const MacroNode *value = &literal.node;
     if (value->kind != EXPR_STRING) {
-      clean_macro_literal(&literal);
+      clean_macro_literal(&parser->interpreter->memory, &literal);
       parser_fail(parser, invalid);
       goto cleanup;
     }
@@ -1913,7 +1925,7 @@ static bool emit_macro_diagnostic(
     // Like runtime `assert` and `fail`, validate every fragment, including
     // successful assertions and fragments after truncation or an embedded NUL.
     if (!should_fail || terminated || value->text_length == 0) {
-      clean_macro_literal(&literal);
+      clean_macro_literal(&parser->interpreter->memory, &literal);
       continue;
     }
     if (assertion && !has_message) {
@@ -1933,7 +1945,7 @@ static bool emit_macro_diagnostic(
     terminated =
       nul != NULL ||
       used == (sizeof(message) - 1u); // -1 to exclude `\0`.
-    clean_macro_literal(&literal);
+    clean_macro_literal(&parser->interpreter->memory, &literal);
   }
 
   if (should_fail) parser_fail(parser, message);
@@ -1941,7 +1953,7 @@ static bool emit_macro_diagnostic(
   goto cleanup;
 
   cleanup:
-    wipe_memory(message, sizeof(message));
+    memory_shred(&parser->interpreter->memory, message, sizeof(message));
     return success;
 }
 
@@ -1974,11 +1986,35 @@ static bool emit_macro_instruction(
   }
 
   ProgramMetadata *metadata = parser->metadata;
+  // The host may lock this policy before parsing. Otherwise apply the
+  // instruction now, so subsequent parse-time allocations are protected too.
+  if (
+    strcmp(literal.node.text, "memory-shredding") == 0 ||
+    strcmp(literal.node.text, "no-memory-shredding") == 0
+  ) {
+    if (name->next != NULL) {
+      parser_fail(parser, "Memory shredding instructions take no arguments");
+      goto cleanup;
+    }
+    MemoryState *memory = &parser->interpreter->memory;
+    bool enabled = strcmp(literal.node.text, "memory-shredding") == 0;
+    if (!request_memory_shredding(memory, enabled)) {
+      parser_fail(parser, "Host does not provide memory shredding");
+      goto cleanup;
+    }
+    metadata->memory.shredding_disabled = memory->shredding_disabled;
+    if (parser->includes != NULL && parser->includes->registry != NULL)
+      parser->includes->registry->memory.shredding_disabled = memory->shredding_disabled;
+  }
+
   if (metadata->instructions_count >= SIZE_MAX) {
     parser_fail(parser, "Too many program instructions");
     goto cleanup;
   }
-  ProgramInstruction *instruction = malloc(sizeof(*instruction));
+  ProgramInstruction *instruction = memory_allocate(
+    &parser->interpreter->memory,
+    sizeof(*instruction)
+  );
   if (instruction == NULL) {
     parser_fail(parser, "Unable to allocate program instruction");
     goto cleanup;
@@ -1995,7 +2031,7 @@ static bool emit_macro_instruction(
     literal.node.text_length,
     &instruction->name
   )) goto cleanup;
-  clean_macro_literal(&literal);
+  clean_macro_literal(&parser->interpreter->memory, &literal);
 
   if (parser->interpreter->storage.expression_source_locations != NULL) {
     instruction->has_source_location = true;
@@ -2019,7 +2055,7 @@ static bool emit_macro_instruction(
       parser_fail(parser, "Too many instruction arguments");
       goto cleanup;
     }
-    ProgramMetadataArg *arg = malloc(sizeof(*arg));
+    ProgramMetadataArg *arg = memory_allocate(&parser->interpreter->memory, sizeof(*arg));
     if (arg == NULL) {
       parser_fail(parser, "Unable to allocate instruction argument");
       goto cleanup;
@@ -2051,7 +2087,7 @@ static bool emit_macro_instruction(
       arg->value.type = TYPE_F32;
       memcpy(&arg->value.as.f32, &value->data, sizeof(value->data));
     }
-    clean_macro_literal(&literal);
+    clean_macro_literal(&parser->interpreter->memory, &literal);
   }
 
   // Computed include-once names obey the original placement restrictions.
@@ -2074,7 +2110,7 @@ static bool emit_macro_instruction(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&literal);
+    clean_macro_literal(&parser->interpreter->memory, &literal);
     return success;
 }
 
@@ -2140,7 +2176,7 @@ static bool clone_macro_syntax(
   }
   // Clone this one node and its children, not its `next` sibling. The caller
   // constructs the sibling chain, so a substitution never consumes adjacent arguments.
-  MacroNode *node = malloc(sizeof(*node));
+  MacroNode *node = memory_allocate(&parser->interpreter->memory, sizeof(*node));
   if (node == NULL)
     return parser_fail(parser, "Unable to allocate macro expression");
   *node = (MacroNode) {
@@ -2204,7 +2240,7 @@ static bool emit_macro_definition(
     &literal
   );
   if (!valid) {
-    clean_macro_literal(&literal);
+    clean_macro_literal(&parser->interpreter->memory, &literal);
     return false;
   }
   // The list children are `macro`, `"inner"`, `(args "x")`, then `(+ x n)`.
@@ -2220,16 +2256,16 @@ static bool emit_macro_definition(
       strcmp(signature->first_child->text, "var-args") != 0
     )
   ) {
-    clean_macro_literal(&literal);
+    clean_macro_literal(&parser->interpreter->memory, &literal);
     return parser_fail(
       parser,
       "(macro) requires an (args …) declaration or a (var-args …) declaration"
     );
   }
 
-  MacroDefinition *definition = malloc(sizeof(*definition));
+  MacroDefinition *definition = memory_allocate(&parser->interpreter->memory, sizeof(*definition));
   if (definition == NULL) {
-    clean_macro_literal(&literal);
+    clean_macro_literal(&parser->interpreter->memory, &literal);
     return parser_fail(parser, "Unable to allocate macro definition");
   }
   *definition = (MacroDefinition) {
@@ -2245,7 +2281,7 @@ static bool emit_macro_definition(
     literal.node.text_length,
     &definition->name
   );
-  clean_macro_literal(&literal);
+  clean_macro_literal(&parser->interpreter->memory, &literal);
   if (!copied) return false;
 
   // Build formal parameters from the string nodes after the `args` head.
@@ -2271,7 +2307,7 @@ static bool emit_macro_definition(
       if (strcmp(previous->name, parameter_node->text) == 0)
         return parser_fail(parser, "Duplicate macro parameter");
     }
-    MacroParameter *parameter = malloc(sizeof(*parameter));
+    MacroParameter *parameter = memory_allocate(&parser->interpreter->memory, sizeof(*parameter));
     if (parameter == NULL)
       return parser_fail(parser, "Unable to allocate macro parameter");
     *parameter = (MacroParameter) {0};
@@ -2430,7 +2466,7 @@ static bool resolve_macro_repeat_count(
   goto cleanup;
 
   cleanup:
-    clean_macro_literal(&operand);
+    clean_macro_literal(&parser->interpreter->memory, &operand);
     return success;
 }
 
@@ -2492,17 +2528,17 @@ static bool emit_macro_loop(
 
 // Release one registration, including any partially cloned syntax. Bindings
 // and expansion traces remain owned by the invocation and source registry.
-static void free_macro_defer(MacroDeferredRegistration *registration) {
-  free_macro_nodes(registration->body);
-  wipe_memory(registration, sizeof(*registration));
-  free(registration);
+static void free_macro_defer(const MemoryState *memory, MacroDeferredRegistration *registration) {
+  free_macro_nodes(memory, registration->body);
+  memory_shred(memory, registration, sizeof(*registration));
+  memory_deallocate(memory, registration);
 }
 
-static void clear_macro_defers(MacroDeferScope *scope) {
+static void clear_macro_defers(const MemoryState *memory, MacroDeferScope *scope) {
   while (scope->first != NULL) {
     MacroDeferredRegistration *registration = scope->first;
     scope->first = registration->next;
-    free_macro_defer(registration);
+    free_macro_defer(memory, registration);
   }
 }
 
@@ -2523,7 +2559,10 @@ static bool register_macro_defer(
     return parser_fail(parser, "(macro-defer) cannot register while the macro is exiting");
   if (body == NULL) return true;
 
-  MacroDeferredRegistration *registration = malloc(sizeof(*registration));
+  MacroDeferredRegistration *registration = memory_allocate(
+    &parser->interpreter->memory,
+    sizeof(*registration)
+  );
   if (registration == NULL)
     return parser_fail(parser, "Unable to allocate macro defer registration");
   *registration = (MacroDeferredRegistration) {
@@ -2536,7 +2575,7 @@ static bool register_macro_defer(
   MacroNode **tail = &registration->body;
   for (const MacroNode *child = body; child != NULL; child = child->next) {
     if (!clone_macro_syntax(parser, child, NULL, NULL, 0, tail)) {
-      free_macro_defer(registration);
+      free_macro_defer(&parser->interpreter->memory, registration);
       return false;
     }
     tail = &(*tail)->next;
@@ -2568,7 +2607,7 @@ static bool emit_macro_defers(
       result
     )) return false;
     scope->first = registration->next;
-    free_macro_defer(registration);
+    free_macro_defer(&parser->interpreter->memory, registration);
   }
   return true;
 }
@@ -2687,7 +2726,7 @@ static bool expand_macro(
   const MacroParameter *parameter = definition->parameters;
   const MacroNode *argument = arguments;
   while (parameter != NULL) {
-    MacroBinding *binding = malloc(sizeof(*binding));
+    MacroBinding *binding = memory_allocate(&parser->interpreter->memory, sizeof(*binding));
     if (binding == NULL) {
       parser_fail(parser, "Unable to allocate macro binding");
       goto fail;
@@ -2754,22 +2793,22 @@ static bool expand_macro(
 
   fail:
     // Fatal parse errors discard pending operations before releasing bindings.
-    clear_macro_defers(&defer_scope);
+    clear_macro_defers(&parser->interpreter->memory, &defer_scope);
     record_macro_parse_trace(parser, call_location);
     goto cleanup;
 
   cleanup:
     while (bindings != &implicit) {
       MacroBinding *next = bindings->next;
-      wipe_memory(bindings, sizeof(*bindings));
-      free(bindings);
+      memory_shred(&parser->interpreter->memory, bindings, sizeof(*bindings));
+      memory_deallocate(&parser->interpreter->memory, bindings);
       bindings = next;
     }
-    wipe_memory(&implicit, sizeof(implicit));
-    wipe_memory(&argc_node, sizeof(argc_node));
-    wipe_memory(argc_text, sizeof(argc_text));
+    memory_shred(&parser->interpreter->memory, &implicit, sizeof(implicit));
+    memory_shred(&parser->interpreter->memory, &argc_node, sizeof(argc_node));
+    memory_shred(&parser->interpreter->memory, argc_text, sizeof(argc_text));
     definition->active_count--;
-    reclaim_retired_macros(parser->macros);
+    reclaim_retired_macros(&parser->interpreter->memory, parser->macros);
     return success;
 }
 
@@ -2812,7 +2851,7 @@ static bool capture_definition_syntax(
         bool success = resolve_definition_value(parser, source, value, &literal);
         if (success)
           success = clone_macro_syntax(parser, &literal.node, NULL, NULL, depth, result);
-        clean_macro_literal(&literal);
+        clean_macro_literal(&parser->interpreter->memory, &literal);
         return success;
       }
     }
@@ -2851,7 +2890,7 @@ static bool capture_definition_syntax(
         );
         if (success)
           success = clone_macro_syntax(parser, &literal.node, NULL, NULL, depth, result);
-        clean_macro_literal(&literal);
+        clean_macro_literal(&parser->interpreter->memory, &literal);
         return success;
       }
       if (strcmp(head->text, "descend") == 0) {
@@ -2859,7 +2898,7 @@ static bool capture_definition_syntax(
         bool success = descend_macro_expression(parser, source, bindings, depth, &literal);
         if (success)
           success = clone_macro_syntax(parser, &literal.node, NULL, NULL, depth, result);
-        clean_macro_literal(&literal);
+        clean_macro_literal(&parser->interpreter->memory, &literal);
         return success;
       }
       if (strcmp(head->text, "macro-get-arg") == 0 && bindings != NULL) {
@@ -2939,8 +2978,8 @@ static bool emit_parse_time_definition(
   goto cleanup;
 
   cleanup:
-    free_macro_nodes(syntax);
-    clean_macro_literal(&name);
+    free_macro_nodes(&parser->interpreter->memory, syntax);
+    clean_macro_literal(&parser->interpreter->memory, &name);
     return success;
 }
 
@@ -2956,7 +2995,7 @@ static bool emit_macro_argument(
   MacroNode *syntax = NULL;
   bool success = capture_definition_syntax(parser, argument, bindings, 0, &syntax);
   if (success) success = emit_stored_syntax(parser, syntax, active, result);
-  free_macro_nodes(syntax);
+  free_macro_nodes(&parser->interpreter->memory, syntax);
   return success;
 }
 
@@ -3002,7 +3041,7 @@ static bool emit_bound_syntax(
     &literal
   );
   if (success) success = emit_stored_syntax(parser, &literal.node, active, result);
-  clean_macro_literal(&literal);
+  clean_macro_literal(&parser->interpreter->memory, &literal);
   return success;
 }
 
@@ -3227,7 +3266,7 @@ static bool emit_macro_node_impl(
         &literal
       );
       if (success) success = emit_macro_node(parser, &literal.node, NULL, active, result);
-      clean_macro_literal(&literal);
+      clean_macro_literal(&parser->interpreter->memory, &literal);
       return success;
     }
 
@@ -3253,7 +3292,7 @@ static bool emit_macro_node_impl(
         (valid && parse_time_kind(parser, bindings, literal.node.text) == PARSE_TIME_MACRO_KIND)
           ? find_macro(parser->macros, literal.node.text)
           : NULL;
-      clean_macro_literal(&literal);
+      clean_macro_literal(&parser->interpreter->memory, &literal);
       if (!valid) return false;
       if (definition == NULL)
         return parser_fail(parser, "Macro is not defined before expansion");
@@ -3316,7 +3355,7 @@ static bool emit_macro_node_impl(
           result
         );
       }
-      clean_macro_literal(&literal);
+      clean_macro_literal(&parser->interpreter->memory, &literal);
       return success;
     }
     // Select a generated parse-time branch, e.g. `(when-defined "DEBUG" x)`.
@@ -3344,7 +3383,7 @@ static bool emit_macro_node_impl(
       bool selected = valid && (
         (parse_time_kind(parser, bindings, literal.node.text) != SYM_EMPTY) == wanted
       );
-      clean_macro_literal(&literal);
+      clean_macro_literal(&parser->interpreter->memory, &literal);
       if (!valid) return false;
       if (!selected) return true;
       return emit_macro_splice(parser, name->next, bindings, active, result);

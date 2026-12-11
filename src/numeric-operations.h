@@ -75,6 +75,6 @@ NumericFunction find_numeric_function(const char *name);
     char fail_msg[ERR_MSG_SIZE] = {'\0'}; \
     Datum result = calculate_##name(args, argc, &fail_msg); \
     if (result.kind == SYM_EMPTY) report_evaluation_failure(interpreter, fail_msg); \
-    wipe_memory(fail_msg, sizeof(fail_msg)); \
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg)); \
     return result; \
   }

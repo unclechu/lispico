@@ -1,5 +1,7 @@
 #pragma once
 
+#include "memory-operations.h"
+
 #include <stdio.h>
 #include "program-metadata.h"
 
@@ -24,6 +26,15 @@ bool render_expressions(
 // wipe and free it. The length excludes the NUL; failure leaves outputs intact.
 struct MacroNode;
 bool render_macro_syntax(
+  const struct MacroNode *node,
+  ExpressionRenderer renderer,
+  char **text,
+  size_t *length,
+  char (*error)[ERR_MSG_SIZE]
+);
+
+bool render_macro_syntax_with_memory(
+  const MemoryState *memory,
   const struct MacroNode *node,
   ExpressionRenderer renderer,
   char **text,

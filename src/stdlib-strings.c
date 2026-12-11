@@ -80,7 +80,7 @@ Datum std_str(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -151,7 +151,7 @@ Datum std_str_from_chars(Interpreter *interpreter, const Datum *args, size_t arg
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -380,7 +380,7 @@ Datum std_str_get(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -522,7 +522,10 @@ static bool string_write_cycle_leader(const StringWrite *write, size_t index) {
 // leading into cycles. Consume the trees first and rotate each cycle with a
 // single saved byte. No heap allocation or variable-sized scratch buffer is
 // needed, even for arbitrarily large string views.
-static void write_overlapping_string_fragments(const StringWrite *write) {
+static void write_overlapping_string_fragments(
+  const MemoryState *memory,
+  const StringWrite *write
+) {
   size_t written = 0;
   for (size_t i = 0; i < write->length && written < write->length; ++i) {
     if (string_write_parent(write, i) == SIZE_MAX) {
@@ -548,7 +551,7 @@ static void write_overlapping_string_fragments(const StringWrite *write) {
       previous = current;
       current = next;
     } while (current != i);
-    wipe_memory(&saved, sizeof(saved));
+    memory_shred(memory, &saved, sizeof(saved));
   }
 }
 
@@ -679,7 +682,7 @@ Datum std_str_set(Interpreter *interpreter, const Datum *args, size_t argc) {
       .fragments = args + first,
       .count = argc - first,
     };
-    write_overlapping_string_fragments(&write);
+    write_overlapping_string_fragments(&interpreter->memory, &write);
   } else {
     // The usual case needs only one pass over the already validated fragments.
     size_t offset = 0;
@@ -698,7 +701,7 @@ Datum std_str_set(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   // A full replacement zero-fills only after all fragments have been copied,
   // since a source view may refer to bytes in the remaining destination tail.
-  if (!indexed) memset(data + length, '\0', destination.length - length);
+  if (!indexed) memory_reset(&interpreter->memory, data + length, destination.length - length);
 
   // Return the modified string variable, like (set).
   return_value = (Datum) { .kind = SYM_VARIABLE, .as.value = symbol->as.variable };
@@ -710,7 +713,7 @@ Datum std_str_set(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -776,8 +779,8 @@ static Datum std_str_new_impl(
     goto fail;
   }
 
-  // +1 for the `\0` final terminator
-  char *data = allocate_runtime_data(interpreter, length + 1);
+  // Initialize the string and its extra NUL terminator in one allocation.
+  char *data = allocate_initialized_runtime_data(interpreter, length + 1);
   if (data == NULL) {
     snprintf(
       fail_msg,
@@ -787,9 +790,6 @@ static Datum std_str_new_impl(
     );
     goto fail;
   }
-
-  // Initialize all string bytes and the extra terminator to `\0`.
-  memset(data, '\0', length + 1);
 
   // Allocate the string before defining its symbol, to avoid leaving
   // a partially initialized variable in case of an allocation failure.
@@ -822,7 +822,7 @@ static Datum std_str_new_impl(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -946,7 +946,7 @@ Datum std_str_resize(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   // Zero-fill the added bytes and the final terminator in one operation.
   // On shrinking, this writes only the terminator immediately after the prefix.
-  memset(data + copy_length, '\0', length - copy_length + 1);
+  memory_initialize(&interpreter->memory, data + copy_length, length - copy_length + 1);
 
   // The previous buffer remains tracked until evaluation cleanup, so other
   // already-evaluated values referring to it remain valid.
@@ -963,7 +963,7 @@ Datum std_str_resize(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 

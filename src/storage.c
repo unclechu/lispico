@@ -35,15 +35,15 @@ bool calculate_storage_growth_capacity(
 // Only live entries are copied; unused capacity must not retain stale data.
 // Callers validate the allocation size and keep ownership until commit.
 static void* allocate_table_replacement(
+  const MemoryState *memory,
   const void *data,
   uint32_t count,
   uint32_t capacity,
   size_t entry_size
 ) {
   size_t size = (size_t)capacity * entry_size;
-  void *replacement = malloc(size);
+  void *replacement = memory_allocate_initialized(memory, 1u, size);
   if (replacement == NULL) return NULL;
-  wipe_memory(replacement, size);
   if (count != 0) memcpy(replacement, data, (size_t)count * entry_size);
   return replacement;
 }
@@ -63,10 +63,38 @@ bool reserve_expression_storage(Interpreter *interpreter, uint32_t required) {
     &capacity
   )) return false;
 
+  // Without a location table there is only one allocation to commit. Native
+  // realloc can move it safely when the effective policy permits relocation.
+  if (
+    storage->expression_source_locations == NULL &&
+    memory_can_reallocate(&interpreter->memory)
+  ) {
+    size_t old_size = (size_t)storage->expression_capacity * sizeof(*storage->expressions);
+    size_t new_size = (size_t)capacity * sizeof(*storage->expressions);
+    Expression *expressions = memory_resize(
+      &interpreter->memory,
+      storage->expressions,
+      old_size,
+      new_size
+    );
+    if (expressions == NULL) return false;
+    // Reset every unused entry, including previously reserved capacity.
+    size_t used_size = (size_t)interpreter->expression_count * sizeof(*expressions);
+    memory_initialize(
+      &interpreter->memory,
+      (unsigned char*)expressions + used_size,
+      new_size - used_size
+    );
+    storage->expressions = expressions;
+    storage->expression_capacity = capacity;
+    return true;
+  }
+
   // Expressions and locations share the same index space. Prepare both
   // replacements before releasing either original so a failed location
   // allocation cannot leave the two capacities out of sync.
   Expression *expressions = allocate_table_replacement(
+    &interpreter->memory,
     storage->expressions,
     interpreter->expression_count,
     capacity,
@@ -78,31 +106,34 @@ bool reserve_expression_storage(Interpreter *interpreter, uint32_t required) {
   if (storage->expression_source_locations != NULL) {
     // Configuration already validated the maximum location allocation size.
     locations = allocate_table_replacement(
+      &interpreter->memory,
       storage->expression_source_locations,
       interpreter->expression_count,
       capacity,
       sizeof(*locations)
     );
     if (locations == NULL) {
-      wipe_memory(expressions, (size_t)capacity * sizeof(*expressions));
-      free(expressions);
+      memory_shred(&interpreter->memory, expressions, (size_t)capacity * sizeof(*expressions));
+      memory_deallocate(&interpreter->memory, expressions);
       return false;
     }
   }
 
   // Neither table has outstanding parser pointers across reservation. Wipe
   // the complete old allocations, including unused entries, before release.
-  wipe_memory(
+  memory_shred(
+    &interpreter->memory,
     storage->expressions,
     (size_t)storage->expression_capacity * sizeof(*expressions)
   );
-  free(storage->expressions);
+  memory_deallocate(&interpreter->memory, storage->expressions);
   if (locations != NULL) {
-    wipe_memory(
+    memory_shred(
+      &interpreter->memory,
       storage->expression_source_locations,
       (size_t)storage->expression_source_location_capacity * sizeof(*locations)
     );
-    free(storage->expression_source_locations);
+    memory_deallocate(&interpreter->memory, storage->expression_source_locations);
     storage->expression_source_locations = locations;
     storage->expression_source_location_capacity = capacity;
   }
@@ -126,20 +157,47 @@ bool reserve_expression_allocation_storage(Interpreter *interpreter, uint32_t re
     &capacity
   )) return false;
 
+  // Descriptors are an independent allocation: no paired location table
+  // needs to be committed atomically with them.
+  if (memory_can_reallocate(&interpreter->memory)) {
+    size_t old_size =
+      (size_t)storage->expression_allocation_capacity
+        * sizeof(*storage->expression_allocations);
+    size_t new_size = (size_t)capacity * sizeof(*storage->expression_allocations);
+    ExpressionAllocation *allocations = memory_resize(
+      &interpreter->memory,
+      storage->expression_allocations,
+      old_size,
+      new_size
+    );
+    if (allocations == NULL) return false;
+    size_t used_size = (size_t)interpreter->expression_allocation_count * sizeof(*allocations);
+    memory_initialize(
+      &interpreter->memory,
+      (unsigned char*)allocations + used_size,
+      new_size - used_size
+    );
+    storage->expression_allocations = allocations;
+    storage->expression_allocation_capacity = capacity;
+    return true;
+  }
+
   // Only the descriptors move; their individually allocated payloads and
   // the indices stored in expressions remain unchanged.
   ExpressionAllocation *allocations = allocate_table_replacement(
+    &interpreter->memory,
     storage->expression_allocations,
     interpreter->expression_allocation_count,
     capacity,
     sizeof(*allocations)
   );
   if (allocations == NULL) return false;
-  wipe_memory(
+  memory_shred(
+    &interpreter->memory,
     storage->expression_allocations,
     (size_t)storage->expression_allocation_capacity * sizeof(*allocations)
   );
-  free(storage->expression_allocations);
+  memory_deallocate(&interpreter->memory, storage->expression_allocations);
   storage->expression_allocations = allocations;
   storage->expression_allocation_capacity = capacity;
   return true;
@@ -243,6 +301,7 @@ static bool validate_storage_configuration(
 // and final destruction use this helper; borrowed buffers are never freed.
 // Ordinary expression cleanup has already wiped the buffers at destruction.
 static void free_owned_storage(
+  const MemoryState *memory,
   const InterpreterStorage *storage,
   const InterpreterStorageGrowth *growth,
   bool already_wiped
@@ -250,29 +309,32 @@ static void free_owned_storage(
   if (growth->expressions_owned) {
     if (storage->expressions != NULL) {
       if (!already_wiped)
-        wipe_memory(
+        memory_shred(
+          memory,
           storage->expressions,
           (size_t)storage->expression_capacity * sizeof(*storage->expressions)
         );
-      free(storage->expressions);
+      memory_deallocate(memory, storage->expressions);
     }
     if (storage->expression_source_locations != NULL) {
       if (!already_wiped)
-        wipe_memory(
+        memory_shred(
+          memory,
           storage->expression_source_locations,
           (size_t)storage->expression_source_location_capacity
             * sizeof(*storage->expression_source_locations)
         );
-      free(storage->expression_source_locations);
+      memory_deallocate(memory, storage->expression_source_locations);
     }
   }
   if (growth->expression_allocations_owned && storage->expression_allocations != NULL) {
     if (!already_wiped)
-      wipe_memory(
+      memory_shred(
+        memory,
         storage->expression_allocations,
         (size_t)storage->expression_allocation_capacity * sizeof(*storage->expression_allocations)
       );
-    free(storage->expression_allocations);
+    memory_deallocate(memory, storage->expression_allocations);
   }
 }
 
@@ -285,6 +347,24 @@ bool configure_interpreter_storage_with_growth(
   const InterpreterStorage *storage,
   const InterpreterStorageGrowth *growth
 ) {
+  return configure_interpreter_storage_with_memory(interpreter, storage, growth, NULL);
+}
+
+bool configure_interpreter_storage_with_memory(
+  Interpreter *interpreter,
+  const InterpreterStorage *storage,
+  const InterpreterStorageGrowth *growth,
+  const MemoryState *memory
+) {
+  MemoryState selected = {0};
+  if (memory != NULL) selected = *memory;
+  if (selected.custom && !validate_memory_operations(&selected.operations)) return false;
+  if (
+    selected.shredding_locked &&
+    !selected.shredding_disabled &&
+    !memory_shredding_enabled(&selected)
+  ) return false;
+  memory = &selected;
   if (interpreter == NULL || storage == NULL || interpreter->configured) return false;
 
   InterpreterStorageGrowth policy =
@@ -297,22 +377,27 @@ bool configure_interpreter_storage_with_growth(
   // the host’s existing buffers must not be initialized on a failed attempt.
   InterpreterStorage configured = *storage;
   if (policy.expressions_owned) {
-    configured.expressions = malloc(
-      (size_t)configured.expression_capacity * sizeof(*configured.expressions)
+    configured.expressions = memory_allocate_initialized(
+      memory,
+      configured.expression_capacity,
+      sizeof(*configured.expressions)
     );
     if (configured.expressions == NULL) goto fail;
 
     if (configured.expression_source_location_capacity != 0) {
-      configured.expression_source_locations = malloc(
-        (size_t)configured.expression_source_location_capacity
-          * sizeof(*configured.expression_source_locations)
+      configured.expression_source_locations = memory_allocate_initialized(
+        memory,
+        configured.expression_source_location_capacity,
+        sizeof(*configured.expression_source_locations)
       );
       if (configured.expression_source_locations == NULL) goto fail;
     }
   }
   if (policy.expression_allocations_owned) {
-    configured.expression_allocations = malloc(
-      (size_t)configured.expression_allocation_capacity * sizeof(*configured.expression_allocations)
+    configured.expression_allocations = memory_allocate_initialized(
+      memory,
+      configured.expression_allocation_capacity,
+      sizeof(*configured.expression_allocations)
     );
     if (configured.expression_allocations == NULL) goto fail;
   }
@@ -328,31 +413,43 @@ bool configure_interpreter_storage_with_growth(
     .configured = true,
   };
 
-  // Initialize both borrowed and interpreter-owned tables.
-  wipe_memory(
-    configured.expressions,
-    (size_t)configured.expression_capacity * sizeof(*configured.expressions)
-  );
-  if (configured.expression_source_locations != NULL)
-    wipe_memory(
-      configured.expression_source_locations,
-      (size_t)configured.expression_source_location_capacity
-        * sizeof(*configured.expression_source_locations)
+  interpreter->memory = selected;
+
+  // Owned tables were initialized by their allocator; only now may we
+  // initialize borrowed buffers, since configuration cannot fail after commit.
+  if (!policy.expressions_owned) {
+    memory_initialize(
+      memory,
+      configured.expressions,
+      (size_t)configured.expression_capacity * sizeof(*configured.expressions)
     );
-  wipe_memory(
-    configured.expression_allocations,
-    (size_t)configured.expression_allocation_capacity * sizeof(*configured.expression_allocations)
-  );
+    if (configured.expression_source_locations != NULL)
+      memory_initialize(
+        memory,
+        configured.expression_source_locations,
+        (size_t)configured.expression_source_location_capacity
+          * sizeof(*configured.expression_source_locations)
+      );
+  }
+  if (!policy.expression_allocations_owned)
+    memory_initialize(
+      memory,
+      configured.expression_allocations,
+      (size_t)configured.expression_allocation_capacity * sizeof(*configured.expression_allocations)
+    );
   if (configured.symbols != NULL)
-    wipe_memory(
+    memory_initialize(
+      memory,
       configured.symbols,
       (size_t)configured.symbol_capacity * sizeof(*configured.symbols)
     );
-  wipe_memory(
+  memory_initialize(
+    memory,
     configured.runtime_allocations,
     (size_t)configured.runtime_allocation_capacity * sizeof(*configured.runtime_allocations)
   );
-  wipe_memory(
+  memory_initialize(
+    memory,
     configured.deferred_expression_indices,
     (size_t)configured.deferred_expression_capacity
       * sizeof(*configured.deferred_expression_indices)
@@ -360,7 +457,7 @@ bool configure_interpreter_storage_with_growth(
   return true;
 
   fail:
-    free_owned_storage(&configured, &policy, false);
+    free_owned_storage(memory, &configured, &policy, false);
     return false;
 }
 
@@ -372,10 +469,15 @@ void destroy_interpreter_storage(Interpreter *interpreter) {
   clean_evaluation(interpreter);
   clean_symbols(interpreter);
   clean_expressions(interpreter);
-  free_owned_storage(&interpreter->storage, &interpreter->storage_growth, true);
+  free_owned_storage(
+    &interpreter->memory,
+    &interpreter->storage,
+    &interpreter->storage_growth,
+    true
+  );
 
   // No table pointer or evaluation state may survive final destruction.
-  wipe_memory(interpreter, sizeof(*interpreter));
+  memory_shred(&interpreter->memory, interpreter, sizeof(*interpreter));
   *interpreter = (Interpreter) {0};
 }
 
@@ -402,7 +504,7 @@ bool configure_interpreter_symbol_storage(
     if (capacity > (SIZE_MAX / sizeof(*symbols))) return false;
   #endif
 
-  wipe_memory(symbols, (size_t)capacity * sizeof(*symbols));
+  memory_initialize(&interpreter->memory, symbols, (size_t)capacity * sizeof(*symbols));
   interpreter->storage.symbols = symbols;
   interpreter->storage.symbol_capacity = capacity;
   return true;

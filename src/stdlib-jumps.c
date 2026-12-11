@@ -109,9 +109,9 @@ static Datum std_label_impl(
     goto finish;
 
   finish:
-    wipe_memory(fail_msg, sizeof(fail_msg));
-    wipe_memory(symbol_name, sizeof(symbol_name));
-    wipe_memory(local_name, sizeof(local_name));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, symbol_name, sizeof(symbol_name));
+    memory_shred(&interpreter->memory, local_name, sizeof(local_name));
     return return_value;
 }
 
@@ -152,6 +152,6 @@ Datum std_goto(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }

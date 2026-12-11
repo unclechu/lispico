@@ -77,8 +77,10 @@ static bool print_with_bat(
   bool ok = false;
 
   // `execvp` does not accept `const`. Need to make a copy.
-  char *file_type_copy = strdup(file_type);
+  size_t file_type_size = strlen(file_type) + 1u; // Include the terminating NUL.
+  char *file_type_copy = malloc(file_type_size);
   if (file_type_copy == NULL) goto done;
+  memcpy(file_type_copy, file_type, file_type_size);
 
   if (!write_source_for_highlighting(input, source, source_length)) goto done;
   if (fflush(input) != 0 || fseek(input, 0, SEEK_SET) != 0) goto done;

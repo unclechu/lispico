@@ -16,8 +16,8 @@ void clean_expressions(Interpreter *interpreter) {
       ExpressionAllocation *allocation = &allocations[i];
 
       if (allocation->data != NULL) {
-        wipe_memory(allocation->data, allocation->size);
-        free(allocation->data);
+        memory_shred(&interpreter->memory, allocation->data, allocation->size);
+        memory_deallocate(&interpreter->memory, allocation->data);
       }
     }
 
@@ -26,26 +26,33 @@ void clean_expressions(Interpreter *interpreter) {
 
   // Parsed expression indices may be reused by the next source.
   #if EVAL_JUMP_CACHE_ENTRY_COUNT > 0
-    wipe_memory(interpreter->jump_cache, sizeof(interpreter->jump_cache));
-    wipe_memory(interpreter->jump_cache_replace_way, sizeof(interpreter->jump_cache_replace_way));
+    memory_reset(&interpreter->memory, interpreter->jump_cache, sizeof(interpreter->jump_cache));
+    memory_reset(
+      &interpreter->memory,
+      interpreter->jump_cache_replace_way,
+      sizeof(interpreter->jump_cache_replace_way)
+    );
   #endif
 
   if (expressions != NULL)
-    wipe_memory(
+    memory_reset(
+      &interpreter->memory,
       expressions,
       (size_t)interpreter->storage.expression_capacity
         * sizeof(*expressions)
     );
 
   if (locations != NULL)
-    wipe_memory(
+    memory_reset(
+      &interpreter->memory,
       locations,
       (size_t)interpreter->storage.expression_source_location_capacity
         * sizeof(*locations)
     );
 
   if (allocations != NULL)
-    wipe_memory(
+    memory_reset(
+      &interpreter->memory,
       allocations,
       (size_t)interpreter->storage.expression_allocation_capacity
         * sizeof(*allocations)
@@ -107,7 +114,7 @@ bool allocate_expression_data(
   void *data = NULL;
 
   if (size != 0) {
-    data = malloc(size);
+    data = memory_allocate(&interpreter->memory, size);
     if (data == NULL) return false;
     memcpy(data, source, size);
   }
@@ -116,8 +123,8 @@ bool allocate_expression_data(
   // the unregistered payload is still ours to wipe and release.
   if (!reserve_expression_allocation_storage(interpreter, index + 1u)) {
     if (data != NULL) {
-      wipe_memory(data, size);
-      free(data);
+      memory_shred(&interpreter->memory, data, size);
+      memory_deallocate(&interpreter->memory, data);
     }
     return false;
   }

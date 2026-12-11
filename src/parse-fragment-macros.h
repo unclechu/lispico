@@ -35,7 +35,7 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
   if (parser->position >= parser->length || current_char(parser) == ')')
     return parser_fail(parser, "Expected a macro expression");
 
-  MacroNode *node = malloc(sizeof(*node));
+  MacroNode *node = memory_allocate(&parser->interpreter->memory, sizeof(*node));
   if (node == NULL) return parser_fail(parser, "Unable to allocate macro expression");
   *node = (MacroNode) { .location = macro_source_location(parser) };
   *result = node; // The owner retains partial nodes for cleanup on failure.
@@ -107,7 +107,12 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
   // their bit representations in `data`.
   if (is_number_start(atom)) {
     Value number = {0};
-    if (parse_number_text(atom, TYPE_VOID, &number) != NUMBER_PARSE_OK)
+    if (parse_number_text_with_memory(
+      &parser->interpreter->memory,
+      atom,
+      TYPE_VOID,
+      &number
+    ) != NUMBER_PARSE_OK)
       return parser_fail(parser, "Invalid macro numeric literal");
     if (number.type == TYPE_U32) {
       node->kind = EXPR_U32;
@@ -161,8 +166,8 @@ static bool parse_restricted_string(
     literal.node.text_length,
     text
   );
-  clean_macro_literal(&literal);
-  free_macro_nodes(node);
+  clean_macro_literal(&parser->interpreter->memory, &literal);
+  free_macro_nodes(&parser->interpreter->memory, node);
   return success;
 }
 
@@ -194,7 +199,7 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
   for (size_t i = 0; i < sizeof(keyword) - 1u; ++i) advance(parser);
   if (!skip_layout(parser)) return false;
 
-  MacroDefinition *definition = malloc(sizeof(*definition));
+  MacroDefinition *definition = memory_allocate(&parser->interpreter->memory, sizeof(*definition));
   if (definition == NULL) return parser_fail(parser, "Unable to allocate macro definition");
   *definition = (MacroDefinition) { .location = location };
   // Link immediately so failure cleanup also handles incomplete definitions.
@@ -241,7 +246,7 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
     }
     // Create one formal parameter and link it before parsing its name, so
     // `free_macro_context()` can also release it if the name is invalid.
-    MacroParameter *parameter = malloc(sizeof(*parameter));
+    MacroParameter *parameter = memory_allocate(&parser->interpreter->memory, sizeof(*parameter));
     if (parameter == NULL)
       return parser_fail(parser, "Unable to allocate macro parameter");
     *parameter = (MacroParameter) {0};
@@ -313,8 +318,8 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     &name
   )) return false;
   MacroDefinition *definition = find_macro(parser->macros, name);
-  wipe_memory(name, strlen(name) + 1u); // +1 to include `\0`
-  free(name);
+  memory_shred(&parser->interpreter->memory, name, strlen(name) + 1u); // +1 to include `\0`
+  memory_deallocate(&parser->interpreter->memory, name);
   if (definition == NULL)
     return parser_fail(parser, "Macro is not defined before expansion");
 
@@ -360,11 +365,11 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
   );
   // The expansion no longer needs its borrowed arguments; free their trees
   // on both success and failure.
-  free_macro_nodes(arguments);
+  free_macro_nodes(&parser->interpreter->memory, arguments);
   return success;
 
   fail:
-    free_macro_nodes(arguments);
+    free_macro_nodes(&parser->interpreter->memory, arguments);
     return false;
 }
 
@@ -383,6 +388,6 @@ static bool parse_literal_form(Parser *parser, ParsedExpressions *result) {
     // expressions must affect subsequent include-once placement in this file.
     parser->has_source_expressions = site.has_source_expressions;
   }
-  free_macro_nodes(node);
+  free_macro_nodes(&parser->interpreter->memory, node);
   return success;
 }

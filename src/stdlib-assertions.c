@@ -116,7 +116,7 @@ static Datum trigger_eval_failure(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -140,7 +140,7 @@ Datum std_fail_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
   // fragments that would not fit in the evaluator’s fixed-size buffer.
   for (size_t i = 0; i < argc; ++i) {
     size_t length;
-    if (!measure_stringified_datum(args[i], &length)) {
+    if (!measure_stringified_datum_with_memory(&interpreter->memory, args[i], &length)) {
       snprintf(
         fail_msg,
         sizeof(fail_msg),
@@ -174,7 +174,8 @@ Datum std_fail_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
     // Reserve one byte for the diagnostic’s trailing NUL. Large arrays and
     // strings are rendered into the remaining space without a heap buffer.
     if (
-      !write_stringified_datum_prefix(
+      !write_stringified_datum_prefix_with_memory(
+        &interpreter->memory,
         args[i],
         fail_msg + used,
         (sizeof(fail_msg) - used) - 1,
@@ -196,6 +197,6 @@ Datum std_fail_poly(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }

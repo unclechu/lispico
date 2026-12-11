@@ -14,6 +14,7 @@
 // used to construct the expressions and escape the byte strings differs.
 typedef struct {
   const Interpreter *interpreter;
+  const MemoryState *memory;
   FILE *stream;
 
   char *buffer; // NULL during the sizing pass or stream rendering.
@@ -124,7 +125,7 @@ static bool string_fragment(RenderContext *context, const char *text, size_t len
       char encoded[5] = {0}; // Backslash, x, two digits and terminating NUL.
       snprintf(encoded, sizeof(encoded), "\\x%02X", (unsigned int)byte);
       bool success = string_escape(context, encoded);
-      wipe_memory(encoded, sizeof(encoded));
+      memory_shred(context->memory, encoded, sizeof(encoded));
       if (!success) return false;
     } else if (!string_byte(context, byte)) return false;
   }
@@ -324,7 +325,7 @@ static bool render_number(
     write_text(context, text) &&
     (!reconstruct || end_reconstruction(context))
   );
-  wipe_memory(text, sizeof(text));
+  memory_shred(context->memory, text, sizeof(text));
   return success;
 }
 
@@ -575,7 +576,8 @@ static bool render_macro_sequence(
   return render_expression(context, (RenderReference) { .syntax = node }, 0u, false);
 }
 
-bool render_macro_syntax(
+bool render_macro_syntax_with_memory(
+  const MemoryState *memory,
   const MacroNode *node,
   ExpressionRenderer renderer,
   char **text,
@@ -583,6 +585,7 @@ bool render_macro_syntax(
   char (*error)[ERR_MSG_SIZE]
 ) {
   RenderContext context = {
+    .memory = memory,
     .error = error,
     .macro_syntax = true,
     .confetti = renderer == EXPRESSION_RENDER_CONFETTI,
@@ -602,7 +605,7 @@ bool render_macro_syntax(
   bool first = true;
   if (!render_macro_sequence(&context, node, 0u, &first)) return false;
   size_t size = context.length + 1u; // Include the terminating NUL.
-  char *buffer = malloc(size);
+  char *buffer = memory_allocate(memory, size);
   if (buffer == NULL) return render_fail(&context, "Unable to allocate rendered syntax");
   context.buffer = buffer;
   context.capacity = context.length;
@@ -613,14 +616,24 @@ bool render_macro_syntax(
     !render_macro_sequence(&context, node, 0u, &first) ||
     context.length != context.capacity
   ) {
-    wipe_memory(buffer, size);
-    free(buffer);
+    memory_shred(memory, buffer, size);
+    memory_deallocate(memory, buffer);
     return render_fail(&context, "Unable to render syntax");
   }
   buffer[context.length] = '\0';
   *text = buffer;
   *length = context.length;
   return true;
+}
+
+bool render_macro_syntax(
+  const MacroNode *node,
+  ExpressionRenderer renderer,
+  char **text,
+  size_t *length,
+  char (*error)[ERR_MSG_SIZE]
+) {
+  return render_macro_syntax_with_memory(NULL, node, renderer, text, length, error);
 }
 
 // Keep short instruction declarations on one line. Any operand needing a
@@ -696,6 +709,7 @@ bool render_expressions(
   char (*error)[ERR_MSG_SIZE]
 ) {
   RenderContext context = {
+    .memory = interpreter != NULL ? &interpreter->memory : NULL,
     .interpreter = interpreter,
     .stream = stream,
     .error = error,

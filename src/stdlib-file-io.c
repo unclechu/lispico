@@ -23,6 +23,7 @@
 // Validate a filename and prepare a host C-string. A read-only slice may
 // need a temporary terminated copy; embedded NUL bytes are always invalid.
 static bool validate_file_name(
+  Interpreter *interpreter,
   const Datum *arg,
   const char *fn_name,
   char (*fail_msg)[ERR_MSG_SIZE],
@@ -60,7 +61,7 @@ static bool validate_file_name(
     return false;
   }
 
-  if (!string_to_c_string(string, result)) {
+  if (!string_to_c_string_with_memory(&interpreter->memory, string, result)) {
     snprintf(
       *fail_msg,
       ERR_MSG_SIZE,
@@ -81,7 +82,7 @@ Datum std_file_exists(Interpreter *interpreter, const Datum *args, size_t argc) 
   const char fn_name[] = "file-exists";
 
   if (!validate_argc(interpreter, fn_name, &fail_msg, 1, argc)) return return_value;
-  if (!validate_file_name(&args[0], fn_name, &fail_msg, &filename_string)) goto fail;
+  if (!validate_file_name(interpreter, &args[0], fn_name, &fail_msg, &filename_string)) goto fail;
 
   // stat() follows symbolic links and succeeds for files and directories.
   // A failure, including a missing or inaccessible path, is reported as false.
@@ -93,13 +94,13 @@ Datum std_file_exists(Interpreter *interpreter, const Datum *args, size_t argc) 
     .as.value = { .type = TYPE_U32, .as.u32 = exists ? 1 : 0 },
   };
 
-  clean_c_string(&filename_string);
+  clean_c_string_with_memory(&interpreter->memory, &filename_string);
   return return_value;
 
   fail:
-    clean_c_string(&filename_string);
+    clean_c_string_with_memory(&interpreter->memory, &filename_string);
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -164,7 +165,7 @@ Datum std_file_type(Interpreter *interpreter, const Datum *args, size_t argc) {
   FileType file_type = FILE_TYPE_OTHER;
 
   if (!validate_argc(interpreter, fn_name, &fail_msg, 1, argc)) return return_value;
-  if (!validate_file_name(&args[0], fn_name, &fail_msg, &filename_string)) goto fail;
+  if (!validate_file_name(interpreter, &args[0], fn_name, &fail_msg, &filename_string)) goto fail;
 
   const char *filename = filename_string.data;
   struct stat metadata;
@@ -226,13 +227,13 @@ Datum std_file_type(Interpreter *interpreter, const Datum *args, size_t argc) {
     .as.value = { .type = TYPE_U32, .as.u32 = (uint32_t)file_type },
   };
 
-  clean_c_string(&filename_string);
+  clean_c_string_with_memory(&interpreter->memory, &filename_string);
   return return_value;
 
   fail:
-    clean_c_string(&filename_string);
+    clean_c_string_with_memory(&interpreter->memory, &filename_string);
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -359,7 +360,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     );
     goto fail;
   }
-  if (!validate_file_name(&args[0], fn_name, &fail_msg, &filename_string)) goto fail;
+  if (!validate_file_name(interpreter, &args[0], fn_name, &fail_msg, &filename_string)) goto fail;
 
   if (has_max_bytes) {
     if (args[1].kind != SYM_VARIABLE) {
@@ -436,7 +437,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     }
   }
 
-  data = malloc(capacity);
+  data = memory_allocate(&interpreter->memory, capacity);
   if (data == NULL) goto allocation_failed;
 
   for (;;) {
@@ -488,7 +489,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
       // since MAX_BYTES may be equal to SIZE_MAX on a 32-bit host.
       if (has_max_bytes && max_bytes < SIZE_MAX && new_capacity > max_bytes + 1)
         new_capacity = max_bytes + 1;
-      char *grown = resize_memory(data, capacity, new_capacity);
+      char *grown = memory_resize(&interpreter->memory, data, capacity, new_capacity);
       if (grown == NULL) goto allocation_failed;
 
       data = grown;
@@ -533,7 +534,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
   // Keep only the bytes that will be returned, plus their terminator.
   // Failure to shrink is harmless; the existing allocation remains valid.
   if (capacity != length + 1) {
-    char *shrunk = resize_memory(data, capacity, length + 1);
+    char *shrunk = memory_resize(&interpreter->memory, data, capacity, length + 1);
     if (shrunk != NULL) {
       data = shrunk;
       capacity = length + 1;
@@ -571,7 +572,7 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     },
   };
 
-  clean_c_string(&filename_string);
+  clean_c_string_with_memory(&interpreter->memory, &filename_string);
   return return_value;
 
   allocation_failed:
@@ -595,15 +596,15 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
 
   fail:
-    clean_c_string(&filename_string);
+    clean_c_string_with_memory(&interpreter->memory, &filename_string);
     if (file != NULL && !borrowed_stream) fclose(file);
     if (data != NULL && !data_adopted) {
       // The evaluator owns the buffer only after `adopt_runtime_data` succeeds.
-      wipe_memory(data, capacity);
-      free(data);
+      memory_shred(&interpreter->memory, data, capacity);
+      memory_deallocate(&interpreter->memory, data);
     }
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -631,13 +632,20 @@ static Datum std_write_file_impl(
     );
     goto fail;
   }
-  if (!validate_file_name(&args[0], fn_name, &fail_msg, &filename_string)) goto fail;
+  if (!validate_file_name(interpreter, &args[0], fn_name, &fail_msg, &filename_string)) goto fail;
 
   // Check all fragments before creating, truncating or appending to the destination file.
   // No content conversion or combined buffer allocation is needed.
   for (size_t i = 1; i < argc; ++i) {
     if (content_kind != OUTPUT_STRING) {
-      if (!validate_output_content(args[i], content_kind, fn_name, i + 1, &fail_msg)) goto fail;
+      if (!validate_output_content_with_memory(
+        &interpreter->memory,
+        args[i],
+        content_kind,
+        fn_name,
+        i + 1,
+        &fail_msg
+      )) goto fail;
       continue;
     }
 
@@ -709,7 +717,12 @@ static Datum std_write_file_impl(
   // Stream each fragment without materializing a converted or combined
   // string. A short write is an I/O failure; partial files may remain.
   for (size_t i = 1; i < argc; ++i) {
-    if (!write_output_content(file, args[i], content_kind)) goto write_failed;
+    if (!write_output_content_with_memory(
+      &interpreter->memory,
+      file,
+      args[i],
+      content_kind
+    )) goto write_failed;
   }
 
   // Flush host-owned streams, and close files opened here. Both operations
@@ -730,7 +743,7 @@ static Datum std_write_file_impl(
     goto fail;
   }
 
-  clean_c_string(&filename_string);
+  clean_c_string_with_memory(&interpreter->memory, &filename_string);
   return return_value;
 
   write_failed:
@@ -745,13 +758,13 @@ static Datum std_write_file_impl(
     goto fail;
 
   fail:
-    clean_c_string(&filename_string);
+    clean_c_string_with_memory(&interpreter->memory, &filename_string);
     if (file != NULL) {
       if (borrowed_stream) unlock_standard_output(file);
       else fclose(file);
     }
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 

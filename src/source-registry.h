@@ -1,5 +1,7 @@
 #pragma once
 
+#include "memory-operations.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -42,6 +44,7 @@ typedef struct MacroExpansionTrace {
 // Optional table for resolving expression source IDs to files.
 // Entries are registered in order, starting with source ID 0 for the main file.
 typedef struct {
+  MemoryState memory;
   SourceFile *files;
   uint32_t count;
   uint32_t capacity;

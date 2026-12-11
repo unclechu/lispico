@@ -50,7 +50,8 @@ bool register_source_file(
     if (capacity > SIZE_MAX / sizeof(*registry->files)) return false;
 #endif
 
-    SourceFile *files = resize_memory(
+    SourceFile *files = memory_resize(
+      &registry->memory,
       registry->files,
       (size_t)registry->capacity * sizeof(*files),
       (size_t)capacity * sizeof(*files)
@@ -114,13 +115,14 @@ void reset_macro_expansion_traces(SourceRegistry *registry) {
   MacroExpansionTrace *trace = registry->macro_traces;
   while (trace != NULL) {
     MacroExpansionTrace *next = trace->next;
-    wipe_memory(trace, sizeof(*trace));
-    free(trace);
+    memory_shred(&registry->memory, trace, sizeof(*trace));
+    memory_deallocate(&registry->memory, trace);
     trace = next;
   }
   registry->macro_traces = NULL;
   if (registry->expression_macro_traces != NULL) {
-    wipe_memory(
+    memory_reset(
+      &registry->memory,
       (void*)registry->expression_macro_traces,
       (size_t)registry->expression_macro_trace_capacity
         * sizeof(*registry->expression_macro_traces)
@@ -132,23 +134,27 @@ void clean_source_registry(SourceRegistry *registry) {
   if (registry == NULL) return;
   reset_macro_expansion_traces(registry);
   if (registry->expression_macro_traces != NULL) {
-    free((void*)registry->expression_macro_traces);
+    memory_deallocate(&registry->memory, (void*)registry->expression_macro_traces);
   }
   if (registry->files != NULL) {
     for (uint32_t i = 0; i < registry->count; ++i) {
       const SourceFile *file = &registry->files[i];
       if (!file->owned) continue;
       if (file->source != NULL) {
-        wipe_memory((void*)file->source, file->allocation_size);
-        free((void*)file->source);
+        memory_shred(&registry->memory, (void*)file->source, file->allocation_size);
+        memory_deallocate(&registry->memory, (void*)file->source);
       }
-      wipe_memory((void*)file->path, strlen(file->path) + 1);
-      free((void*)file->path);
+      memory_shred(&registry->memory, (void*)file->path, strlen(file->path) + 1);
+      memory_deallocate(&registry->memory, (void*)file->path);
     }
     if (registry->dynamic) {
       // Wipe unused descriptor slots as well as registered source entries.
-      wipe_memory(registry->files, (size_t)registry->capacity * sizeof(*registry->files));
-      free(registry->files);
+      memory_shred(
+        &registry->memory,
+        registry->files,
+        (size_t)registry->capacity * sizeof(*registry->files)
+      );
+      memory_deallocate(&registry->memory, registry->files);
     }
   }
   *registry = (SourceRegistry) {0};
@@ -212,13 +218,14 @@ bool reserve_expression_macro_traces(SourceRegistry *registry, uint32_t capacity
   size_t old_size =
     (size_t)registry->expression_macro_trace_capacity * sizeof(*registry->expression_macro_traces);
   size_t new_size = (size_t)capacity * sizeof(*registry->expression_macro_traces);
-  const MacroExpansionTrace **traces = resize_memory(
+  const MacroExpansionTrace **traces = memory_resize(
+    &registry->memory,
     registry->expression_macro_traces,
     old_size,
     new_size
   );
   if (traces == NULL) return false;
-  wipe_memory((unsigned char*)traces + old_size, new_size - old_size);
+  memory_initialize(&registry->memory, (unsigned char*)traces + old_size, new_size - old_size);
   registry->expression_macro_traces = traces;
   registry->expression_macro_trace_capacity = capacity;
   return true;
@@ -233,7 +240,7 @@ const MacroExpansionTrace* register_macro_expansion_trace(
 ) {
   if (registry == NULL || expression_capacity == 0) return NULL;
 
-  MacroExpansionTrace *trace = malloc(sizeof(*trace));
+  MacroExpansionTrace *trace = memory_allocate(&registry->memory, sizeof(*trace));
   if (trace == NULL) return NULL;
 
   // Lazily create the pointer table. Subsequent growth is deferred until a
@@ -243,8 +250,8 @@ const MacroExpansionTrace* register_macro_expansion_trace(
     registry->expression_macro_traces == NULL &&
     !reserve_expression_macro_traces(registry, expression_capacity)
   ) {
-    wipe_memory(trace, sizeof(*trace));
-    free(trace);
+    memory_shred(&registry->memory, trace, sizeof(*trace));
+    memory_deallocate(&registry->memory, trace);
     return NULL;
   }
 

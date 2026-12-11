@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "evaluate-copy.h"
+#include "storage.h"
 #include "wipe-memory.h"
 
 // Some helpers for copying values into evaluator GC-owned runtime allocated data.
@@ -90,10 +91,10 @@ static bool copy_runtime_array_impl(
 
   // `allocate_runtime_data` allocated at least one byte even for an empty
   // array. Initialize it.
-  if (size == 0) wipe_memory(data, 1);
+  if (size == 0) memory_initialize(&interpreter->memory, data, 1);
   else if (source.element_type != TYPE_STRING) memcpy(data, source.data, size);
   else {
-    wipe_memory(data, size);
+    memory_initialize(&interpreter->memory, data, size);
     for (uint32_t i = 0; i < source.length; ++i) {
       String string = ((const String *)source.data)[i];
       if (string.length == SIZE_MAX || (string.length != 0 && string.data == NULL))

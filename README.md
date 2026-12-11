@@ -78,9 +78,10 @@ unnecessarily restricting expressive capabilities.
   program and execution environment.
 
 * **Security-conscious memory handling.**
-  Memory is explicitly wiped before release by default, reducing the
-  possibility of residual program source and runtime data remaining
-  in released memory.
+  Embedded interpreters shred memory before release by default, reducing
+  residual program source and runtime data. Desktop interpreters default to
+  ordinary initialization without shredding. Hosts can configure both the
+  allocator and erasure policy.
 
 * **Native AST-based metaprogramming.**
   Parse-time macros operate on the language’s expression structures rather
@@ -3935,22 +3936,6 @@ expressive capabilities of the language.
       + Interactive host-controlled execution.
       + External event handling and cooperative scheduling.
 
-  * Optional performance-oriented memory management mode
-
-    + Keep explicit, optimization-resistant memory wiping as the default.
-    + Consider an explicit, non-default build option for hosts that do not
-      handle sensitive program source or data and accept memory remanence.
-    + In that mode, allow `realloc()` or equivalent optimized relocation
-      where safe, and ordinary compiler-optimizable initialization (e.g.
-      `memset()` or zero initialization) instead of secure wiping.
-    + Separate initialization required for correctness from optional
-      erasure of released storage. Preserve bounds checks, ownership,
-      failure atomicity, cleanup and all language semantics in both modes.
-    + Document the loss of the memory-erasure guarantee, including possible
-      exposure through reused heap memory or memory dumps. Do not select
-      this mode automatically or let source programs enable it.
-    + Benchmark both modes and verify both configurations independently.
-
   * Optional dynamically growing runtime allocation tracking storage
 
     + Consider optional growth with configurable initial and maximum
@@ -4056,8 +4041,10 @@ Desktop defaults:
 
 Double capacities when necessary, clamping the last step to the configured
 maximum. Check integer and allocation-size overflow before allocating. Growth
-allocates replacement buffers, copies live contents, wipes the entire previous
-allocations and frees them; related tables must be allocated transactionally.
+allocates replacement buffers, copies live contents, shreds the previous
+allocations when enabled, and frees them. Related tables are allocated
+transactionally. Independent buffers may use native reallocation when
+shredding is disabled.
 Peak memory usage may exceed the final table size during relocation.
 
 Desktop parser storage options:
@@ -4169,9 +4156,9 @@ source-location rules are unchanged. Symbol, runtime allocation and deferred
 expression storage remain host-owned. A symbol table can still be attached
 after parsing.
 
-All requested owned buffers are allocated before committing configuration.
-If configuration fails, temporary allocations are wiped and freed, and the
-interpreter and borrowed buffers remain unchanged. The caller can retry.
+All requested owned buffers are allocated before committing configuration. If
+configuration fails, temporary allocations are shredded when enabled and freed,
+and the interpreter and borrowed buffers remain unchanged. The caller can retry.
 Ordinary cleanup retains the configured backing buffers and capacities.
 
 `destroy_interpreter_storage()` performs evaluation, symbol and expression
@@ -4275,8 +4262,8 @@ stack/heap memory and potentially unbounded loops when embedding Lispico.
 * `clean_expressions()`, `clean_symbols()`, and `clean_evaluation()` reset or
   wipe the corresponding tables without releasing their backing storage.
 * Memory allocated by Lispico for expression data and runtime string/array
-  values remains owned by Lispico and is wiped and freed during the
-  corresponding cleanup operation.
+  values remains owned by Lispico and is shredded when enabled and freed during
+  the corresponding cleanup operation.
 * The host must keep all borrowed table buffers valid until final cleanup.
 * Host-provided table buffers must not overlap.
 * Initial configuration occurs before parsing or evaluation. A symbol table
@@ -4360,6 +4347,7 @@ and zero or more parse-time argument expressions:
 ```lisp
 (instruction "symbols-capacity" 4096)
 (instruction "print-result")
+(instruction "memory-shredding")
 (instruction "custom-host-option" "value" 123)
 (define "CAPACITY" 1024)
 (instruction (str "symbols-" "capacity") (* CAPACITY 4))
@@ -4780,9 +4768,9 @@ Removing a source-only definition frees its owned storage; removing a host
 value masks it without modifying the host’s list. An explicit definition
 retains its encounter order even when its value matches the initial host
 value. Replacing a value releases the old owned storage after constructing
-the replacement AST. All parser-owned definitions are wiped and freed on
-success or failure, so a new parse starts with the original host values.
-Runtime variables with matching names are unaffected.
+the replacement AST. All parser-owned definitions are shredded when enabled and
+freed on success or failure, so a new parse starts with the original host
+values. Runtime variables with matching names are unaffected.
 
 ```lisp
 (when-defined "DEBUG"
@@ -6013,8 +6001,8 @@ Registration outside an active macro or while its own stack is being drained
 is a parse-time error. A deferred expression may expand a nested macro with
 its own defers. Unselected branches do not register defers. If the body or a
 deferred expression fails, parsing stops immediately, remaining defers are
-not expanded, and all owned temporary storage is wiped and freed. No runtime
-defer entries or runtime scopes are created by registration.
+not expanded, and all owned temporary storage is released, with shredding when
+enabled. No runtime defer entries or runtime scopes are created by registration.
 
 ## Command-line interface
 
@@ -6036,6 +6024,8 @@ Options:
 
   -p, --print-result             Print the final evaluation result
       --no-print-result          Suppress final-result printing
+      --memory-shredding         Enable secure memory erasure
+      --no-memory-shredding      Disable secure memory erasure (default)
       --print-storage-usage      Print storage usage to stderr
       --no-print-storage-usage   Suppress storage usage printing
 
@@ -6797,6 +6787,139 @@ evaluation cleanup, unless explicitly reclaimed with `(gc)`.
 There is no automatic garbage collection. Runtime values may be reclaimed
 manually, keeping memory management predictable on embedded platforms.
 
+### Host-configurable memory management
+
+Initialization and shredding have different purposes. Initialization produces
+zero-filled storage required for correct execution (including new strings,
+arrays and storage tables). It cannot be disabled. Shredding erases discarded
+program data, including temporary buffers and allocations before release.
+Resetting a reusable buffer uses shredding when enabled, otherwise ordinary
+initialization; the buffer is cleared in either case.
+
+#### Shredding policy
+
+The embedded API defaults to optimization-resistant shredding. The desktop
+executable defaults to no shredding for performance. Enable or disable it
+explicitly with `--memory-shredding` or `--no-memory-shredding`. Repeated CLI
+options use the last value. An explicit CLI selection locks the policy before
+parsing and takes precedence over source instructions.
+
+```lisp
+(instruction "memory-shredding")
+; Subsequent parse-time and runtime cleanup uses shredding.
+(instruction "no-memory-shredding")
+; Subsequent cleanup skips optional shredding.
+```
+
+Both instructions accept no arguments and take effect as soon as the parser
+encounters them, including in expanded macros and included sources. They emit
+no runtime expressions. The last effective instruction determines the policy
+for evaluation and cleanup. An instruction cannot retroactively erase data
+released before it was encountered. Use `--memory-shredding` to enable the
+policy before parsing potentially sensitive source or parse-time data.
+
+Shredding is a best-effort erasure policy, not a guarantee against all memory
+remanence, process dumps, library buffering or copies outside Lispico’s
+control. Disabling it may leave residual program data in released storage.
+It does not expose uninitialized data through ordinary language operations.
+
+#### Allocator interface
+
+`src/memory-operations.h` provides `MemoryOperations`, a tagged union with
+`MEMORY_SIMPLE` and `MEMORY_CONTEXTUAL` kinds. Simple callbacks use the
+standard C allocation signatures. Contextual callbacks additionally receive
+an opaque `void *context` as their first argument. Both kinds provide:
+
+- `allocate(size)` — Required; equivalent to `malloc()`.
+- `allocate_initialized(count, size)` — Optional; equivalent to `calloc()`.
+  Without it, Lispico checks multiplication overflow, allocates and initializes.
+- `reallocate(data, size)` — Optional; equivalent to `realloc()`. Used only
+  when effective shredding is disabled and independent relocation is safe.
+  Otherwise Lispico allocates, copies, optionally shreds and deallocates.
+  Failure must leave the original allocation unchanged.
+- `deallocate(data)` — Required; equivalent to `free()`.
+- `initialize(data, size)` — Required; zero-fill the specified byte range.
+- `shred(data, size)` — Optional; zero-fill using optimization-resistant
+  erasure. `NULL` means that shredding is unavailable.
+
+Allocation callbacks must supply suitably aligned storage and return `NULL`
+on failure. Reallocation is requested only for nonzero sizes. The clearing
+callbacks must accept any valid writable byte range, including stack and
+borrowed buffers, not just allocations created by the allocator. Callback
+configuration and allocator contexts must remain valid for the lifetime of
+all associated allocations. Do not change the allocator while any owned
+storage is live.
+
+`default_memory_operations()` returns the simple interface with standard C
+allocation functions, ordinary `memset()` initialization and Lispico’s secure
+shred implementation. The existing configuration functions retain their
+secure defaults. To select a policy or supply custom callbacks, use
+`configure_interpreter_storage_with_memory()`:
+
+```c
+MemoryState memory = {
+  .custom = true,
+  .operations = default_memory_operations(),
+  .shredding_disabled = true,
+  .shredding_locked = false,
+};
+
+// Storage and growth policy are configured as before.
+if (!configure_interpreter_storage_with_memory(
+  &interpreter,
+  &storage,
+  &growth,
+  &memory
+)) {
+  // Handle failure.
+}
+```
+
+A zero-initialized `MemoryState` uses the secure default interface. Set
+`.custom = true` when providing callback operations; otherwise the default
+operations are used. A locked policy ignores source requests. An unlocked
+request to enable unavailable shredding fails during parsing; a configuration
+that explicitly locks unavailable shredding on is rejected. A host may use
+`request_memory_shredding()` and `memory_shredding_enabled()` to request or
+inspect the policy. Policy changes apply to future cleanup, not past frees.
+
+Each interpreter owns a copy of the interface. Contextual allocators can
+maintain independent pools or share a thread-safe pool between interpreters.
+The host must keep a shared context alive until all its allocations have been
+released. The tagged interface leaves room for future thread-aware callback
+kinds without requiring thread-local state in the existing implementations.
+
+#### Allocation ownership and independent results
+
+Runtime allocation adoption transfers ownership only on success. A buffer
+passed to `adopt_runtime_data()` must have been allocated by an allocator
+compatible with the interpreter’s `deallocate` callback. Use
+`memory_allocate(&interpreter.memory, size)` for such buffers.
+
+`ProgramMetadata` retains the allocator configuration used to create its
+contents. `SourceRegistry` owns its independent allocation configuration;
+set its `.memory` before registering sources if it should use a custom
+allocator, for example:
+
+```c
+SourceRegistry registry = {
+  .dynamic = true,
+  .memory = memory,
+};
+```
+
+The parser updates the registry’s shredding policy but does not replace its
+allocator. These independent objects can be freed after interpreter
+destruction, provided their allocator context remains valid. Owned source
+buffers and paths registered by the host must match the registry’s allocator.
+The original standalone C helper APIs use default memory operations; their
+`_with_memory` variants accept an explicit memory state where applicable.
+
+Host-level CLI preparation and source highlighting, process-wide standard
+stream buffers, and C library internal allocations remain outside a custom
+interpreter’s allocator. These resources can have lifetimes independent of
+an interpreter. The desktop host retains ownership of its own storage.
+
 ### Manual garbage collection
 
 `(reset "NAME")` is a way to drop an existing variable’s reference to a
@@ -6811,7 +6934,8 @@ invalidate values still held by other variables or active expressions.
 The collector uses a simple **mark-and-sweep** algorithm:
 
 1. Mark all runtime allocations reachable from live values.
-2. Traverse the runtime allocation table and wipe and free unmarked allocations.
+2. Traverse the runtime allocation table, shred unmarked allocations when
+   enabled, and free them.
 3. Replace each freed entry with the last entry in the table, keeping the table
    packed without shifting the remaining entries.
 4. Clear the marks on surviving allocations during sweeping, preparing them
@@ -6880,8 +7004,8 @@ Memory is managed in three categories:
 
 - **Evaluation memory:** Runtime allocations, such as dynamically created
   strings and arrays. These are tracked by the evaluator and can be reclaimed
-  with `(gc)` when unreachable. All remaining runtime allocations are wiped
-  and freed by `clean_evaluation()`.
+  with `(gc)` when unreachable. All remaining runtime allocations are shredded
+  when enabled and freed by `clean_evaluation()`.
 
   Native modules can register a previously allocated buffer with
   `adopt_runtime_data(interpreter, data, allocated_size)`; ownership passes
@@ -6890,10 +7014,10 @@ Memory is managed in three categories:
   `allocate_runtime_data()`.
 
 - **Symbols:** Global variables, labels, and native function registrations.
-  The symbol table is wiped by `clean_symbols()`.
+  The symbol table is reset by `clean_symbols()`, regardless of shredding.
 
 - **Expressions:** Parsed expressions and their associated allocations,
-  including string literals. These are wiped and freed by
+  including string literals. These are shredded when enabled and freed by
   `clean_expressions()`. Expression allocations are not managed by `(gc)`.
 
 #### Reusing an interpreter
@@ -6933,14 +7057,15 @@ clean_symbols(interpreter);
 clean_expressions(interpreter);
 ```
 
-Evaluator stack frames and temporary argument/value descriptors are explicitly
-wiped after they are no longer needed. Frames for `(do)` scopes, user-defined
-function calls, and GC roots link to earlier active frames, but do not own them.
-Each frame is unlinked and wiped independently when its evaluation finishes;
-following those links to wipe earlier frames would corrupt the caller’s state.
-Similarly, wiping a temporary string or array descriptor does not wipe the
-allocation it references. Referenced data remains available until an explicit
-`(gc)` reclaims it or evaluation cleanup releases it.
+When shredding is enabled, evaluator stack frames and temporary argument/value
+descriptors are explicitly wiped after they are no longer needed. Frames for
+`(do)` scopes, user-defined function calls, and GC roots link to earlier active
+frames, but do not own them. Each frame is unlinked and wiped independently when
+its evaluation finishes; following those links to wipe earlier frames would
+corrupt the caller’s state. Similarly, wiping a temporary string or array
+descriptor does not wipe the allocation it references. Referenced data remains
+available until an explicit `(gc)` reclaims it or evaluation cleanup releases
+it.
 
 Manual garbage collection does not replace these cleanup operations.
 In particular, `(gc)` does not free reachable allocations or reset the symbol

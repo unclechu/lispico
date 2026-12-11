@@ -1,5 +1,7 @@
 #pragma once
 
+#include "memory-operations.h"
+
 #include <stdio.h>
 
 #include "symbol.h"
@@ -33,3 +35,28 @@ bool write_stringified_datum_prefix(
   size_t *written
 );
 bool print_stringified_datum(Datum datum, FILE *stream);
+
+char* show_String_with_memory(const MemoryState *memory, String string);
+
+char* show_Value_with_memory(const MemoryState *memory, Value value);
+
+char* show_Array_with_memory(const MemoryState *memory, Array array);
+
+bool measure_stringified_datum_with_memory(const MemoryState *memory, Datum datum, size_t *length);
+
+bool write_stringified_datum_with_memory(
+  const MemoryState *memory,
+  Datum datum,
+  char *data,
+  size_t length
+);
+
+bool write_stringified_datum_prefix_with_memory(
+  const MemoryState *memory,
+  Datum datum,
+  char *data,
+  size_t capacity,
+  size_t *written
+);
+
+bool print_stringified_datum_with_memory(const MemoryState *memory, Datum datum, FILE *stream);

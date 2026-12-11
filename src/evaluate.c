@@ -298,18 +298,18 @@ static bool evaluate_expression_impl(
 #define POP_GC_ROOT(interpreter, root_name) { \
   assert((interpreter)->gc_roots == &(root_name)); \
   (interpreter)->gc_roots = (root_name).previous; \
-  wipe_memory(&(root_name), sizeof(root_name)); \
+  memory_shred(&(interpreter)->memory, &(root_name), sizeof(root_name)); \
 }
 
 // Drop a `(do)` activation’s local references after its deferred expressions.
 // Keep symbol-table entries so the same names can be reused on later entries.
-static void clean_local_scope(EvalLocalScopeFrame *scope) {
+static void clean_local_scope(const MemoryState *memory, EvalLocalScopeFrame *scope) {
   Symbol *local = scope->first_local;
   while (local != NULL) {
     Symbol *next = local->next_local;
     // Drop every stale value/pointer byte, without touching its allocation.
     // Other live references may still need that data until a later `(gc)`.
-    wipe_memory(&local->as, sizeof(local->as));
+    memory_shred(memory, &local->as, sizeof(local->as));
     local->kind = SYM_VARIABLE;
     local->as.variable = (Value) { .type = TYPE_VOID };
     local->frozen = false;
@@ -354,7 +354,7 @@ static bool enter_local_scope(Interpreter *interpreter, EvalLocalScopeFrame *sco
     }
 
     // Allocated saved local scope array.
-    EvalSavedLocalSymbol *saved = malloc(count * sizeof(*saved));
+    EvalSavedLocalSymbol *saved = memory_allocate(&interpreter->memory, count * sizeof(*saved));
     if (saved == NULL) {
       report_evaluation_failure(interpreter, "(do) cannot save recursive local variables");
       return false;
@@ -390,7 +390,7 @@ static bool enter_local_scope(Interpreter *interpreter, EvalLocalScopeFrame *sco
     // The snapshots themselves remain reachable by manual `(gc)`.
     for (size_t i = 0; i < count; ++i) {
       Symbol *symbol = saved[i].symbol;
-      wipe_memory(&symbol->as, sizeof(symbol->as));
+      memory_shred(&interpreter->memory, &symbol->as, sizeof(symbol->as));
       symbol->kind = SYM_VARIABLE;
       symbol->as.variable = (Value) { .type = TYPE_VOID };
       symbol->frozen = false;
@@ -413,7 +413,7 @@ static void leave_local_scope(
   EvalLocalScopeFrame *previous_visible_scope
 ) {
   assert(interpreter->active_local_scope == scope);
-  clean_local_scope(scope);
+  clean_local_scope(&interpreter->memory, scope);
 
   for (size_t i = 0; i < scope->saved_local_count; ++i) {
     EvalSavedLocalSymbol *saved = &scope->saved_locals[i];
@@ -423,13 +423,22 @@ static void leave_local_scope(
 
   if (scope->saved_locals != NULL) {
     // Wipe the preserved shallow local scope copy and free the memory.
-    wipe_memory(scope->saved_locals, scope->saved_local_count * sizeof(*scope->saved_locals));
-    free(scope->saved_locals);
+    memory_shred(
+      &interpreter->memory,
+      scope->saved_locals,
+      scope->saved_local_count * sizeof(*scope->saved_locals)
+    );
+    memory_deallocate(&interpreter->memory, scope->saved_locals);
   }
 
   interpreter->active_local_scope = scope->previous_active;
   interpreter->local_scope = previous_visible_scope;
-  wipe_memory(scope, sizeof(*scope)); // `scope` is reset after this function call.
+  // `scope` is reset after this function call.
+  memory_shred(
+    &interpreter->memory,
+    scope,
+    sizeof(*scope)
+  );
 }
 
 // Execute deferred expressions in reverse registration order.
@@ -460,7 +469,8 @@ static bool run_deferred_expressions(Interpreter *interpreter, uint32_t defer_st
 
     uint32_t expression_index =
       interpreter->storage.deferred_expression_indices[interpreter->deferred_expression_count];
-    wipe_memory(
+    memory_shred(
+      &interpreter->memory,
       &interpreter->storage.deferred_expression_indices[interpreter->deferred_expression_count],
       sizeof(*interpreter->storage.deferred_expression_indices)
     );
@@ -483,7 +493,7 @@ static bool run_deferred_expressions(Interpreter *interpreter, uint32_t defer_st
     // Evaluate the (defer) expression
     Datum ignored_result = { .kind = SYM_EMPTY };
     bool ok = evaluate_expression(interpreter, expression_index, &ignored_result);
-    wipe_memory(&ignored_result, sizeof(ignored_result));
+    memory_shred(&interpreter->memory, &ignored_result, sizeof(ignored_result));
 
     // Preserve only the first (defer) failure, but continue executing all defers
     if (
@@ -548,8 +558,8 @@ static bool run_deferred_expressions(Interpreter *interpreter, uint32_t defer_st
   }
 
   POP_GC_ROOT(interpreter, saved_eval_outcome_result);
-  wipe_memory(&saved_result, sizeof(saved_result));
-  wipe_memory(&saved_outcome, sizeof(saved_outcome));
+  memory_shred(&interpreter->memory, &saved_result, sizeof(saved_result));
+  memory_shred(&interpreter->memory, &saved_outcome, sizeof(saved_outcome));
   return !deferred_failure;
 }
 
@@ -857,9 +867,9 @@ static bool get_user_function_definition(
       get_variable_name(&name_value, &symbol_name) &&
       local_symbol_name(definition_index, symbol_name, &local_name);
 
-    wipe_memory(&name_value, sizeof(name_value));
-    wipe_memory(symbol_name, sizeof(symbol_name));
-    wipe_memory(local_name, sizeof(local_name));
+    memory_shred(&interpreter->memory, &name_value, sizeof(name_value));
+    memory_shred(&interpreter->memory, symbol_name, sizeof(symbol_name));
+    memory_shred(&interpreter->memory, local_name, sizeof(local_name));
 
     if (!valid_name) {
       report_evaluation_failure(interpreter, "(fn) invalid or too long argument name");
@@ -910,7 +920,7 @@ static bool bind_user_function_argument(
       }
     }
     (void)std_local(interpreter, binding, 2);
-    wipe_memory(binding, sizeof(binding));
+    memory_shred(&interpreter->memory, binding, sizeof(binding));
     return interpreter->eval_outcome.kind == EVAL_OK;
   }
 
@@ -958,9 +968,9 @@ static bool bind_user_function_argument(
   ok = true;
 
   finish:
-    wipe_memory(symbol_name, sizeof(symbol_name));
-    wipe_memory(local_name, sizeof(local_name));
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, symbol_name, sizeof(symbol_name));
+    memory_shred(&interpreter->memory, local_name, sizeof(local_name));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return ok;
 }
 
@@ -987,7 +997,7 @@ bool evaluate_user_function(
 
   UserFunctionDefinition definition = {0};
   if (!get_user_function_definition(interpreter, definition_expression_index, &definition)) {
-    wipe_memory(&definition, sizeof(definition));
+    memory_shred(&interpreter->memory, &definition, sizeof(definition));
     return false;
   }
 
@@ -1007,8 +1017,8 @@ bool evaluate_user_function(
       argc
     );
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
-    wipe_memory(&definition, sizeof(definition));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, &definition, sizeof(definition));
     return false;
   }
 
@@ -1034,11 +1044,11 @@ bool evaluate_user_function(
   if (!enter_local_scope(interpreter, &scope)) {
     POP_GC_ROOT(interpreter, function_arguments_gc_root);
     POP_GC_ROOT(interpreter, previous_result_gc_root);
-    wipe_memory(&call, sizeof(call));
-    wipe_memory(&scope, sizeof(scope));
-    wipe_memory(&previous_result, sizeof(previous_result));
-    wipe_memory(&previous_outcome, sizeof(previous_outcome));
-    wipe_memory(&definition, sizeof(definition));
+    memory_shred(&interpreter->memory, &call, sizeof(call));
+    memory_shred(&interpreter->memory, &scope, sizeof(scope));
+    memory_shred(&interpreter->memory, &previous_result, sizeof(previous_result));
+    memory_shred(&interpreter->memory, &previous_outcome, sizeof(previous_outcome));
+    memory_shred(&interpreter->memory, &definition, sizeof(definition));
     return false;
   }
 
@@ -1073,7 +1083,7 @@ bool evaluate_user_function(
     },
   };
   (void)std_local(interpreter, argc_binding, 2);
-  wipe_memory(argc_binding, sizeof(argc_binding));
+  memory_shred(&interpreter->memory, argc_binding, sizeof(argc_binding));
   if (interpreter->eval_outcome.kind != EVAL_OK) goto finish;
 
   uint32_t name_index = definition.first_argument_index;
@@ -1103,7 +1113,7 @@ bool evaluate_user_function(
       &args[i],
       definition.immutable_arguments
     );
-    wipe_memory(&name, sizeof(name));
+    memory_shred(&interpreter->memory, &name, sizeof(name));
     if (!bound) goto finish;
     name_index = name_expr->next;
   }
@@ -1138,11 +1148,11 @@ bool evaluate_user_function(
 
     // These frames only borrow references. Never recurse through `previous`
     // or wipe argument data, returned allocations, or the caller’s frames.
-    wipe_memory(&function_result, sizeof(function_result));
-    wipe_memory(&previous_result, sizeof(previous_result));
-    wipe_memory(&previous_outcome, sizeof(previous_outcome));
-    wipe_memory(&definition, sizeof(definition));
-    wipe_memory(&call, sizeof(call));
+    memory_shred(&interpreter->memory, &function_result, sizeof(function_result));
+    memory_shred(&interpreter->memory, &previous_result, sizeof(previous_result));
+    memory_shred(&interpreter->memory, &previous_outcome, sizeof(previous_outcome));
+    memory_shred(&interpreter->memory, &definition, sizeof(definition));
+    memory_shred(&interpreter->memory, &call, sizeof(call));
     return ok;
 }
 
@@ -1212,7 +1222,7 @@ static bool evaluate_loop(
         }
       }
       POP_GC_ROOT(interpreter, loop_condition_gc_root);
-      wipe_memory(&condition, sizeof(condition));
+      memory_shred(&interpreter->memory, &condition, sizeof(condition));
     }
 
     if (iteration_ok && execute_body) {
@@ -1254,8 +1264,8 @@ static bool evaluate_loop(
   finish:
     POP_GC_ROOT(interpreter, loop_result_gc_root);
     interpreter->loop_frame = loop.previous;
-    wipe_memory(&loop, sizeof(loop));
-    wipe_memory(&loop_result, sizeof(loop_result));
+    memory_shred(&interpreter->memory, &loop, sizeof(loop));
+    memory_shred(&interpreter->memory, &loop_result, sizeof(loop_result));
     return ok;
 }
 
@@ -1382,7 +1392,7 @@ static bool evaluate_expression_impl(
 
         UserFunctionDefinition definition = {0};
         if (!get_user_function_definition(interpreter, current_expression_index, &definition)) {
-          wipe_memory(&definition, sizeof(definition));
+          memory_shred(&interpreter->memory, &definition, sizeof(definition));
           return false;
         }
 
@@ -1423,7 +1433,7 @@ static bool evaluate_expression_impl(
             char fail_msg[ERR_MSG_SIZE] = {'\0'};
             extract_error_message_from_symbol_define_error(interpreter, &fail_msg, label_name);
             report_evaluation_failure(interpreter, fail_msg);
-            wipe_memory(fail_msg, sizeof(fail_msg));
+            memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
             goto fn_definition_finish;
           }
         } else if (symbol->kind != SYM_LABEL) {
@@ -1442,11 +1452,11 @@ static bool evaluate_expression_impl(
 
         fn_definition_finish:
           POP_GC_ROOT(interpreter, definition_result_gc_root);
-          wipe_memory(&definition, sizeof(definition));
-          wipe_memory(&name_value, sizeof(name_value));
-          wipe_memory(&previous_result, sizeof(previous_result));
-          wipe_memory(name, sizeof(name));
-          wipe_memory(label_name, sizeof(label_name));
+          memory_shred(&interpreter->memory, &definition, sizeof(definition));
+          memory_shred(&interpreter->memory, &name_value, sizeof(name_value));
+          memory_shred(&interpreter->memory, &previous_result, sizeof(previous_result));
+          memory_shred(&interpreter->memory, name, sizeof(name));
+          memory_shred(&interpreter->memory, label_name, sizeof(label_name));
           return definition_ok;
       }
 
@@ -1514,16 +1524,16 @@ static bool evaluate_expression_impl(
 
         Datum count = { .kind = SYM_EMPTY };
         if (!evaluate_expression(interpreter, first_index, &count)) {
-          wipe_memory(&count, sizeof(count));
+          memory_shred(&interpreter->memory, &count, sizeof(count));
           return false;
         }
         if (count.kind != SYM_VARIABLE || count.as.value.type != TYPE_U32) {
           report_evaluation_failure(interpreter, "(repeat) count must be u32");
-          wipe_memory(&count, sizeof(count));
+          memory_shred(&interpreter->memory, &count, sizeof(count));
           return false;
         }
         uint32_t repetitions = count.as.value.as.u32;
-        wipe_memory(&count, sizeof(count));
+        memory_shred(&interpreter->memory, &count, sizeof(count));
 
         // Fininte `(repeat N)`.
         return evaluate_loop(
@@ -1554,7 +1564,7 @@ static bool evaluate_expression_impl(
           Datum condition = { .kind = SYM_EMPTY };
           bool condition_ok = evaluate_expression(interpreter, arg_index, &condition);
           if (!condition_ok) {
-            wipe_memory(&condition, sizeof(condition));
+            memory_shred(&interpreter->memory, &condition, sizeof(condition));
             return false;
           }
 
@@ -1565,7 +1575,7 @@ static bool evaluate_expression_impl(
                 ? "(and) condition must be a numeric value"
                 : "(or) condition must be a numeric value"
             );
-            wipe_memory(&condition, sizeof(condition));
+            memory_shred(&interpreter->memory, &condition, sizeof(condition));
             return false;
           }
 
@@ -1581,11 +1591,11 @@ static bool evaluate_expression_impl(
                   ? "(and) condition must be a numeric value"
                   : "(or) condition must be a numeric value"
               );
-              wipe_memory(&condition, sizeof(condition));
+              memory_shred(&interpreter->memory, &condition, sizeof(condition));
               return false;
           }
 
-          wipe_memory(&condition, sizeof(condition));
+          memory_shred(&interpreter->memory, &condition, sizeof(condition));
           boolean_result = is_true;
 
           // Stop at the first false for `(and)`, or first true for `(or)`.
@@ -1630,7 +1640,7 @@ static bool evaluate_expression_impl(
 
         Datum context_value = { .kind = SYM_EMPTY };
         if (!evaluate_expression(interpreter, value_index, &context_value)) {
-          wipe_memory(&context_value, sizeof(context_value));
+          memory_shred(&interpreter->memory, &context_value, sizeof(context_value));
           return false;
         }
 
@@ -1649,8 +1659,8 @@ static bool evaluate_expression_impl(
 
         interpreter->context_frame = frame.previous;
         POP_GC_ROOT(interpreter, context_gc_root);
-        wipe_memory(&frame, sizeof(frame));
-        wipe_memory(&context_value, sizeof(context_value));
+        memory_shred(&interpreter->memory, &frame, sizeof(frame));
+        memory_shred(&interpreter->memory, &context_value, sizeof(context_value));
         return ok;
       }
 
@@ -1700,13 +1710,13 @@ static bool evaluate_expression_impl(
 
         bool condition_ok = evaluate_expression(interpreter, condition_index, &condition);
         if (!condition_ok) {
-          wipe_memory(&condition, sizeof(condition));
+          memory_shred(&interpreter->memory, &condition, sizeof(condition));
           return false;
         }
 
         if (condition.kind != SYM_VARIABLE) {
           report_evaluation_failure(interpreter, "(if) condition must be a numeric value");
-          wipe_memory(&condition, sizeof(condition));
+          memory_shred(&interpreter->memory, &condition, sizeof(condition));
           return false;
         }
 
@@ -1718,11 +1728,11 @@ static bool evaluate_expression_impl(
           case TYPE_F32: is_true = condition.as.value.as.f32 != 0.0f; break;
           default:
             report_evaluation_failure(interpreter, "(if) condition must be a numeric value");
-            wipe_memory(&condition, sizeof(condition));
+            memory_shred(&interpreter->memory, &condition, sizeof(condition));
             return false;
         }
 
-        wipe_memory(&condition, sizeof(condition));
+        memory_shred(&interpreter->memory, &condition, sizeof(condition));
 
         // Evaluate only the selected branch, if present.
         uint32_t selected_index = is_true ? true_index : false_index;
@@ -1817,18 +1827,18 @@ static bool evaluate_expression_impl(
           Datum arg = { .kind = SYM_EMPTY };
           bool arg_ok = evaluate_expression(interpreter, arg_index, &arg);
           if (!arg_ok) {
-            wipe_memory(&arg, sizeof(arg));
+            memory_shred(&interpreter->memory, &arg, sizeof(arg));
             return false;
           }
 
           if (arg.kind != SYM_VARIABLE || arg.as.value.type != TYPE_U32) {
             report_evaluation_failure(interpreter, "(leave) argument must be u32");
-            wipe_memory(&arg, sizeof(arg));
+            memory_shred(&interpreter->memory, &arg, sizeof(arg));
             return false;
           }
 
           leave_count = arg.as.value.as.u32;
-          wipe_memory(&arg, sizeof(arg));
+          memory_shred(&interpreter->memory, &arg, sizeof(arg));
         }
 
         if (leave_count == 0) {
@@ -1845,11 +1855,11 @@ static bool evaluate_expression_impl(
           Datum value = { .kind = SYM_EMPTY };
           bool value_ok = evaluate_expression(interpreter, value_index, &value);
           if (!value_ok) {
-            wipe_memory(&value, sizeof(value));
+            memory_shred(&interpreter->memory, &value, sizeof(value));
             return false;
           }
           interpreter->eval_outcome.result = value;
-          wipe_memory(&value, sizeof(value));
+          memory_shred(&interpreter->memory, &value, sizeof(value));
         }
 
         interpreter->pending_leave_count = leave_count;
@@ -1883,13 +1893,13 @@ static bool evaluate_expression_impl(
         Datum value = { .kind = SYM_EMPTY };
         if (value_index != EXPR_NONE) {
           if (!evaluate_expression(interpreter, value_index, &value)) {
-            wipe_memory(&value, sizeof(value));
+            memory_shred(&interpreter->memory, &value, sizeof(value));
             return false;
           }
         }
 
         interpreter->eval_outcome.result = value;
-        wipe_memory(&value, sizeof(value));
+        memory_shred(&interpreter->memory, &value, sizeof(value));
 
         // The implicit function scope is included in the leave count.
         // Do not unwind caller scopes, even during nested or recursive calls.
@@ -1904,7 +1914,7 @@ static bool evaluate_expression_impl(
           .previous = interpreter->local_scope,
         };
         if (!enter_local_scope(interpreter, &scope)) {
-          wipe_memory(&scope, sizeof(scope));
+          memory_shred(&interpreter->memory, &scope, sizeof(scope));
           return false;
         }
 
@@ -1935,7 +1945,7 @@ static bool evaluate_expression_impl(
           ? symbol_lookup(interpreter, label_name)
           : NULL;
 
-      wipe_memory(label_name, sizeof(label_name));
+      memory_shred(&interpreter->memory, label_name, sizeof(label_name));
       const bool is_user_function = function_label != NULL && function_label->kind == SYM_LABEL;
       const Symbol *symbol = is_user_function ? NULL : symbol_lookup(interpreter, function_name);
 
@@ -2026,7 +2036,7 @@ static bool evaluate_expression_impl(
 
       native_call_finish:
         POP_GC_ROOT(interpreter, args_gc_roots);
-        wipe_memory(args, sizeof(args));
+        memory_shred(&interpreter->memory, args, sizeof(args));
         return native_call_ok;
     }
 
@@ -2151,12 +2161,12 @@ EvalOutcome evaluate(
     snprintf(settings_ctx.fail_msg, sizeof(settings_ctx.fail_msg), "EvalSettingsCallback failed: ");
     settings_cb(&settings_interface);
     if (settings_ctx.is_failed) {
-      wipe_memory(&settings_interface, sizeof(settings_interface));
+      memory_shred(&interpreter->memory, &settings_interface, sizeof(settings_interface));
       goto fail;
     }
   }
-  wipe_memory(&settings_interface, sizeof(settings_interface));
-  wipe_memory(&settings_ctx, sizeof(settings_ctx));
+  memory_shred(&interpreter->memory, &settings_interface, sizeof(settings_interface));
+  memory_shred(&interpreter->memory, &settings_ctx, sizeof(settings_ctx));
 
   if (interpreter->expression_count != 0) {
     Datum result_value = { .kind = SYM_EMPTY };
@@ -2165,10 +2175,10 @@ EvalOutcome evaluate(
     // Discard returned boolean, the result is already reported to `eval_outcome`.
     (void)evaluate_sequence(interpreter, 0, &result_value, true);
 
-    wipe_memory(&result_value, sizeof(result_value));
+    memory_shred(&interpreter->memory, &result_value, sizeof(result_value));
   }
 
-  wipe_memory(fail_prefix, sizeof(fail_prefix));
+  memory_shred(&interpreter->memory, fail_prefix, sizeof(fail_prefix));
   return interpreter->eval_outcome;
 
   fail:
@@ -2185,19 +2195,23 @@ EvalOutcome evaluate(
       fail_prefix,
       settings_ctx.fail_msg
     );
-    wipe_memory(&settings_ctx, sizeof(settings_ctx));
-    wipe_memory(fail_prefix, sizeof(fail_prefix));
+    memory_shred(&interpreter->memory, &settings_ctx, sizeof(settings_ctx));
+    memory_shred(&interpreter->memory, fail_prefix, sizeof(fail_prefix));
     return result;
 }
 
 void clean_evaluation(Interpreter *interpreter) {
   // Active stack frames must have been popped by the evaluator already.
   // Wipe only these borrowed pointer slots, not the frames they once linked.
-  wipe_memory(&interpreter->gc_roots, sizeof(interpreter->gc_roots));
+  memory_shred(&interpreter->memory, &interpreter->gc_roots, sizeof(interpreter->gc_roots));
   interpreter->gc_roots = NULL;
 
   // `(with-context)` frames must have unwound before evaluator cleanup.
-  wipe_memory(&interpreter->context_frame, sizeof(interpreter->context_frame));
+  memory_shred(
+    &interpreter->memory,
+    &interpreter->context_frame,
+    sizeof(interpreter->context_frame)
+  );
   interpreter->context_frame = NULL;
 
   // (label) & (goto)
@@ -2207,15 +2221,27 @@ void clean_evaluation(Interpreter *interpreter) {
   interpreter->current_native_call_expression_index = EXPR_NONE;
 
   #if EVAL_JUMP_CACHE_ENTRY_COUNT > 0
-    wipe_memory(interpreter->jump_cache, sizeof(interpreter->jump_cache));
-    wipe_memory(interpreter->jump_cache_replace_way, sizeof(interpreter->jump_cache_replace_way));
+    memory_reset(&interpreter->memory, interpreter->jump_cache, sizeof(interpreter->jump_cache));
+    memory_reset(
+      &interpreter->memory,
+      interpreter->jump_cache_replace_way,
+      sizeof(interpreter->jump_cache_replace_way)
+    );
   #endif
 
   // (do) scopes and (depth)
-  wipe_memory(&interpreter->local_scope, sizeof(interpreter->local_scope));
-  wipe_memory(&interpreter->active_local_scope, sizeof(interpreter->active_local_scope));
-  wipe_memory(&interpreter->function_call, sizeof(interpreter->function_call));
-  wipe_memory(&interpreter->loop_frame, sizeof(interpreter->loop_frame));
+  memory_shred(&interpreter->memory, &interpreter->local_scope, sizeof(interpreter->local_scope));
+  memory_shred(
+    &interpreter->memory,
+    &interpreter->active_local_scope,
+    sizeof(interpreter->active_local_scope)
+  );
+  memory_shred(
+    &interpreter->memory,
+    &interpreter->function_call,
+    sizeof(interpreter->function_call)
+  );
+  memory_shred(&interpreter->memory, &interpreter->loop_frame, sizeof(interpreter->loop_frame));
   interpreter->local_scope = NULL;
   interpreter->active_local_scope = NULL;
   interpreter->function_call = NULL;
@@ -2229,7 +2255,8 @@ void clean_evaluation(Interpreter *interpreter) {
   interpreter->deferred_expression_count = 0;
   interpreter->executing_deferred_depth = 0;
   if (interpreter->storage.deferred_expression_indices != NULL)
-    wipe_memory(
+    memory_reset(
+      &interpreter->memory,
       interpreter->storage.deferred_expression_indices,
       (size_t)interpreter->storage.deferred_expression_capacity
         * sizeof(*interpreter->storage.deferred_expression_indices)
@@ -2239,10 +2266,11 @@ void clean_evaluation(Interpreter *interpreter) {
   if (interpreter->storage.runtime_allocations != NULL) {
     for (uint32_t i = 0; i < interpreter->runtime_allocation_count; ++i) {
       EvalRuntimeAllocation *allocation = &interpreter->storage.runtime_allocations[i];
-      wipe_memory(allocation->data, allocation->size);
-      free(allocation->data);
+      memory_shred(&interpreter->memory, allocation->data, allocation->size);
+      memory_deallocate(&interpreter->memory, allocation->data);
     }
-    wipe_memory(
+    memory_reset(
+      &interpreter->memory,
       interpreter->storage.runtime_allocations,
       (size_t)interpreter->storage.runtime_allocation_capacity
         * sizeof(*interpreter->storage.runtime_allocations)
@@ -2251,10 +2279,14 @@ void clean_evaluation(Interpreter *interpreter) {
   interpreter->runtime_allocation_count = 0;
 
   // Eval outcome
-  wipe_memory(&interpreter->eval_outcome, sizeof(interpreter->eval_outcome));
+  memory_reset(&interpreter->memory, &interpreter->eval_outcome, sizeof(interpreter->eval_outcome));
 }
 
-void* allocate_runtime_data(Interpreter *interpreter, size_t size) {
+static void* allocate_runtime_data_impl(
+  Interpreter *interpreter,
+  size_t size,
+  bool initialized
+) {
   if (
     interpreter->storage.runtime_allocations == NULL ||
     interpreter->runtime_allocation_count >= interpreter->storage.runtime_allocation_capacity
@@ -2262,7 +2294,9 @@ void* allocate_runtime_data(Interpreter *interpreter, size_t size) {
 
   // Allow zero-length objects without relying on malloc(0).
   size_t allocated_size = size == 0 ? 1 : size;
-  void *data = malloc(allocated_size);
+  void *data = initialized
+    ? memory_allocate_initialized(&interpreter->memory, 1u, allocated_size)
+    : memory_allocate(&interpreter->memory, allocated_size);
   if (data == NULL) return NULL;
 
   interpreter->storage.runtime_allocations[
@@ -2275,6 +2309,14 @@ void* allocate_runtime_data(Interpreter *interpreter, size_t size) {
 
   interpreter->runtime_allocation_count++;
   return data;
+}
+
+void* allocate_runtime_data(Interpreter *interpreter, size_t size) {
+  return allocate_runtime_data_impl(interpreter, size, false);
+}
+
+void* allocate_initialized_runtime_data(Interpreter *interpreter, size_t size) {
+  return allocate_runtime_data_impl(interpreter, size, true);
 }
 
 // Adopt an existing allocation without copying it. This allows native

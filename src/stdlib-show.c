@@ -28,14 +28,14 @@ Datum std_show(Interpreter *interpreter, const Datum *args, size_t argc) {
       break;
 
     case SYM_VARIABLE:
-      shown_value = show_Value(args[0].as.value);
+      shown_value = show_Value_with_memory(&interpreter->memory, args[0].as.value);
       if (shown_value == NULL) goto render_failed;
       value_text = shown_value;
       has_value = true;
       break;
 
     case SYM_ARRAY:
-      shown_value = show_Array(args[0].as.array);
+      shown_value = show_Array_with_memory(&interpreter->memory, args[0].as.array);
       if (shown_value == NULL) goto render_failed;
       value_text = shown_value;
       has_value = true;
@@ -104,8 +104,8 @@ Datum std_show(Interpreter *interpreter, const Datum *args, size_t argc) {
   };
 
   if (shown_value != NULL) {
-    wipe_memory(shown_value, strlen(shown_value) + 1);
-    free(shown_value);
+    memory_shred(&interpreter->memory, shown_value, strlen(shown_value) + 1);
+    memory_deallocate(&interpreter->memory, shown_value);
   }
 
   return return_value;
@@ -121,11 +121,11 @@ Datum std_show(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     if (shown_value != NULL) {
-      wipe_memory(shown_value, strlen(shown_value) + 1);
-      free(shown_value);
+      memory_shred(&interpreter->memory, shown_value, strlen(shown_value) + 1);
+      memory_deallocate(&interpreter->memory, shown_value);
     }
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -151,13 +151,22 @@ Datum std_stringify(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   // Render directly into the sole resulting allocation. Adopt it only after
   // successful rendering, so a failed render does not consume a GC slot.
-  if (!measure_stringified_datum(args[0], &length) || length == SIZE_MAX) goto render_failed;
+  if (!measure_stringified_datum_with_memory(
+    &interpreter->memory,
+    args[0],
+    &length
+  ) || length == SIZE_MAX) goto render_failed;
   if (
     interpreter->runtime_allocation_count >= interpreter->storage.runtime_allocation_capacity
   ) goto allocation_failed;
-  data = malloc(length + 1); // +1 for NUL
+  data = memory_allocate(&interpreter->memory, length + 1); // +1 for NUL
   if (data == NULL) goto allocation_failed;
-  if (!write_stringified_datum(args[0], data, length)) goto render_failed;
+  if (!write_stringified_datum_with_memory(
+    &interpreter->memory,
+    args[0],
+    data,
+    length
+  )) goto render_failed;
   data[length] = '\0';
   // +1 to include NUL
   if (!adopt_runtime_data(interpreter, data, length + 1)) goto allocation_failed;
@@ -190,10 +199,10 @@ Datum std_stringify(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     if (data != NULL) {
-      wipe_memory(data, length + 1); // +1 to include NUL past string length
-      free(data);
+      memory_shred(&interpreter->memory, data, length + 1); // +1 to include NUL past string length
+      memory_deallocate(&interpreter->memory, data);
     }
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return result;
 }

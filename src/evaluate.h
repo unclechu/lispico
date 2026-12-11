@@ -67,7 +67,11 @@ void clean_evaluation(Interpreter *interpreter);
 // The caller must not free the returned pointer.
 void *allocate_runtime_data(Interpreter *interpreter, size_t size);
 
-// Transfer a malloc/realloc-allocated buffer to the evaluator for cleanup.
+// As above, but all bytes start zeroed. Uses the optional host calloc callback.
+void* allocate_initialized_runtime_data(Interpreter *interpreter, size_t size);
+
+// Transfer a buffer allocated by the interpreter’s memory interface for cleanup.
+// The host must use a compatible allocator; ownership does not change allocators.
 // `size` is the allocated capacity in bytes, not necessarily the value length.
 // The caller retains ownership if registration fails.
 bool adopt_runtime_data(Interpreter *interpreter, void *data, size_t size);

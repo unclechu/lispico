@@ -150,7 +150,7 @@ bool validate_argc(
 ) {
   if (check_argc(fn_name, fail_msg, wanted_argc, argc)) return true;
   report_evaluation_failure(interpreter, *fail_msg);
-  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  memory_shred(&interpreter->memory, *fail_msg, sizeof(*fail_msg));
   return false;
 }
 
@@ -162,7 +162,7 @@ void report_unexpected_value_type(
 ) {
   describe_unexpected_value_type(fn_name, fail_msg, type);
   report_evaluation_failure(interpreter, *fail_msg);
-  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  memory_shred(&interpreter->memory, *fail_msg, sizeof(*fail_msg));
 }
 
 bool validate_two_same_type_variables_inputs(
@@ -174,7 +174,7 @@ bool validate_two_same_type_variables_inputs(
 ) {
   if (check_two_same_type_variables_inputs(fn_name, fail_msg, args, argc)) return true;
   report_evaluation_failure(interpreter, *fail_msg);
-  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  memory_shred(&interpreter->memory, *fail_msg, sizeof(*fail_msg));
   return false;
 }
 
@@ -186,7 +186,7 @@ bool validate_nonzero_divisor(
 ) {
   if (check_nonzero_divisor(fn_name, fail_msg, args)) return true;
   report_evaluation_failure(interpreter, *fail_msg);
-  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  memory_shred(&interpreter->memory, *fail_msg, sizeof(*fail_msg));
   return false;
 }
 
@@ -199,7 +199,7 @@ bool validate_unary_numeric_input(
 ) {
   if (check_unary_numeric_input(fn_name, fail_msg, args, argc)) return true;
   report_evaluation_failure(interpreter, *fail_msg);
-  wipe_memory(*fail_msg, sizeof(*fail_msg));
+  memory_shred(&interpreter->memory, *fail_msg, sizeof(*fail_msg));
   return false;
 }
 
@@ -260,6 +260,6 @@ Datum std_unary_f32_math(
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   Datum result = calculate_unary_f32_math(&fail_msg, args, argc, fn_name, operation);
   if (result.kind == SYM_EMPTY) report_evaluation_failure(interpreter, fail_msg);
-  wipe_memory(fail_msg, sizeof(fail_msg));
+  memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
   return result;
 }

@@ -175,7 +175,7 @@ Datum std_arr(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -261,7 +261,7 @@ static Datum std_arr_new_impl(
 
   size_t size = (size_t)length * element_size;
   // allocate_runtime_data handles size == 0 by allocating one byte.
-  void *data = allocate_runtime_data(interpreter, size);
+  void *data = allocate_initialized_runtime_data(interpreter, size);
   if (data == NULL) {
     snprintf(
       fail_msg,
@@ -271,9 +271,6 @@ static Datum std_arr_new_impl(
     );
     goto fail;
   }
-
-  // Initialize all elements. String entries start as empty strings.
-  wipe_memory(data, size == 0 ? 1 : size);
 
   Symbol *symbol = existing_symbol;
   if (symbol == NULL) symbol = symbol_define(interpreter, symbol_name, SYM_ARRAY);
@@ -295,7 +292,7 @@ static Datum std_arr_new_impl(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -381,7 +378,7 @@ Datum std_arr_get(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -479,7 +476,7 @@ Datum std_arr_set(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -511,7 +508,7 @@ Datum std_arr_size(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -543,7 +540,7 @@ Datum std_arr_type(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -637,7 +634,7 @@ Datum std_arr_concat(Interpreter *interpreter, const Datum *args, size_t argc) {
   // `allocate_runtime_data` handles `size == 0` by allocating one byte.
   void *data = allocate_runtime_data(interpreter, size);
   if (data == NULL) goto allocation_failed;
-  if (size == 0) wipe_memory(data, 1);
+  if (size == 0) memory_initialize(&interpreter->memory, data, 1);
 
   size_t offset = 0;
   for (size_t i = 0; i < argc; ++i) {
@@ -709,7 +706,7 @@ Datum std_arr_concat(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -828,7 +825,7 @@ static Datum std_arr_range(
   if (data == NULL) goto allocation_failed;
 
   // Initialize the single byte allocated for a zero-length result.
-  if (size == 0) wipe_memory(data, 1);
+  if (size == 0) memory_initialize(&interpreter->memory, data, 1);
 
   if (source.element_type == TYPE_STRING) {
     // Copy and validate the selected strings in one traversal.
@@ -909,7 +906,7 @@ static Datum std_arr_range(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 

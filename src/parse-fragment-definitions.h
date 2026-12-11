@@ -178,3 +178,14 @@ typedef struct {
   uint32_t first;
   uint32_t last;
 } ParsedExpressions;
+
+// A retained include belongs to the source registry, which can outlive the
+// interpreter. Temporary includes instead use the interpreter’s allocator.
+static inline const MemoryState* include_memory(const Parser *parser) {
+  if (
+    parser->interpreter->storage.expression_source_locations != NULL &&
+    parser->includes != NULL &&
+    parser->includes->registry != NULL
+  ) return &parser->includes->registry->memory;
+  return &parser->interpreter->memory;
+}

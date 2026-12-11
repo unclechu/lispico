@@ -1,5 +1,7 @@
 #pragma once
 
+#include "memory-operations.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -30,6 +32,7 @@ typedef struct ProgramInstruction {
 } ProgramInstruction;
 
 typedef struct {
+  MemoryState memory;
   ProgramInstruction *instructions;
   ProgramInstruction *instructions_tail;
   size_t instructions_count;

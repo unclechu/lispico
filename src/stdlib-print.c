@@ -64,7 +64,7 @@ static Datum std_flush_stream(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -160,7 +160,7 @@ static Datum std_set_stream_buffering(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -223,7 +223,14 @@ static Datum std_print_impl(
   // error does not leave a partial message on the stream.
   for (size_t i = 0; i < argc; ++i) {
     if (content_kind != OUTPUT_STRING) {
-      if (!validate_output_content(args[i], content_kind, fn_name, i + 1, &fail_msg)) goto fail;
+      if (!validate_output_content_with_memory(
+        &interpreter->memory,
+        args[i],
+        content_kind,
+        fn_name,
+        i + 1,
+        &fail_msg
+      )) goto fail;
       continue;
     }
 
@@ -271,7 +278,7 @@ static Datum std_print_impl(
       String string = args[i].as.value.as.string;
       if (string.length != 0) fwrite(string.data, 1, string.length, stream);
     } else {
-      write_output_content(stream, args[i], content_kind);
+      write_output_content_with_memory(&interpreter->memory, stream, args[i], content_kind);
     }
   }
 
@@ -282,7 +289,7 @@ static Datum std_print_impl(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 

@@ -5,7 +5,7 @@
 #include "c-string.h"
 #include "wipe-memory.h"
 
-bool string_to_c_string(String source, CString *result) {
+bool string_to_c_string_with_memory(const MemoryState *memory, String source, CString *result) {
   if (result == NULL) return false;
   *result = (CString) {0};
 
@@ -24,7 +24,7 @@ bool string_to_c_string(String source, CString *result) {
   }
 
   // The extra byte is reserved for the C-string’s terminating `\0`.
-  char *data = malloc(source.length + 1);
+  char *data = memory_allocate(memory, source.length + 1);
   if (data == NULL) return false;
 
   if (source.length != 0) memcpy(data, source.data, source.length);
@@ -37,11 +37,19 @@ bool string_to_c_string(String source, CString *result) {
   return true;
 }
 
-void clean_c_string(CString *string) {
+bool string_to_c_string(String source, CString *result) {
+  return string_to_c_string_with_memory(NULL, source, result);
+}
+
+void clean_c_string_with_memory(const MemoryState *memory, CString *string) {
   if (string == NULL) return;
   if (string->owned && string->data != NULL) {
-    wipe_memory((void*)string->data, string->length + 1);
-    free((void*)string->data);
+    memory_shred(memory, (void*)string->data, string->length + 1);
+    memory_deallocate(memory, (void*)string->data);
   }
   *string = (CString) {0};
+}
+
+void clean_c_string(CString *string) {
+  clean_c_string_with_memory(NULL, string);
 }

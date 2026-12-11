@@ -326,7 +326,7 @@ static bool is_atom_delimiter(const Parser *parser) {
 static bool parse_number(Parser *parser, String text, uint32_t *index) {
   Value number = {0};
 
-  switch (parse_number_text(text, TYPE_VOID, &number)) {
+  switch (parse_number_text_with_memory(&parser->interpreter->memory, text, TYPE_VOID, &number)) {
     case NUMBER_PARSE_OK: break;
     case NUMBER_PARSE_INVALID: return parser_fail(parser, "Invalid numeric literal");
     case NUMBER_PARSE_INVALID_EXPONENT: return parser_fail(parser, "Invalid numeric exponent");
@@ -516,7 +516,7 @@ static bool register_include_once(Parser *parser) {
     entry = entry->next;
   }
 
-  entry = malloc(sizeof(*entry));
+  entry = memory_allocate(&parser->interpreter->memory, sizeof(*entry));
   if (entry == NULL)
     return parser_fail(parser, "Unable to allocate include-once file identity");
 
@@ -621,8 +621,13 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
     &name
   )) return false;
   bool selected = (parse_time_kind(parser, NULL, name) != SYM_EMPTY) == defined_case;
-  wipe_memory(name, strlen(name) + 1u); // +1 includes the terminating NUL.
-  free(name);
+  // +1 includes the terminating NUL.
+  memory_shred(
+    &parser->interpreter->memory,
+    name,
+    strlen(name) + 1u
+  );
+  memory_deallocate(&parser->interpreter->memory, name);
   if (!skip_layout(parser)) return false;
 
   if (!selected) {
@@ -702,7 +707,7 @@ static char* include_path(const Parser *parser, const char *name) {
   if (directory_length > (SIZE_MAX - name_length - 1)) return NULL;
 
   // The extra byte (+1) stores the terminating `\0`.
-  char *path = malloc(directory_length + name_length + 1);
+  char *path = memory_allocate(include_memory(parser), directory_length + name_length + 1);
   if (path == NULL) return NULL;
 
   // Copy the containing directory, including its trailing `/`.
@@ -757,8 +762,13 @@ static bool parse_include(Parser *parser, ParsedExpressions *result) {
   goto cleanup;
 
   cleanup:
-    wipe_memory(name, strlen(name) + 1u); // +1 includes the terminating NUL.
-    free(name);
+    // +1 includes the terminating NUL.
+    memory_shred(
+      &parser->interpreter->memory,
+      name,
+      strlen(name) + 1u
+    );
+    memory_deallocate(&parser->interpreter->memory, name);
     return success;
 }
 
@@ -793,8 +803,8 @@ static bool parse_include_file(
   while (entry != NULL) {
     if (entry->device == info.st_dev && entry->inode == info.st_ino) {
       fclose(file);
-      wipe_memory(path, strlen(path) + 1u); // +1 for `\0`
-      free(path);
+      memory_shred(include_memory(parser), path, strlen(path) + 1u); // +1 for `\0`
+      memory_deallocate(include_memory(parser), path);
       *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
       return true;
     }
@@ -814,7 +824,7 @@ static bool parse_include_file(
   }
 
   // Allocate included source string (+1 for the `\0`).
-  char *source = malloc(SOURCE_CAPACITY + 1);
+  char *source = memory_allocate(include_memory(parser), SOURCE_CAPACITY + 1);
   if (source == NULL) {
     snprintf(message, sizeof(message), "Unable to allocate include source buffer");
     goto close_fail;
@@ -856,7 +866,7 @@ static bool parse_include_file(
   if (retain_source) {
     // Initialize the unused tail before transferring ownership. The registry
     // records the entire allocation size for final wiping and storage reporting.
-    wipe_memory(source + length, (SOURCE_CAPACITY + 1u) - length);
+    memory_initialize(include_memory(parser), source + length, (SOURCE_CAPACITY + 1u) - length);
     if (
       parser->includes->registry == NULL ||
       !register_owned_source_file_sized(
@@ -957,17 +967,17 @@ static bool parse_include_file(
 
   // If source mapping is disabled then wipe the source from memory.
   if (!retain_source) {
-    wipe_memory(source, SOURCE_CAPACITY + 1u);
-    free(source);
-    wipe_memory(path, strlen(path) + 1);
-    free(path);
+    memory_shred(include_memory(parser), source, SOURCE_CAPACITY + 1u);
+    memory_deallocate(include_memory(parser), source);
+    memory_shred(include_memory(parser), path, strlen(path) + 1);
+    memory_deallocate(include_memory(parser), path);
   }
 
   return success;
 
   source_fail:
-    wipe_memory(source, SOURCE_CAPACITY + 1u);
-    free(source);
+    memory_shred(include_memory(parser), source, SOURCE_CAPACITY + 1u);
+    memory_deallocate(include_memory(parser), source);
     goto close_fail;
 
   close_fail:
@@ -976,13 +986,13 @@ static bool parse_include_file(
 
   fail:
     include_fail_at(parser, include_position, include_line, include_column, message);
-    wipe_memory(path, strlen(path) + 1);
-    free(path);
+    memory_shred(include_memory(parser), path, strlen(path) + 1);
+    memory_deallocate(include_memory(parser), path);
     return false;
 
   buffer_fail:
-    wipe_memory(source, SOURCE_CAPACITY + 1u);
-    free(source);
+    memory_shred(include_memory(parser), source, SOURCE_CAPACITY + 1u);
+    memory_deallocate(include_memory(parser), source);
     goto fail;
 }
 
@@ -1158,6 +1168,10 @@ static bool parse_source_impl(
     return false;
   }
 
+  collected.memory = interpreter->memory;
+  if (includes != NULL && includes->registry != NULL) {
+    includes->registry->memory.shredding_disabled = interpreter->memory.shredding_disabled;
+  }
   clean_expressions(interpreter);
   if (includes != NULL && includes->registry != NULL)
     reset_macro_expansion_traces(includes->registry);
@@ -1210,13 +1224,13 @@ static bool parse_source_impl(
   IncludeOnceEntry *entry = include_once_entries;
   while (entry != NULL) {
     IncludeOnceEntry *next = entry->next;
-    wipe_memory(entry, sizeof(*entry));
-    free(entry);
+    memory_shred(&interpreter->memory, entry, sizeof(*entry));
+    memory_deallocate(&interpreter->memory, entry);
     entry = next;
   }
 
-  free_macro_context(&macros);
-  free_source_definitions(&flags);
+  free_macro_context(&interpreter->memory, &macros);
+  free_source_definitions(&interpreter->memory, &flags);
 
   if (!success) {
     clean_expressions(interpreter);

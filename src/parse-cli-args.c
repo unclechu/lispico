@@ -577,6 +577,17 @@ CliParseStatus parse_cli_args(
       continue;
     }
 
+    if (strcmp(arg, "--memory-shredding") == 0) {
+      options->memory_shredding = true;
+      options->memory_shredding_explicit = true;
+      continue;
+    }
+    if (strcmp(arg, "--no-memory-shredding") == 0) {
+      options->memory_shredding = false;
+      options->memory_shredding_explicit = true;
+      continue;
+    }
+
     if (strcmp(arg, "--print-storage-usage") == 0) {
       options->print_storage_usage = true;
       options->print_storage_usage_explicit = true;
@@ -920,6 +931,8 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "\n"
     "  -p, --print-result             Print the final evaluation result\n"
     "      --no-print-result          Suppress final-result printing\n"
+    "      --memory-shredding         Enable secure memory erasure\n"
+    "      --no-memory-shredding      Disable secure memory erasure (default)\n"
     "      --print-storage-usage      Print storage usage to stderr\n"
     "      --no-print-storage-usage   Suppress storage usage printing\n"
     "\n"

@@ -35,6 +35,7 @@ const char* show_ValueType(ValueType type) {
 // A single renderer can measure, fill a caller-owned buffer, or write directly
 // to a stream. The buffer capacity excludes its optional trailing NUL.
 typedef struct {
+  const MemoryState *memory;
   char *data;
   size_t capacity;
   FILE *stream;
@@ -136,11 +137,11 @@ static bool render_quoted_string(ValueRenderTarget *target, String string) {
     !render_bytes(target, string.data + start, string.length - start)
   ) goto fail;
   bool ok = render_text(target, "\"");
-  wipe_memory(escaped, sizeof(escaped));
+  memory_shred(target->memory, escaped, sizeof(escaped));
   return ok;
 
   fail:
-    wipe_memory(escaped, sizeof(escaped));
+    memory_shred(target->memory, escaped, sizeof(escaped));
     return false;
 }
 
@@ -179,7 +180,7 @@ static bool render_value(
         (size_t)length < sizeof(text) &&
         render_bytes(target, text, (size_t)length)
       );
-      wipe_memory(text, sizeof(text));
+      memory_shred(target->memory, text, sizeof(text));
       if (!ok) return false;
       break;
     }
@@ -265,16 +266,26 @@ static bool render_stringified_datum(ValueRenderTarget *target, Datum datum) {
   }
 }
 
-bool measure_stringified_datum(Datum datum, size_t *length) {
-  ValueRenderTarget target = {0};
+bool measure_stringified_datum_with_memory(const MemoryState *memory, Datum datum, size_t *length) {
+  ValueRenderTarget target = { .memory = memory };
   if (!render_stringified_datum(&target, datum)) return false;
   *length = target.length;
   return true;
 }
 
-bool write_stringified_datum(Datum datum, char *data, size_t length) {
+bool measure_stringified_datum(Datum datum, size_t *length) {
+  return measure_stringified_datum_with_memory(NULL, datum, length);
+}
+
+bool write_stringified_datum_with_memory(
+  const MemoryState *memory,
+  Datum datum,
+  char *data,
+  size_t length
+) {
   if (data == NULL) return false;
   ValueRenderTarget target = {
+    .memory = memory,
     .data = data,
     .capacity = length,
   };
@@ -284,9 +295,14 @@ bool write_stringified_datum(Datum datum, char *data, size_t length) {
   );
 }
 
+bool write_stringified_datum(Datum datum, char *data, size_t length) {
+  return write_stringified_datum_with_memory(NULL, datum, data, length);
+}
+
 // Render only the prefix that fits, without allocating the complete text.
 // The caller reserves space for any trailing NUL separately.
-bool write_stringified_datum_prefix(
+bool write_stringified_datum_prefix_with_memory(
+  const MemoryState *memory,
   Datum datum,
   char *data,
   size_t capacity,
@@ -294,6 +310,7 @@ bool write_stringified_datum_prefix(
 ) {
   if (data == NULL) return false;
   ValueRenderTarget target = {
+    .memory = memory,
     .data = data,
     .capacity = capacity,
     .truncate = true,
@@ -303,10 +320,23 @@ bool write_stringified_datum_prefix(
   return true;
 }
 
-bool print_stringified_datum(Datum datum, FILE *stream) {
+bool write_stringified_datum_prefix(
+  Datum datum,
+  char *data,
+  size_t capacity,
+  size_t *written
+) {
+  return write_stringified_datum_prefix_with_memory(NULL, datum, data, capacity, written);
+}
+
+bool print_stringified_datum_with_memory(const MemoryState *memory, Datum datum, FILE *stream) {
   if (stream == NULL) return false;
-  ValueRenderTarget target = { .stream = stream };
+  ValueRenderTarget target = { .memory = memory, .stream = stream };
   return render_stringified_datum(&target, datum);
+}
+
+bool print_stringified_datum(Datum datum, FILE *stream) {
+  return print_stringified_datum_with_memory(NULL, datum, stream);
 }
 
 // The diagnostic APIs still return host-owned, NUL-terminated strings.
@@ -316,27 +346,28 @@ static bool render_diagnostic(ValueRenderTarget *target, Datum datum, bool inclu
   return render_value(target, datum.as.value, true, include_type, true);
 }
 
-static char* allocate_diagnostic(Datum datum, bool include_type) {
-  ValueRenderTarget target = {0};
+static char* allocate_diagnostic(const MemoryState *memory, Datum datum, bool include_type) {
+  ValueRenderTarget target = { .memory = memory };
   if (!render_diagnostic(&target, datum, include_type) || target.length == SIZE_MAX) return NULL;
   size_t length = target.length;
-  char *data = malloc(length + 1); // Reserve the trailing NUL.
+  char *data = memory_allocate(memory, length + 1); // Reserve the trailing NUL.
   if (data == NULL) return NULL;
 
   target = (ValueRenderTarget) {
+    .memory = memory,
     .data = data,
     .capacity = length,
   };
   if (!render_diagnostic(&target, datum, include_type) || target.length != length) {
-    wipe_memory(data, length + 1);
-    free(data);
+    memory_shred(memory, data, length + 1);
+    memory_deallocate(memory, data);
     return NULL;
   }
   data[length] = '\0';
   return data;
 }
 
-char* show_String(String string) {
+char* show_String_with_memory(const MemoryState *memory, String string) {
   Datum datum = {
     .kind = SYM_VARIABLE,
     .as.value = {
@@ -344,21 +375,33 @@ char* show_String(String string) {
       .as.string = string,
     },
   };
-  return allocate_diagnostic(datum, false);
+  return allocate_diagnostic(memory, datum, false);
 }
 
-char* show_Value(Value value) {
+char* show_String(String string) {
+  return show_String_with_memory(NULL, string);
+}
+
+char* show_Value_with_memory(const MemoryState *memory, Value value) {
   Datum datum = {
     .kind = SYM_VARIABLE,
     .as.value = value,
   };
-  return allocate_diagnostic(datum, true);
+  return allocate_diagnostic(memory, datum, true);
 }
 
-char* show_Array(Array array) {
+char* show_Value(Value value) {
+  return show_Value_with_memory(NULL, value);
+}
+
+char* show_Array_with_memory(const MemoryState *memory, Array array) {
   Datum datum = {
     .kind = SYM_ARRAY,
     .as.array = array,
   };
-  return allocate_diagnostic(datum, false);
+  return allocate_diagnostic(memory, datum, false);
+}
+
+char* show_Array(Array array) {
+  return show_Array_with_memory(NULL, array);
 }

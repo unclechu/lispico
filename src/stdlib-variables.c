@@ -76,7 +76,7 @@ static bool enumerated_symbol_name(
     // Generate the scope-specific prefix using the shared naming convention.
     char prefix[SYMBOL_NAME_SIZE] = {'\0'};
     if (!local_symbol_name(scope->expression_index, "", &prefix)) {
-      wipe_memory(prefix, sizeof(prefix));
+      memory_shred(&interpreter->memory, prefix, sizeof(prefix));
       report_evaluation_failure(
         interpreter,
         "(local-variables) failed to construct local symbol prefix"
@@ -92,7 +92,7 @@ static bool enumerated_symbol_name(
     if (strncmp(symbol->name, prefix, prefix_length) == 0) {
       const char *name = symbol->name + prefix_length;
       bool visible = *name != '\0' && symbol_lookup_scoped(interpreter, name) == symbol;
-      wipe_memory(prefix, sizeof(prefix));
+      memory_shred(&interpreter->memory, prefix, sizeof(prefix));
 
       // Return the original stored name, not its unprefixed counterpart.
       if (visible) {
@@ -102,7 +102,7 @@ static bool enumerated_symbol_name(
 
       continue;
     }
-    wipe_memory(prefix, sizeof(prefix));
+    memory_shred(&interpreter->memory, prefix, sizeof(prefix));
   }
 
   // The local symbol does not belong to any visible scope.
@@ -140,7 +140,7 @@ static Datum std_variables_impl(
   // symbol-table name as an immutable reference, without allocating its bytes.
   String *names = allocate_runtime_data(interpreter, count * sizeof(*names));
   if (names == NULL) goto allocation_failed;
-  wipe_memory(names, count == 0 ? 1 : count * sizeof(*names));
+  memory_initialize(&interpreter->memory, names, count == 0 ? 1 : count * sizeof(*names));
 
   // Store borrowed, NUL-terminated names. These remain valid until the
   // symbol table is cleaned; an immutable element cannot modify its name.
@@ -184,7 +184,7 @@ static Datum std_variables_impl(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -236,7 +236,7 @@ Datum std_get(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -291,13 +291,13 @@ Datum std_var_ref(Interpreter *interpreter, const Datum *args, size_t argc) {
     },
   };
 
-  wipe_memory(symbol_name, sizeof(symbol_name));
+  memory_shred(&interpreter->memory, symbol_name, sizeof(symbol_name));
   return return_value;
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
-    wipe_memory(symbol_name, sizeof(symbol_name));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, symbol_name, sizeof(symbol_name));
     return return_value;
 }
 
@@ -344,7 +344,7 @@ Datum std_reset(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -374,7 +374,7 @@ Datum std_freeze(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -405,7 +405,7 @@ Datum std_is_frozen(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -492,7 +492,7 @@ static Datum std_var_impl(
     if (data == NULL) goto array_allocation_failed;
 
     // Also initialize the one allocated byte for empty arrays.
-    wipe_memory(data, size == 0 ? 1 : size);
+    memory_initialize(&interpreter->memory, data, size == 0 ? 1 : size);
 
     if (source.element_type == TYPE_STRING) {
       for (uint32_t i = 0; i < source.length; ++i) {
@@ -629,7 +629,7 @@ static Datum std_var_impl(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -774,10 +774,10 @@ Datum std_set(Interpreter *interpreter, const Datum *args, size_t argc) {
 
       staged_size = (size_t)source.length * sizeof(*staged_strings);
       if (source.length > sizeof(staged_stack) / sizeof(*staged_stack)) {
-        staged_strings = malloc(staged_size);
+        staged_strings = memory_allocate(&interpreter->memory, staged_size);
         if (staged_strings == NULL) goto array_allocation_failed;
         staged_heap_allocated = true;
-        wipe_memory(staged_strings, staged_size);
+        memory_initialize(&interpreter->memory, staged_strings, staged_size);
       }
 
       // Preserve immutable elements without copying their bytes. Mutable
@@ -810,17 +810,17 @@ Datum std_set(Interpreter *interpreter, const Datum *args, size_t argc) {
       if (staged_size != 0) memcpy(destination.data, staged_strings, staged_size);
       size_t remaining = (size_t)(destination.length - source.length) * sizeof(String);
       if (remaining != 0)
-        wipe_memory((String *)destination.data + source.length, remaining);
+        memory_reset(&interpreter->memory, (String *)destination.data + source.length, remaining);
 
       // Only temporary descriptors are wiped here; the string buffers belong
       // to the interpreter and remain reachable through the destination.
       if (staged_heap_allocated) {
-        wipe_memory(staged_strings, staged_size);
-        free(staged_strings);
+        memory_shred(&interpreter->memory, staged_strings, staged_size);
+        memory_deallocate(&interpreter->memory, staged_strings);
         staged_strings = staged_stack;
         staged_heap_allocated = false;
       }
-      wipe_memory(staged_stack, sizeof(staged_stack));
+      memory_shred(&interpreter->memory, staged_stack, sizeof(staged_stack));
     } else {
       size_t copied_size = (size_t)source.length * element_size;
       size_t remaining_size = (size_t)(destination.length - source.length) * element_size;
@@ -829,7 +829,12 @@ Datum std_set(Interpreter *interpreter, const Datum *args, size_t argc) {
       if (copied_size != 0) memmove(destination.data, source.data, copied_size);
 
       // Numeric array tails are zero-initialized, as with arr-new.
-      if (remaining_size != 0) wipe_memory((char *)destination.data + copied_size, remaining_size);
+      if (remaining_size != 0)
+        memory_reset(
+          &interpreter->memory,
+          (char *)destination.data + copied_size,
+          remaining_size
+        );
     }
 
     // The destination's element type, length, and storage pointer are unchanged.
@@ -920,7 +925,7 @@ Datum std_set(Interpreter *interpreter, const Datum *args, size_t argc) {
     if (source.length != 0) memmove(data, source.data, source.length);
 
     // Clear (`\0`-fill) any unused bytes after the new content.
-    memset(data + source.length, '\0', destination.length - source.length);
+    memory_reset(&interpreter->memory, data + source.length, destination.length - source.length);
   } else {
     symbol->as.variable = args[1].as.value;
   }
@@ -939,12 +944,12 @@ Datum std_set(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     if (staged_heap_allocated) {
-      wipe_memory(staged_strings, staged_size);
-      free(staged_strings);
+      memory_shred(&interpreter->memory, staged_strings, staged_size);
+      memory_deallocate(&interpreter->memory, staged_strings);
     }
-    wipe_memory(staged_stack, sizeof(staged_stack));
+    memory_shred(&interpreter->memory, staged_stack, sizeof(staged_stack));
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -1048,7 +1053,7 @@ static Datum std_override_impl(
     if (data == NULL) goto allocation_failed;
 
     // `allocate_runtime_data` allocates one byte for an empty array.
-    wipe_memory(data, size == 0 ? 1 : size);
+    memory_initialize(&interpreter->memory, data, size == 0 ? 1 : size);
 
     if (source.element_type == TYPE_STRING) {
       for (uint32_t i = 0; i < source.length; ++i) {
@@ -1173,7 +1178,7 @@ static Datum std_override_impl(
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }
 
@@ -1257,6 +1262,6 @@ Datum std_local(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   fail:
     report_evaluation_failure(interpreter, fail_msg);
-    wipe_memory(fail_msg, sizeof(fail_msg));
+    memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "memory-operations.h"
+
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -204,6 +206,7 @@ typedef struct {
 // State belonging to an individual interpreter instance.
 typedef struct Interpreter {
   // Configured tables, their current capacities and their ownership policy.
+  MemoryState memory;
   InterpreterStorage storage;
   InterpreterStorageGrowth storage_growth;
 
@@ -290,6 +293,15 @@ bool configure_interpreter_storage(
 // disables mapping; a capacity equal to `expression_capacity` enables it.
 // On failure, neither the interpreter nor any borrowed table is modified.
 // Owned parser tables grow on demand up to their respective configured maxima.
+// Configure storage and an immutable allocator interface in one operation.
+// A NULL memory configuration selects the secure embedded default.
+bool configure_interpreter_storage_with_memory(
+  Interpreter *interpreter,
+  const InterpreterStorage *storage,
+  const InterpreterStorageGrowth *growth,
+  const MemoryState *memory
+);
+
 bool configure_interpreter_storage_with_growth(
   Interpreter *interpreter,
   const InterpreterStorage *storage,

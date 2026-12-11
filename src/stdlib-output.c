@@ -1,7 +1,8 @@
 #include "stdlib-output.h"
 #include "symbol-print.h"
 
-bool validate_output_content(
+bool validate_output_content_with_memory(
+  const MemoryState *memory,
   Datum datum,
   OutputContentKind kind,
   const char *fn_name,
@@ -36,7 +37,7 @@ bool validate_output_content(
       // Measure with the same renderer used for output. This validates even
       // the contents of string arrays before any destination is modified.
       size_t length;
-      if (measure_stringified_datum(datum, &length)) return true;
+      if (measure_stringified_datum_with_memory(memory, datum, &length)) return true;
       snprintf(
         *fail_msg,
         sizeof(*fail_msg),
@@ -51,7 +52,22 @@ bool validate_output_content(
   }
 }
 
-bool write_output_content(FILE *stream, Datum datum, OutputContentKind kind) {
+bool validate_output_content(
+  Datum datum,
+  OutputContentKind kind,
+  const char *fn_name,
+  size_t argument_index,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  return validate_output_content_with_memory(NULL, datum, kind, fn_name, argument_index, fail_msg);
+}
+
+bool write_output_content_with_memory(
+  const MemoryState *memory,
+  FILE *stream,
+  Datum datum,
+  OutputContentKind kind
+) {
   switch (kind) {
     case OUTPUT_STRING: {
       String content = datum.as.value.as.string;
@@ -69,8 +85,12 @@ bool write_output_content(FILE *stream, Datum datum, OutputContentKind kind) {
       return fputc((int)datum.as.value.as.u32, stream) != EOF;
 
     case OUTPUT_POLY:
-      return print_stringified_datum(datum, stream);
+      return print_stringified_datum_with_memory(memory, datum, stream);
   }
 
   return false;
+}
+
+bool write_output_content(FILE *stream, Datum datum, OutputContentKind kind) {
+  return write_output_content_with_memory(NULL, stream, datum, kind);
 }

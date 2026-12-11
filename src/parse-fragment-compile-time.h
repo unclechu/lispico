@@ -278,65 +278,65 @@ static uint32_t parse_time_kind(
   return SYM_EMPTY;
 }
 
-static void free_macro_nodes(MacroNode *node) {
+static void free_macro_nodes(const MemoryState *memory, MacroNode *node) {
   while (node != NULL) {
     MacroNode *next = node->next;
-    free_macro_nodes(node->first_child);
+    free_macro_nodes(memory, node->first_child);
     if (node->text != NULL) {
-      wipe_memory(node->text, node->text_length + 1u); // +1 for `\0`
-      free(node->text);
+      memory_shred(memory, node->text, node->text_length + 1u); // +1 for `\0`
+      memory_deallocate(memory, node->text);
     }
-    wipe_memory(node, sizeof(*node));
-    free(node);
+    memory_shred(memory, node, sizeof(*node));
+    memory_deallocate(memory, node);
     node = next;
   }
 }
 
 // Free the formal names stored for a declaration such as `(args "a" "b")`.
-static void free_macro_parameters(MacroParameter *parameter) {
+static void free_macro_parameters(const MemoryState *memory, MacroParameter *parameter) {
   while (parameter != NULL) {
     MacroParameter *next = parameter->next;
     if (parameter->name != NULL) {
-      wipe_memory(parameter->name, strlen(parameter->name) + 1u); // +1 for `\0`
-      free(parameter->name);
+      memory_shred(memory, parameter->name, strlen(parameter->name) + 1u); // +1 for `\0`
+      memory_deallocate(memory, parameter->name);
     }
-    wipe_memory(parameter, sizeof(*parameter));
-    free(parameter);
+    memory_shred(memory, parameter, sizeof(*parameter));
+    memory_deallocate(memory, parameter);
     parameter = next;
   }
 }
 
-static void free_macro_definition(MacroDefinition *definition) {
-  free_macro_nodes(definition->body);
-  free_macro_parameters(definition->parameters);
+static void free_macro_definition(const MemoryState *memory, MacroDefinition *definition) {
+  free_macro_nodes(memory, definition->body);
+  free_macro_parameters(memory, definition->parameters);
   if (definition->name != NULL) {
-    wipe_memory(definition->name, strlen(definition->name) + 1u); // +1 for `\0`.
-    free(definition->name);
+    memory_shred(memory, definition->name, strlen(definition->name) + 1u); // +1 for `\0`.
+    memory_deallocate(memory, definition->name);
   }
-  wipe_memory(definition, sizeof(*definition));
-  free(definition);
+  memory_shred(memory, definition, sizeof(*definition));
+  memory_deallocate(memory, definition);
 }
 
 [[maybe_unused]]
-static void free_macro_context(MacroContext *context) {
+static void free_macro_context(const MemoryState *memory, MacroContext *context) {
   while (context->first != NULL) {
     MacroDefinition *definition = context->first;
     context->first = definition->next;
-    free_macro_definition(definition);
+    free_macro_definition(memory, definition);
   }
   context->last = NULL;
 }
 
 // A replaced macro is invisible immediately, but its active invocations still
 // borrow its template and formal names until deferred expansion has finished.
-static void reclaim_retired_macros(MacroContext *context) {
+static void reclaim_retired_macros(const MemoryState *memory, MacroContext *context) {
   MacroDefinition **link = &context->first;
   context->last = NULL;
   while (*link != NULL) {
     MacroDefinition *definition = *link;
     if (definition->retired && definition->active_count == 0) {
       *link = definition->next;
-      free_macro_definition(definition);
+      free_macro_definition(memory, definition);
     } else {
       context->last = definition;
       link = &definition->next;
@@ -348,15 +348,15 @@ static void retire_macro(Parser *parser, const char *name) {
   MacroDefinition *definition = find_macro(parser->macros, name);
   if (definition != NULL) {
     definition->retired = true;
-    reclaim_retired_macros(parser->macros);
+    reclaim_retired_macros(&parser->interpreter->memory, parser->macros);
   }
 }
 
-static void free_source_definition(SourceDefinition *definition) {
+static void free_source_definition(const MemoryState *memory, SourceDefinition *definition) {
   // Wipe the syntax tree and the inline name before releasing their storage.
-  free_macro_nodes(definition->syntax);
-  wipe_memory(definition, definition->size);
-  free(definition);
+  free_macro_nodes(memory, definition->syntax);
+  memory_shred(memory, definition, definition->size);
+  memory_deallocate(memory, definition);
 }
 
 // A NULL AST means `undefine`. A successful call takes ownership of syntax.
@@ -408,7 +408,7 @@ static bool set_parse_time_definition(
     retire_macro(parser, name);
     if (previous != NULL) {
       *link = previous->next;
-      free_source_definition(previous);
+      free_source_definition(&parser->interpreter->memory, previous);
     }
     return true;
   }
@@ -417,7 +417,7 @@ static bool set_parse_time_definition(
   if (length > (SIZE_MAX - sizeof(SourceDefinition) - 1u))
     return parser_fail(parser, "Parse-time definition name exceeds allocation limit");
   size_t size = sizeof(SourceDefinition) + length + 1u;
-  SourceDefinition *definition = malloc(size);
+  SourceDefinition *definition = memory_allocate(&parser->interpreter->memory, size);
   if (definition == NULL) return parser_fail(parser, "Unable to allocate parse-time definition");
   *definition = (SourceDefinition) {
     .next = previous != NULL ? previous->next : NULL,
@@ -432,7 +432,7 @@ static bool set_parse_time_definition(
   }
   retire_macro(parser, name);
   *link = definition;
-  if (previous != NULL) free_source_definition(previous);
+  if (previous != NULL) free_source_definition(&parser->interpreter->memory, previous);
   return true;
 }
 
@@ -458,10 +458,13 @@ static bool publish_macro(Parser *parser, MacroDefinition *definition) {
 // Release parser-owned overrides on either success or failure. A second parse
 // starts with the initial and host definitions and no source overrides.
 [[maybe_unused]]
-static void free_source_definitions(ParseTimeDefinitionContext *context) {
+static void free_source_definitions(
+  const MemoryState *memory,
+  ParseTimeDefinitionContext *context
+) {
   while (context->source != NULL) {
     SourceDefinition *definition = context->source;
     context->source = definition->next;
-    free_source_definition(definition);
+    free_source_definition(memory, definition);
   }
 }
