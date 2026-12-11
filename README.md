@@ -4612,10 +4612,11 @@ String keys are not subject to the runtime symbol-name length limit.
 ```
 
 Syntax inspection (`type-of`, `stringify` and `show`)
-inspects stored or supplied AST without automatically reducing it. The
-latter two render literal values, not entire expression trees. Arithmetic
-and other value-consuming functions reduce operands as needed; reduction
-does not change the stored AST.
+inspects stored or supplied AST without automatically reducing it.
+`stringify` renders literals and unreduced expression trees; `show` renders
+literal values with their types. Arithmetic and other value-consuming
+functions reduce operands as needed; reduction does not change the stored
+AST.
 
 Presence is separate from truth: `kind-of`, `when-defined`, and
 `when-not-defined` observe visible parse-time bindings, not their values. A
@@ -5206,7 +5207,7 @@ expressions. Use `descend` to emit a value in ordinary source.
 | `(type TYPE VALUE)`              | Convert a literal to a resolved type.         |
 | `(bit-cast TYPE VALUE)`          | Reinterpret all 32 numeric bits.              |
 | `(type-of AST)`                  | Return the type of an unreduced AST fragment. |
-| `(stringify ARG)`                | Convert literal syntax to a string.           |
+| `(stringify ARG)`                | Render literal or expression syntax.          |
 | `(show ARG)`                     | Render a literal with its type.               |
 | `(str STRING-EXPR…)`             | Concatenate string expressions.               |
 | `(str-len STRING)`               | Byte count before the first NUL.              |
@@ -5582,10 +5583,11 @@ reparsing numeric text; the future binary compiler will need to preserve it.
 #### `(stringify)` and source-spelling preservation
 
 `(stringify ARG)` is a **parse-time AST transformation**, not a runtime
-string conversion. It accepts a direct literal, a bound macro parameter
-resolving to a literal, or a literal produced by another supported parse-time
-transformation. It returns a string value and does not evaluate,
-interpolate, or stringify complex runtime expressions.
+string conversion. It accepts a direct literal, a bound AST fragment, or a
+value produced by another supported parse-time transformation. Unreduced
+expression trees are rendered using the Lispico expression renderer shared
+with `--debug-expressions`, without evaluating their contents or emitting
+them into runtime storage.
 
 | Source syntax (or substituted argument) | Generated string literal                |
 | ---                                     | ---                                     |
@@ -5595,19 +5597,48 @@ interpolate, or stringify complex runtime expressions.
 | `-1_000` (`i32`)                        | `"-1_000"`                              |
 | `1_234.5_0` (`f32`)                     | `"1_234.5_0"`                           |
 | `1.25e+3` (`f32`)                       | `"1.25e+3"`                             |
-| `(type s 1_000_000)`                    | `"1000000"` (converted string identity) |
-| `(+ 1 2)`                               | `"3"`                                   |
-| `(str "x")`                             | `"x"`                                   |
-| `(println "x")`                         | Parse-time failure                      |
+| `(descend (type s 1_000_000))`          | `"1000000"` (converted string identity) |
+| `(+ 1 2)`                               | `"(+ 1 2)"`                             |
+| `(descend (+ 1 2))`                     | `"3"`                                   |
+| `(str "x")`                             | `"(str \"x\")"`                         |
+| `(descend (str "x"))`                   | `"x"`                                   |
+| `(println "x")`                         | `"(println \"x\")"`                     |
+| `(seq 1 2 3)`                           | `"1 2 3"`                               |
+| `(seq)`                                 | `""`                                    |
 
-**Numeric literals must preserve their original source spelling**, including
-underscores, signs, base prefixes, decimal points, and exponent notation. They
-must not be reformatted from parsed numeric values. The parser retains the
-original numeric lexeme through temporary AST creation, macro substitution, and
-nested forwarding. Existing strings retain their **string value**, not an extra
-layer of quote characters. Once an explicit `type` conversion produces a
-new typed literal, a subsequent stringify uses that new literal’s canonical
-representation instead of the original number’s spelling.
+A directly stringified numeric literal preserves its **original source
+spelling**, including underscores, signs, base prefixes, decimal points and
+exponent notation. It is not reformatted from its parsed value. The parser
+retains the original numeric lexeme through temporary AST creation, macro
+substitution and nested forwarding. Existing strings retain their **string
+value**, not an extra layer of quote characters. Once an explicit `type`
+conversion produces a new typed literal, a subsequent stringify uses that
+new literal’s canonical representation instead of the original number’s
+spelling.
+
+Inside an unreduced expression tree, numbers and strings use the debug
+renderer’s canonical source representation, including escaping, indentation
+and reconstruction of typed literals. A direct, supported parse-time value
+function still computes its result as before. To stringify an unreduced
+arithmetic expression, store it in a definition or pass it as a macro
+argument; use `descend` to explicitly reduce such syntax before stringifying.
+
+```lisp
+(define "FOO" (+ 1 2 bar))
+(define "ITEMS" (seq 1 2 3))
+(define "EMPTY" (seq))
+(define "bar" 321)
+(descend (stringify FOO)) ; "(+ 1 2 bar)"
+(descend (stringify (descend FOO))) ; "324"
+(descend (stringify ITEMS)) ; "1 2 3"
+(descend (stringify EMPTY)) ; ""
+```
+
+A stored `seq` is rendered as its sequence of expressions, separated by
+spaces, rather than a `(seq …)` call. Empty sequences contribute no text.
+Nested sequence wrappers at the sequence level are also flattened. There
+is no trailing newline or separator. A flag definition still renders as
+`"1"`.
 
 ```lisp
 (macro "freeze-target" (args "target")
@@ -5632,9 +5663,10 @@ variables. No substitution occurs inside existing string-literal text.
 
 #### `(show)` for literal diagnostics
 
-`(show ARG)` accepts the same operands as `stringify`. It returns a **string
-value** containing a type-aware representation, similar to the inner `TYPE_…`
-part of runtime `(show)`, but without the `SYM_VARIABLE` wrapper. Unquoted names
+`(show ARG)` accepts literal operands, not unreduced expression trees. It
+returns a **string value** containing a type-aware representation, similar
+to the inner `TYPE_…` part of runtime `(show)`, but without the
+`SYM_VARIABLE` wrapper. Unquoted names
 are shown as `TYPE_NAME(NAME)`. Numbers preserve their exact original source
 spelling; strings are rendered with the same quoted/escaped representation used
 by the runtime value formatter.

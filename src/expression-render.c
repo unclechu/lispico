@@ -1,9 +1,11 @@
 #include <ctype.h>
 #include <float.h>
 #include <inttypes.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "expression-render.h"
+#include "macro-syntax.h"
 #include "number.h"
 #include "storage.h"
 #include "wipe-memory.h"
@@ -13,11 +15,18 @@
 typedef struct {
   const Interpreter *interpreter;
   FILE *stream;
+
+  char *buffer; // NULL during the sizing pass or stream rendering.
+  size_t capacity; // Exact text length allocated for the second pass.
+  size_t length;
+  bool macro_syntax; // Read temporary AST nodes instead of interpreter indices.
+
   char (*error)[ERR_MSG_SIZE];
+
   bool confetti;
   bool failed;
-  bool restricted; // Instruction operands already use restricted evaluation.
-  uint32_t remaining;
+  bool parse_time; // Instruction operands already use parse-time evaluation.
+  size_t remaining;
 } RenderContext;
 
 static bool render_fail(RenderContext *context, const char *message) {
@@ -27,18 +36,34 @@ static bool render_fail(RenderContext *context, const char *message) {
   return false;
 }
 
-static bool write_text(RenderContext *context, const char *text) {
+// The same renderer writes to a caller’s stream or a sized, owned string.
+// A NULL buffer and stream count bytes without retaining any output.
+static bool write_bytes(RenderContext *context, const char *text, size_t length) {
   if (context->failed) return false;
-  if (fputs(text, context->stream) == EOF)
-    return render_fail(context, "Unable to write rendered expressions");
+  if (context->stream != NULL) {
+    if (fwrite(text, 1u, length, context->stream) != length)
+      return render_fail(context, "Unable to write rendered expressions");
+    return true;
+  }
+  // Reserve one byte for the terminating NUL, and respect string length limits.
+  if (length > (UINT32_MAX - context->length) || length >= (SIZE_MAX - context->length))
+    return render_fail(context, "Rendered expression text is too long");
+  if (context->buffer != NULL) {
+    if (length > (context->capacity - context->length))
+      return render_fail(context, "Rendered expression length changed");
+    memcpy(context->buffer + context->length, text, length);
+  }
+  context->length += length;
   return true;
 }
 
+static bool write_text(RenderContext *context, const char *text) {
+  return write_bytes(context, text, strlen(text));
+}
+
 static bool write_byte(RenderContext *context, unsigned char byte) {
-  if (context->failed) return false;
-  if (fputc(byte, context->stream) == EOF)
-    return render_fail(context, "Unable to write rendered expressions");
-  return true;
+  char character = (char)byte;
+  return write_bytes(context, &character, 1u);
 }
 
 static bool indent(RenderContext *context, uint32_t depth) {
@@ -109,12 +134,12 @@ static bool string_fragment(RenderContext *context, const char *text, size_t len
 // An ordinary AST expression needs an explicit bridge to parse-time evaluation.
 // Instructions already evaluate their operands, so they need no wrapper.
 static bool begin_reconstruction(RenderContext *context) {
-  if (context->restricted) return true;
+  if (context->parse_time) return true;
   return write_text(context, context->confetti ? "descend {" : "(descend ");
 }
 
 static bool end_reconstruction(RenderContext *context) {
-  if (context->restricted) return true;
+  if (context->parse_time) return true;
   return write_byte(context, context->confetti ? '}' : ')');
 }
 
@@ -303,130 +328,174 @@ static bool render_number(
   return success;
 }
 
-static const Expression* expression_at(RenderContext *context, uint32_t index) {
-  if (index >= context->interpreter->expression_count) {
-    render_fail(context, "Invalid rendered expression index");
-    return NULL;
-  }
-  return &context->interpreter->storage.expressions[index];
+// A borrowed view of either AST representation. Only the reader knows where
+// the children, sibling links and literal bytes are stored; formatting below
+// is identical for parsed runtime expressions and temporary macro syntax.
+typedef union {
+  uint32_t index;
+  const MacroNode *syntax;
+} RenderReference;
+
+typedef struct {
+  uint32_t kind;
+  uint32_t data;
+  const char *text;
+  size_t length;
+  RenderReference first_child;
+  RenderReference next;
+} RenderNode;
+
+static bool has_node(const RenderContext *context, RenderReference reference) {
+  return context->macro_syntax ? reference.syntax != NULL : reference.index != EXPR_NONE;
 }
 
-static const ExpressionAllocation* expression_text(
-  RenderContext *context,
-  const Expression *expression
-) {
-  const ExpressionAllocation *text = get_expression_allocation(
-    context->interpreter,
-    expression->data
-  );
-  if (text == NULL || text->data == NULL || text->size <= text->length) {
-    render_fail(context, "Invalid rendered expression text allocation");
-    return NULL;
+static bool read_node(RenderContext *context, RenderReference reference, RenderNode *node) {
+  if (context->macro_syntax) {
+    const MacroNode *syntax = reference.syntax;
+    if (syntax == NULL) return render_fail(context, "Missing rendered syntax node");
+    *node = (RenderNode) {
+      .kind = syntax->kind,
+      .data = syntax->data,
+      .text = syntax->text,
+      .length = syntax->text_length,
+      .first_child = { .syntax = syntax->first_child },
+      .next = { .syntax = syntax->next },
+    };
+    if (node->kind == MACRO_NODE_RAW_LIST) node->kind = EXPR_LIST;
+    // Confetti’s implicit target quoting is a syntax-only wrapper. Render
+    // its name as the string that would be emitted by opaque expansion.
+    if (node->kind == MACRO_NODE_QUOTED_NAME) {
+      const MacroNode *name = syntax->first_child;
+      if (name == NULL || name->kind != EXPR_NAME)
+        return render_fail(context, "Invalid rendered quoted name");
+      node->kind = EXPR_STRING;
+      node->text = name->text;
+      node->length = name->text_length;
+    }
+  } else {
+    if (reference.index >= context->interpreter->expression_count)
+      return render_fail(context, "Invalid rendered expression index");
+    const Expression *expression = &context->interpreter->storage.expressions[reference.index];
+    *node = (RenderNode) {
+      .kind = expression->kind,
+      .data = expression->data,
+      .first_child = { .index = expression->first_child },
+      .next = { .index = expression->next },
+    };
+    if (node->kind == EXPR_NAME || node->kind == EXPR_STRING) {
+      const ExpressionAllocation *text = get_expression_allocation(
+        context->interpreter,
+        expression->data
+      );
+      if (text == NULL || text->data == NULL || text->size <= text->length)
+        return render_fail(context, "Invalid rendered expression text allocation");
+      node->text = text->data;
+      node->length = text->length;
+    }
   }
-  const char *data = text->data;
-  if (data[text->length] != '\0') {
-    render_fail(context, "Unterminated rendered expression text");
-    return NULL;
+  if (node->kind == EXPR_NAME || node->kind == EXPR_STRING) {
+    if (node->text == NULL || node->text[node->length] != '\0')
+      return render_fail(context, "Unterminated rendered expression text");
   }
-  return text;
+  return true;
 }
 
 static bool render_expression(
   RenderContext *context,
-  uint32_t index,
+  RenderReference reference,
   uint32_t depth,
   bool head
 );
 
 // A compact Lispico list is safe when all children are short, ordinary atoms.
 // Larger expressions retain their tree structure with one child per line.
-static bool compact_list(RenderContext *context, uint32_t first, uint32_t depth) {
+static bool compact_list(RenderContext *context, RenderReference first, uint32_t depth) {
   size_t width = ((size_t)depth * 2u) + 2u; // Indentation and both parentheses.
-  uint32_t remaining = context->interpreter->expression_count;
-  for (uint32_t index = first; index != EXPR_NONE;) {
+  size_t remaining = context->remaining;
+  for (RenderReference reference = first; has_node(context, reference);) {
     if (remaining == 0) return false;
     remaining--;
-    const Expression *child = expression_at(context, index);
-    if (child == NULL) return false;
-    if (child->kind == EXPR_LIST || child->kind == EXPR_ARRAY) return false;
-    if (child->kind == EXPR_I32) {
+    RenderNode child;
+    if (!read_node(context, reference, &child)) return false;
+    if (child.kind == EXPR_LIST || child.kind == EXPR_ARRAY) return false;
+    if (child.kind == EXPR_I32) {
       int32_t value = 0;
-      memcpy(&value, &child->data, sizeof(value));
+      memcpy(&value, &child.data, sizeof(value));
       if (value >= 0) return false;
     }
-    if (child->kind == EXPR_F32 && f32_requires_reconstruction(child->data)) return false;
-    if (child->kind == EXPR_NAME || child->kind == EXPR_STRING) {
-      const ExpressionAllocation *text = expression_text(context, child);
-      if (text == NULL || text->length > 60u) return false;
+    if (child.kind == EXPR_F32 && f32_requires_reconstruction(child.data)) return false;
+    if (child.kind == EXPR_NAME || child.kind == EXPR_STRING) {
+      if (child.length > 60u) return false;
       // Use a conservative estimate for escaping and reconstruction.
-      if (child->kind == EXPR_NAME) {
-        if (!bare_name(text->data, text->length) || parser_directive(text->data)) return false;
-        width += text->length + 1u;
+      if (child.kind == EXPR_NAME) {
+        if (!bare_name(child.text, child.length) || parser_directive(child.text)) return false;
+        width += child.length + 1u;
       } else {
-        width += ((size_t)text->length * 4u) + 3u;
+        width += ((size_t)child.length * 4u) + 3u;
       }
     } else width += 16u;
     if (width > 80u) return false;
-    index = child->next;
+    reference = child.next;
   }
   return true;
 }
 
 // Inline Confetti arguments cannot include operator atoms or reconstructed
 // expressions: either could change the translator’s call grouping.
-static bool compact_confetti_arguments(RenderContext *context, uint32_t first, uint32_t depth) {
+static bool compact_confetti_arguments(
+  RenderContext *context,
+  RenderReference first,
+  uint32_t depth
+) {
   if (!compact_list(context, first, depth)) return false;
-  for (uint32_t index = first; index != EXPR_NONE;) {
-    const Expression *item = expression_at(context, index);
-    if (item == NULL) return false;
-    if (item->kind == EXPR_NAME) {
-      const ExpressionAllocation *name = expression_text(context, item);
-      if (name == NULL || !confetti_plain_head(name->data, name->length)) return false;
-      const char *text = name->data;
-      if (strpbrk(text, "+*/<>=!%&|^~?") != NULL) return false;
+  for (RenderReference reference = first; has_node(context, reference);) {
+    RenderNode item;
+    if (!read_node(context, reference, &item)) return false;
+    if (item.kind == EXPR_NAME) {
+      if (!confetti_plain_head(item.text, item.length)) return false;
+      if (strpbrk(item.text, "+*/<>=!%&|^~?") != NULL) return false;
     }
-    index = item->next;
+    reference = item.next;
   }
   return true;
 }
 
-static bool render_list(RenderContext *context, const Expression *expression, uint32_t depth) {
-  uint32_t child = expression->first_child;
+static bool render_list(RenderContext *context, const RenderNode *expression, uint32_t depth) {
+  RenderReference child = expression->first_child;
   if (context->confetti) {
-    const Expression *first = child == EXPR_NONE ? NULL : expression_at(context, child);
-    if (context->failed) return false;
-    const ExpressionAllocation *name = NULL;
-    if (first != NULL && first->kind == EXPR_NAME) name = expression_text(context, first);
-    if (context->failed) return false;
-    bool plain = name != NULL && confetti_plain_head(name->data, name->length);
+    RenderNode first;
+    bool plain = false;
+    if (has_node(context, child)) {
+      if (!read_node(context, child, &first)) return false;
+      plain = first.kind == EXPR_NAME && confetti_plain_head(first.text, first.length);
+    }
     if (plain) {
       if (context->remaining == 0) return render_fail(context, "Cyclic expression tree");
       context->remaining--;
-      if (!write_text(context, name->data)) return false;
-      child = first->next;
-      if (child == EXPR_NONE) return true;
+      if (!write_text(context, first.text)) return false;
+      child = first.next;
+      if (!has_node(context, child)) return true;
       if (compact_confetti_arguments(context, child, depth + 1u)) {
-        while (child != EXPR_NONE) {
-          const Expression *item = expression_at(context, child);
-          if (item == NULL || !write_byte(context, ' ')) return false;
-          if (item->kind == EXPR_NAME) {
-            const ExpressionAllocation *text = expression_text(context, item);
-            if (context->remaining == 0 || text == NULL)
+        while (has_node(context, child)) {
+          RenderNode item;
+          if (!read_node(context, child, &item) || !write_byte(context, ' ')) return false;
+          if (item.kind == EXPR_NAME) {
+            if (context->remaining == 0)
               return render_fail(context, "Invalid expression tree");
             context->remaining--;
-            if (!write_text(context, text->data)) return false;
+            if (!write_text(context, item.text)) return false;
           } else if (!render_expression(context, child, depth, false)) return false;
-          child = item->next;
+          child = item.next;
         }
         return true;
       }
       if (!write_text(context, " {")) return false;
     } else if (!write_text(context, "expr {")) return false;
-    while (child != EXPR_NONE) {
-      const Expression *item = expression_at(context, child);
-      if (item == NULL || !line(context, depth + 1u)) return false;
+    while (has_node(context, child)) {
+      RenderNode item;
+      if (!read_node(context, child, &item) || !line(context, depth + 1u)) return false;
       if (!render_expression(context, child, depth + 1u, false)) return false;
-      child = item->next;
+      child = item.next;
     }
     return line(context, depth) && write_byte(context, '}');
   }
@@ -434,9 +503,9 @@ static bool render_list(RenderContext *context, const Expression *expression, ui
   bool compact = compact_list(context, child, depth);
   if (!write_byte(context, '(')) return false;
   bool first = true;
-  while (child != EXPR_NONE) {
-    const Expression *item = expression_at(context, child);
-    if (item == NULL) return false;
+  while (has_node(context, child)) {
+    RenderNode item;
+    if (!read_node(context, child, &item)) return false;
     if (!first) {
       if (compact) {
         if (!write_byte(context, ' ')) return false;
@@ -444,14 +513,14 @@ static bool render_list(RenderContext *context, const Expression *expression, ui
     }
     if (!render_expression(context, child, depth + 1u, first)) return false;
     first = false;
-    child = item->next;
+    child = item.next;
   }
   return write_byte(context, ')');
 }
 
 static bool render_expression(
   RenderContext *context,
-  uint32_t index,
+  RenderReference reference,
   uint32_t depth,
   bool head
 ) {
@@ -460,26 +529,98 @@ static bool render_expression(
   if (context->remaining == 0 || depth > PARSER_MAX_DEPTH)
     return render_fail(context, "Invalid expression tree depth or cycle");
   context->remaining--;
-  const Expression *expression = expression_at(context, index);
-  if (expression == NULL) return false;
-  switch (expression->kind) {
+  RenderNode expression;
+  if (!read_node(context, reference, &expression)) return false;
+  switch (expression.kind) {
     case EXPR_LIST:
-      return render_list(context, expression, depth);
+      return render_list(context, &expression, depth);
     case EXPR_NAME:
-    case EXPR_STRING: {
-      const ExpressionAllocation *text = expression_text(context, expression);
-      if (text == NULL) return false;
-      if (expression->kind == EXPR_NAME)
-        return render_name(context, text->data, text->length, depth, head);
-      return render_string(context, text->data, text->length, depth);
-    }
+      return render_name(context, expression.text, expression.length, depth, head);
+    case EXPR_STRING:
+      return render_string(context, expression.text, expression.length, depth);
     case EXPR_U32:
     case EXPR_I32:
     case EXPR_F32:
-      return render_number(context, expression->kind, expression->data, depth);
+      return render_number(context, expression.kind, expression.data, depth);
     default:
       return render_fail(context, "Expression kind has no source representation");
   }
+}
+
+// A stored sequence represents sibling expressions, not a call. Flatten its
+// top-level sequence wrappers, including empty ones, without executing any
+// parse-time functions or following additional names in the supplied AST.
+static bool render_macro_sequence(
+  RenderContext *context,
+  const MacroNode *node,
+  uint32_t depth,
+  bool *first
+) {
+  if (depth > PARSER_MAX_DEPTH)
+    return render_fail(context, "Invalid expression tree depth");
+  const MacroNode *head = node->first_child;
+  if (
+    node->kind == EXPR_LIST &&
+    head != NULL &&
+    head->kind == EXPR_NAME &&
+    strcmp(head->text, "seq") == 0
+  ) {
+    for (const MacroNode *child = head->next; child != NULL; child = child->next) {
+      if (!render_macro_sequence(context, child, depth + 1u, first)) return false;
+    }
+    return true;
+  }
+  if (!*first && !write_byte(context, context->confetti ? '\n' : ' ')) return false;
+  *first = false;
+  return render_expression(context, (RenderReference) { .syntax = node }, 0u, false);
+}
+
+bool render_macro_syntax(
+  const MacroNode *node,
+  ExpressionRenderer renderer,
+  char **text,
+  size_t *length,
+  char (*error)[ERR_MSG_SIZE]
+) {
+  RenderContext context = {
+    .error = error,
+    .macro_syntax = true,
+    .confetti = renderer == EXPRESSION_RENDER_CONFETTI,
+    .remaining = SIZE_MAX, // Parser-owned trees are acyclic; no runtime table to count.
+  };
+  if (error != NULL) (*error)[0] = '\0';
+  if (
+    node == NULL ||
+    text == NULL ||
+    length == NULL ||
+    (renderer != EXPRESSION_RENDER_LISPICO && renderer != EXPRESSION_RENDER_CONFETTI)
+  ) return render_fail(&context, "Invalid syntax rendering arguments");
+
+  // Count first, then allocate exactly the required size. This avoids growing
+  // buffers containing potentially sensitive source text and does not reserve
+  // any interpreter expression or runtime allocation slots.
+  bool first = true;
+  if (!render_macro_sequence(&context, node, 0u, &first)) return false;
+  size_t size = context.length + 1u; // Include the terminating NUL.
+  char *buffer = malloc(size);
+  if (buffer == NULL) return render_fail(&context, "Unable to allocate rendered syntax");
+  context.buffer = buffer;
+  context.capacity = context.length;
+  context.length = 0;
+  context.remaining = SIZE_MAX;
+  first = true;
+  if (
+    !render_macro_sequence(&context, node, 0u, &first) ||
+    context.length != context.capacity
+  ) {
+    wipe_memory(buffer, size);
+    free(buffer);
+    return render_fail(&context, "Unable to render syntax");
+  }
+  buffer[context.length] = '\0';
+  *text = buffer;
+  *length = context.length;
+  return true;
 }
 
 // Keep short instruction declarations on one line. Any operand needing a
@@ -574,7 +715,7 @@ bool render_expressions(
 
   // Preserve all collected instructions, including duplicates and include-once.
   if (metadata != NULL) {
-    context.restricted = true;
+    context.parse_time = true;
     size_t remaining = metadata->instructions_count;
     for (const ProgramInstruction *item = metadata->instructions; item != NULL; item = item->next) {
       if (remaining == 0 || item->name == NULL)
@@ -611,15 +752,16 @@ bool render_expressions(
     }
   }
 
-  context.restricted = false;
+  context.parse_time = false;
 
   // Index zero is the first surviving top-level expression of a nonempty parse.
-  uint32_t index = interpreter->expression_count == 0 ? EXPR_NONE : 0u;
-  while (index != EXPR_NONE) {
-    const Expression *expression = expression_at(&context, index);
-    if (expression == NULL) return false;
-    if (!render_expression(&context, index, 0u, false) || !write_byte(&context, '\n')) return false;
-    index = expression->next;
+  RenderReference reference = { .index = interpreter->expression_count == 0 ? EXPR_NONE : 0u };
+  while (has_node(&context, reference)) {
+    RenderNode expression;
+    if (!read_node(&context, reference, &expression)) return false;
+    if (!render_expression(&context, reference, 0u, false) || !write_byte(&context, '\n'))
+      return false;
+    reference = expression.next;
   }
   if (context.remaining != 0) return render_fail(&context, "Unreachable expression table entries");
   if (fflush(stream) == EOF || ferror(stream))

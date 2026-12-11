@@ -390,7 +390,7 @@ static bool transform_macro_literal(
         ? "(type) expects a scalar literal"
         : show
           ? "(show) expects a literal"
-          : "(stringify) expects a literal";
+          : "(stringify) expects a literal or expression";
 
   // Resolving the operand introduces another level of recursive
   // literal resolution, so increment the depth to enforce the
@@ -404,12 +404,31 @@ static bool transform_macro_literal(
     conversion ? MACRO_LITERAL_VALUE : MACRO_LITERAL_CLASSIFY_SYNTAX,
     &operand
   )) goto cleanup;
+  result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };
+
+  // Syntax inspection can return an unreduced list with no scalar spelling.
+  // Render it directly from the borrowed tree, without emitting expressions
+  // or evaluating any of its children. The result owns the rendered bytes.
+  if (
+    !conversion &&
+    !show &&
+    (operand.node.kind == EXPR_LIST || operand.node.kind == MACRO_NODE_RAW_LIST)
+  ) {
+    success = render_macro_syntax(
+      &operand.node,
+      parser->syntax_renderer,
+      &result->owned_text,
+      &result->node.text_length,
+      &message
+    );
+    if (success) result->node.text = result->owned_text;
+    else parser_fail(parser, message);
+    goto cleanup;
+  }
   if (operand.node.text == NULL) {
     parser_fail(parser, invalid);
     goto cleanup;
   }
-
-  result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };
 
   if (target_name) {
     if (operand.node.kind != EXPR_STRING) {

@@ -18,3 +18,15 @@ bool render_expressions(
   FILE *stream,
   char (*error)[ERR_MSG_SIZE]
 );
+
+// Render one borrowed parse-time AST fragment (a sequence may contain several
+// expressions). The caller owns the exact-sized NUL-terminated result and must
+// wipe and free it. The length excludes the NUL; failure leaves outputs intact.
+struct MacroNode;
+bool render_macro_syntax(
+  const struct MacroNode *node,
+  ExpressionRenderer renderer,
+  char **text,
+  size_t *length,
+  char (*error)[ERR_MSG_SIZE]
+);
