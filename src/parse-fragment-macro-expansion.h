@@ -328,6 +328,62 @@ static bool resolve_macro_argument_syntax(
   return true;
 }
 
+// All syntax inspectors resolve a directly authored name to its visible binding.
+// A name supplied by substitution or constructed explicitly is already syntax,
+// so it need not identify a visible binding.
+static bool inspect_macro_operand(
+  Parser *parser,
+  const MacroNode *argument,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const char *function,
+  const char *invalid_message,
+  MacroLiteral *result
+) {
+  if (
+    argument->kind == EXPR_NAME &&
+    !argument->literal_name &&
+    !argument->captured_argument
+  ) {
+    uint32_t kind = parse_time_kind(parser, bindings, argument->text);
+    const char *reason = NULL;
+    switch (kind) {
+      case SYM_EMPTY:
+        reason = "name is not defined";
+        break;
+      case SYM_NATIVE_FUNCTION:
+        reason = "can’t inspect parse-time function (use (kind-of))";
+        break;
+      case PARSE_TIME_MACRO_KIND:
+        reason = "can’t inspect bound macro (use (kind-of))";
+        break;
+      default:
+        break;
+    }
+    if (reason != NULL) {
+      char message[ERR_MSG_SIZE] = {0};
+      snprintf(message, sizeof(message), "(%s) %s", function, reason);
+      bool failed = parser_fail(parser, message);
+      wipe_memory(message, sizeof(message));
+      return failed;
+    }
+  }
+
+  // Preserve ordinary lists, but process explicit substitution and reduction
+  // wrappers. The resolver preserves the AST obtained from a visible binding.
+  return resolve_macro_literal_impl(
+    parser,
+    argument,
+    bindings,
+    depth,
+    invalid_message,
+    argument->kind == EXPR_LIST
+      ? MACRO_LITERAL_CLASSIFY_ARGUMENT
+      : MACRO_LITERAL_CLASSIFY_SYNTAX,
+    result
+  );
+}
+
 static bool transform_macro_literal(
   Parser *parser,
   const MacroNode *node,
@@ -393,26 +449,18 @@ static bool transform_macro_literal(
           ? "(show) expects a literal or expression"
           : "(stringify) expects a literal or expression";
 
-  // Like `type-of`, the text inspectors preserve directly authored lists.
-  // Only explicit reduction and substitution wrappers are processed.
-  // Names still use the ordinary binding lookup.
-  MacroLiteralMode mode =
-    conversion
-      ? MACRO_LITERAL_VALUE
-      : MACRO_LITERAL_CLASSIFY_SYNTAX;
-  if (!conversion && argument->kind == EXPR_LIST)
-    mode = MACRO_LITERAL_CLASSIFY_ARGUMENT;
-
-  // Resolving the operand introduces another level of recursive
-  // literal resolution, so increment the depth to enforce the
-  // parser’s recursion limit.
-  if (!resolve_macro_literal_impl(
+  // Value conversion reduces its operand; text inspection uses the same
+  // binding and syntax rules as `type-of`. Both introduce one recursion level.
+  if (conversion) {
+    if (!resolve_macro_literal(parser, argument, bindings, depth + 1u, invalid, &operand))
+      goto cleanup;
+  } else if (!inspect_macro_operand(
     parser,
     argument,
     bindings,
     depth + 1u,
+    name,
     invalid,
-    mode,
     &operand
   )) goto cleanup;
   result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };
@@ -945,29 +993,15 @@ static bool evaluate_macro_type_of(
   if (argument == NULL || argument->next != NULL)
     return parser_fail(parser, "(type-of) expects exactly one argument");
 
-  if (argument->kind == EXPR_NAME && !argument->literal_name && !argument->captured_argument) {
-    uint32_t kind = parse_time_kind(parser, bindings, argument->text);
-    switch (kind) {
-      case SYM_EMPTY:
-        return parser_fail(parser, "(type-of) name is not defined");
-      case SYM_NATIVE_FUNCTION:
-        return parser_fail(parser, "(type-of) can’t inspect parse-time function (use (kind-of))");
-      case PARSE_TIME_MACRO_KIND:
-        return parser_fail(parser, "(type-of) can’t inspect bound macro (use (kind-of))");
-      default:
-        break;
-    }
-  }
-
   MacroLiteral operand = {0};
   bool success = false;
-  if (!resolve_macro_literal_impl(
+  if (!inspect_macro_operand(
     parser,
     argument,
     bindings,
     depth + 1u,
+    "type-of",
     "Unsupported (type-of) operand",
-    argument->kind == EXPR_LIST ? MACRO_LITERAL_CLASSIFY_ARGUMENT : MACRO_LITERAL_CLASSIFY_SYNTAX,
     &operand
   )) goto cleanup;
 

@@ -4618,6 +4618,13 @@ the same syntax with its type. Arithmetic and other value-consuming
 functions reduce operands as needed; reduction does not change the stored
 AST.
 
+All three syntax inspectors resolve a directly referenced name to its
+visible binding, without further reduction. An unbound name, a macro or
+a native parse-time function causes a parse-time failure. A name already
+stored in a definition or supplied as a macro argument remains syntax,
+even if that name is unbound. Use `(descend (type name "foo"))` to construct
+an explicit name literal, or `kind-of` to inspect namespace bindings.
+
 Presence is separate from truth: `kind-of`, `when-defined`, and
 `when-not-defined` observe visible parse-time bindings, not their values. A
 definition containing `0` or `""` is still present. Numeric values may be tested
@@ -5660,7 +5667,8 @@ them into runtime storage.
 
 | Source syntax (or substituted argument) | Generated string literal                |
 | ---                                     | ---                                     |
-| `some-variable` (`EXPR_NAME`)           | `"some-variable"`                       |
+| `some-variable` (supplied `EXPR_NAME`)  | `"some-variable"`                       |
+| `some-variable` (unbound direct name)   | Parse-time failure                      |
 | `"some-variable"` (`EXPR_STRING`)       | `"some-variable"` (identity of value)   |
 | `1_000_000` (`u32`)                     | `"1_000_000"`                           |
 | `-1_000` (`i32`)                        | `"-1_000"`                              |
@@ -5739,20 +5747,22 @@ Expression trees use the same source renderer as `stringify`, enclosed in
 `TYPE_EXPR(…)`. Sequences render as sibling expressions without their
 `seq` wrapper, including the empty sequence.
 
-| Argument                   | Resulting string content                    |
-| ---                        | ---                                         |
-| `123_000`                  | `TYPE_U32(123_000)`                         |
-| `-1_000`                   | `TYPE_I32(-1_000)`                          |
-| `1.25e+3`                  | `TYPE_F32(1.25e+3)`                         |
-| `"foo"`                    | `TYPE_STRING("foo")`                        |
-| `foo`                      | `TYPE_NAME(foo)` (unbound or supplied name) |
-| `(type i32 123)`           | `TYPE_EXPR((type i32 123))`                 |
-| `(descend (type i32 123))` | `TYPE_I32(123)`                             |
-| `(+ 1 2)`                  | `TYPE_EXPR((+ 1 2))`                        |
-| `(descend (+ 1 2))`        | `TYPE_U32(3)`                               |
-| `(println "x")`            | `TYPE_EXPR((println "x"))`                  |
-| `(seq 1 2 3)`              | `TYPE_EXPR(1 2 3)`                          |
-| `(seq)`                    | `TYPE_EXPR()`                               |
+| Argument                      | Resulting string content    |
+| ---                           | ---                         |
+| `123_000`                     | `TYPE_U32(123_000)`         |
+| `-1_000`                      | `TYPE_I32(-1_000)`          |
+| `1.25e+3`                     | `TYPE_F32(1.25e+3)`         |
+| `"foo"`                       | `TYPE_STRING("foo")`        |
+| `foo` (unbound direct name)   | Parse-time failure          |
+| `foo` (supplied name AST)     | `TYPE_NAME(foo)`            |
+| `(descend (type name "foo"))` | `TYPE_NAME(foo)`            |
+| `(type i32 123)`              | `TYPE_EXPR((type i32 123))` |
+| `(descend (type i32 123))`    | `TYPE_I32(123)`             |
+| `(+ 1 2)`                     | `TYPE_EXPR((+ 1 2))`        |
+| `(descend (+ 1 2))`           | `TYPE_U32(3)`               |
+| `(println "x")`               | `TYPE_EXPR((println "x"))`  |
+| `(seq 1 2 3)`                 | `TYPE_EXPR(1 2 3)`          |
+| `(seq)`                       | `TYPE_EXPR()`               |
 
 Use `descend` to request reduction explicitly. Direct, stored and supplied
 expression trees follow the same inspection rules. The result can be used
