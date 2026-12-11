@@ -4521,7 +4521,8 @@ to handle the instruction when inspecting program metadata.
 
 ### Parse-time definitions and conditional expressions (implemented)
 
-Parse-time definitions provide one global namespace for parsing only.
+Parse-time definitions, macros, native parse-time functions and temporary
+macro arguments share a namespace independent of runtime symbols.
 `(define KEY [AST])` stores an unreduced AST fragment; `(undefine KEY)`
 removes it. Omitting the fragment is equivalent to storing the `u32` literal
 `1`. A definition can hold a literal, a name, an expression or a sequence.
@@ -4610,16 +4611,16 @@ String keys are not subject to the runtime symbol-name length limit.
 (descend (get (str "f" "oo"))) ; 123
 ```
 
-Syntax inspection (`type-is`, `type-is-not`, `stringify` and `show`)
+Syntax inspection (`type-of`, `stringify` and `show`)
 inspects stored or supplied AST without automatically reducing it. The
 latter two render literal values, not entire expression trees. Arithmetic
 and other value-consuming functions reduce operands as needed; reduction
 does not change the stored AST.
 
-Presence is separate from truth: `is-defined`, `not-defined`,
-`when-defined`, and `when-not-defined` test whether a definition exists, not
-its value. A definition containing `0` or `""` is still present. Numeric
-values may be tested for truth in parse-time boolean expressions.
+Presence is separate from truth: `kind-of`, `when-defined`, and
+`when-not-defined` observe visible parse-time bindings, not their values. A
+definition containing `0` or `""` is still present. Numeric values may be tested
+for truth in parse-time boolean expressions.
 
 ```lisp
 ; Run with `-DDEBUG=i32:42`.
@@ -4685,10 +4686,10 @@ unbalanced delimiters still fail parsing. Nesting conditions is allowed, and
 their flag-name arguments are parse-time expressions resolving to nonempty
 strings without embedded NUL bytes. Only the name is evaluated before
 selecting the branch. For example, `(when-defined (str "DE" "BUG") 42)`
-checks the global definition `DEBUG`. No implicit `(do)` scope is introduced.
-Conditional forms can appear anywhere `(include)` is accepted, including
-within another expression’s argument list. A condition can produce zero
-expressions when its branch is disabled or its body is empty.
+checks the visible parse-time binding `DEBUG`. No implicit `(do)` scope is
+introduced. Conditional forms can appear anywhere `(include)` is accepted,
+including within another expression’s argument list. A condition can produce
+zero expressions when its branch is disabled or its body is empty.
 
 When a conditional branch is selected, parser-owned instructions such as
 `(instruction "include-once")` and `(include)` are processed normally, and
@@ -4895,7 +4896,7 @@ emit zero or more expressions if it contains parse-time splicing. In a
 parse-time expression, `macro-get-arg` resolves the selected argument under
 the same rules as a named parameter, using the original caller’s bindings.
 This preserves numeric spelling for `stringify` and syntax classification
-for `type-is`. It does not evaluate arbitrary runtime calls.
+for `type-of`. It does not evaluate arbitrary runtime calls.
 
 ```lisp
 (macro "sum" (var-args "first")
@@ -5059,12 +5060,12 @@ binding or a definition remain invalid; use `type name "foo"` to explicitly
 produce a name or `stringify` to obtain its text.
 
 ```lisp
-(descend (is-defined "DEBUG"))
+(descend (!= (kind-of "DEBUG") empty-kind))
 (descend (> 10 2))
 ; Produces 1 (u32).
 (descend (type s (> 10 2)))
 ; Produces "1".
-(descend (or 1 (type-is unknown u32)))
+(descend (or 1 (== (type-of unknown) u32)))
 ; Produces 1 without resolving the second operand.
 ```
 
@@ -5115,7 +5116,7 @@ produce zero, one, or multiple siblings at **any expression-list position**.
 No rule requires a selected branch to yield exactly one expression.
 
 ```lisp
-(macro-if (is-defined "DEBUG")
+(macro-if (!= (kind-of "DEBUG") empty-kind)
   (seq
     (include "debug.lisp")
     (println "Debug mode"))
@@ -5124,7 +5125,7 @@ No rule requires a selected branch to yield exactly one expression.
     (println "Release mode")))
 
 (macro "choose-arguments" (args "value")
-  (macro-if (type-is value u32)
+  (macro-if (== (type-of value) u32)
     (seq 2 3)
     4))
 
@@ -5198,27 +5199,25 @@ All parse-time functions use the same evaluation context. The
 following functions return values during parsing; they do not implicitly emit
 expressions. Use `descend` to emit a value in ordinary source.
 
-| Internal parse-time function     | Meaning                                |
-| ---                              | ---                                    |
-| `(get KEY)`                      | Look up a name or string key.          |
-| `(is-defined KEY)`               | Test presence of a name or string key. |
-| `(not-defined KEY)`              | Test absence of a name or string key.  |
-| `(type TYPE VALUE)`              | Convert a literal to a resolved type.  |
-| `(bit-cast TYPE VALUE)`          | Reinterpret all 32 numeric bits.       |
-| `(type-is VALUE TYPE)`           | Test a literal or expression kind.     |
-| `(type-is-not VALUE TYPE)`       | Complement the type test.              |
-| `(stringify ARG)`                | Convert literal syntax to a string.    |
-| `(show ARG)`                     | Render a literal with its type.        |
-| `(str STRING-EXPR…)`             | Concatenate string expressions.        |
-| `(str-len STRING)`               | Byte count before the first NUL.       |
-| `(str-size STRING)`              | Full byte count, including NULs.       |
-| `(str-char STRING [INDEX])`      | Read a byte as a `u32`.                |
-| `(str-from-chars BYTE…)`         | Construct a string from u32 bytes.     |
-| `(str-slice STRING FROM LENGTH)` | Select an exact byte range.            |
-| `(str-take STRING N)`            | Select the first N bytes.              |
-| `(str-drop STRING N)`            | Skip the first N bytes.                |
-| `(env-var-has KEY)`              | Test environment variable presence.    |
-| `(env-var-read KEY [DEFAULT])`   | Read an environment string.            |
+| Internal parse-time function     | Meaning                                       |
+| ---                              | ---                                           |
+| `(get KEY)`                      | Look up a name or string key.                 |
+| `(kind-of KEY)`                  | Return the visible parse-time symbol kind.    |
+| `(type TYPE VALUE)`              | Convert a literal to a resolved type.         |
+| `(bit-cast TYPE VALUE)`          | Reinterpret all 32 numeric bits.              |
+| `(type-of AST)`                  | Return the type of an unreduced AST fragment. |
+| `(stringify ARG)`                | Convert literal syntax to a string.           |
+| `(show ARG)`                     | Render a literal with its type.               |
+| `(str STRING-EXPR…)`             | Concatenate string expressions.               |
+| `(str-len STRING)`               | Byte count before the first NUL.              |
+| `(str-size STRING)`              | Full byte count, including NULs.              |
+| `(str-char STRING [INDEX])`      | Read a byte as a `u32`.                       |
+| `(str-from-chars BYTE…)`         | Construct a string from u32 bytes.            |
+| `(str-slice STRING FROM LENGTH)` | Select an exact byte range.                   |
+| `(str-take STRING N)`            | Select the first N bytes.                     |
+| `(str-drop STRING N)`            | Skip the first N bytes.                       |
+| `(env-var-has KEY)`              | Test environment variable presence.           |
+| `(env-var-read KEY [DEFAULT])`   | Read an environment string.                   |
 
 The three string queries share their runtime counterparts’ implementations
 and return `u32` values. `str-len` counts bytes before the
@@ -5342,20 +5341,20 @@ runtime validation. Use `descend` to emit the result:
 including a definition reference. For example, `(descend (< 1 2))` emits
 `1`, whereas `(< 1 2)` alone remains a runtime call.
 
-Both definition predicates accept one dynamically resolved name or string key,
-like `get`. Keys must be nonempty and contain no NUL bytes. They test
-presence in the global definition context, not the truth of the stored value
-or the presence of a macro parameter.
-Both type predicates and `type` resolve their type operands normally,
-including encounter-order shadowing. All predicates produce `u32` booleans.
+`kind-of` accepts one expression resolving to a nonempty string without
+embedded NUL bytes. It returns the visible symbol kind, including temporary
+macro arguments. It does not accept a name literal; use `stringify` to
+convert name syntax to a string. `when-defined` and `when-not-defined`
+observe the same namespace. The result is independent of the stored value.
+`type-of` returns a `u32` AST type identifier, not a boolean.
 
 ```lisp
 (define "FLAG" (descend false))
-(+ 2 (descend (is-defined (str "FL" "AG")))) ; 3
-(descend (not-defined "FLAG")) ; 0
+(+ 2 (descend (!= (kind-of (str "FL" "AG")) empty-kind))) ; 3
+(descend (== (kind-of "FLAG") empty-kind)) ; 0
 (define "KEY" (descend (type name "FLAG")))
-(descend (is-defined KEY)) ; 1
-(descend (not-defined (type name "MISSING"))) ; 1
+(descend (!= (kind-of (stringify KEY)) empty-kind)) ; 1
+(descend (== (kind-of (stringify (type name "MISSING"))) empty-kind)) ; 1
 (define "TYPE" (descend i32))
 (descend (type TYPE 42))
 (descend (type (get "s") 42)) ; "42"
@@ -5365,16 +5364,20 @@ including encounter-order shadowing. All predicates produce `u32` booleans.
 
 The parser initially provides the following ordinary parse-time definitions:
 
-| Name    | `u32` value           |
-| ---     | ---:                  |
-| `u32`   | 1 (`TYPE_U32`)        |
-| `i32`   | 2 (`TYPE_I32`)        |
-| `f32`   | 3 (`TYPE_F32`)        |
-| `s`     | 4 (`TYPE_STRING`)     |
-| `name`  | 100 (parse-time only) |
-| `expr`  | 101 (classification)  |
-| `true`  | 1                     |
-| `false` | 0                     |
+| Name             | `u32` value               |
+| ---              | ---:                      |
+| `u32`            | 1 (`TYPE_U32`)            |
+| `i32`            | 2 (`TYPE_I32`)            |
+| `f32`            | 3 (`TYPE_F32`)            |
+| `s`              | 4 (`TYPE_STRING`)         |
+| `name`           | 100 (parse-time only)     |
+| `expr`           | 101 (classification)      |
+| `true`           | 1                         |
+| `false`          | 0                         |
+| `empty-kind`     | 0 (`SYM_EMPTY`)           |
+| `var-kind`       | 1 (`SYM_VARIABLE`)        |
+| `native-fn-kind` | 4 (`SYM_NATIVE_FUNCTION`) |
+| `macro-kind`     | 200 (parse-time only)     |
 
 The following eleven numeric constants are also initially defined, using
 exactly the same typed C values as runtime stdlib registration:
@@ -5393,42 +5396,52 @@ exactly the same typed C values as runtime stdlib registration:
 | `f32-true-min`     | `f32` | `FLT_TRUE_MIN` |
 | `f32-epsilon`      | `f32` | `FLT_EPSILON`  |
 
+Macros and definitions replace one another under the same name. `undefine`
+removes the global binding, including a macro or native parse-time function;
+an overridden initial binding does not reappear. Macro arguments shadow
+older global bindings, and newer global bindings shadow arguments until
+removed. An active macro invocation retains its original definition through
+its deferred operations, even when replaced or removed during expansion.
+
+All native parse-time functions have kind `native-fn-kind`. A standalone
+function such as `when-defined` or `macro` cannot be invoked in a parse-time
+value expression. Overriding a native function prevents invoking its
+original implementation. Runtime functions are independent of this namespace.
+
 CLI and host definitions override these initial values. Source `define`
 and `undefine` can replace or remove them; they are not reserved names.
-The type operand of `type-is` and `type-is-not` must resolve to a `u32`
-holding one of these six type numbers. The numeric identities do not change
-when a definition is overridden. `name` describes literal name syntax, not
-a runtime value; `expr` describes an expression list, including an empty
-list. It is a classification-only type, not a conversion target for `type`,
-a storable definition value or a CLI definition type. An unresolved bare
-value operand is raw name syntax. An ordinary unsupported runtime call is
-classified as `expr` and is never executed. There is no aggregate `number`
-type: combine the three numeric predicates with `or`. These definitions are
-independent of their runtime counterparts. To inspect a literal name such as
-`true` rather than its defined value, construct it with `(type name "true")`.
+`type-of` inspects the supplied or stored AST without reducing expression
+lists, even when they are valid parse-time expressions. A direct unbound
+name, macro or native parse-time function causes a parse-time failure; use
+`kind-of` to inspect symbol kinds. A bound AST containing a name remains
+`name` regardless of whether that name is defined. Explicit `descend`
+requests reduction. `expr` is an AST classification, not a conversion
+target or CLI definition type. Initial type identifiers are independent of
+their runtime counterparts. The numerical identifiers remain unchanged if
+their initial bindings are overridden.
 
 ```lisp
 (define "TYPE" (descend u32))
-(descend (type-is (< 123 321) TYPE)) ; 1
-(descend (type-is-not (< 123 321) 3)) ; 1
+(descend (== (type-of (descend (< 123 321))) TYPE)) ; 1
+(descend (!= (type-of (descend (< 123 321))) 3)) ; 1
 (arr-new "foo" (descend u32) 16)
 (define "ARR-TYPE" (descend u32))
 (arr-new "bar" (descend ARR-TYPE) 16)
 ```
 
-Type predicates reduce ordinary parse-time expressions, but inspect the
-stored or supplied AST kind for definitions, named macro arguments and
-`macro-get-arg`. A supplied bare name remains `name` even when defined; a
-stored expression remains `expr`. Explicit `descend` requests reduction.
-The same rule applies to forwarded arguments and captured AST fragments.
+`type-of` inspects the unreduced AST kind of expressions, definitions, named
+macro arguments and `macro-get-arg`. A supplied bare name remains `name` even
+when defined; a stored expression remains `expr`. Explicit `descend` requests
+reduction. The same rule applies to forwarded arguments and captured AST
+fragments.
 
 ```lisp
 (define "FOO" 42)
 (macro "inspect" (args "x")
-  (macro-assert (type-is x name))
+  (macro-assert (== (type-of x) name))
   (macro-assert (== (stringify x) "FOO"))
-  (macro-assert (type-is (macro-get-arg 0) name))
-  (macro-assert (type-is (descend x) u32)))
+  (macro-assert (== (type-of (macro-get-arg 0)) name))
+  (macro-assert (== (type-of (descend x)) u32)))
 (expand-macro "inspect" FOO)
 ```
 
@@ -5439,7 +5452,7 @@ Explicitly reducing it still fails.
 Both `(and)` and `(or)` evaluate left to right and **short-circuit**.
 As at runtime, numeric zero is false and nonzero is true; `(and)` with no
 arguments is true and `(or)` with no arguments is false.
-The remaining operands of `(and (is-defined "FEATURE") …)` are
+The remaining operands of `(and (!= (kind-of "FEATURE") empty-kind) …)` are
 not evaluated when `FEATURE` is absent.
 The same laziness applies to nested comparisons and transformations: only
 operands needed to determine the selected branch are evaluated.
@@ -5449,9 +5462,9 @@ operands needed to determine the selected branch are evaluated.
   (macro-if
     (and
       (or
-        (type-is arg1 u32)
-        (type-is arg1 i32))
-      (type-is arg2 s))
+        (== (type-of arg1) u32)
+        (== (type-of arg1) i32))
+      (== (type-of arg2) s))
     (seq (foo) (bar))
     (seq (baz) (bzz))))
 ```
@@ -5501,8 +5514,8 @@ ordering and name-versus-string comparisons. For example:
 (macro "check-name" (args "arg1" "arg2")
   (macro-if
     (and
-      (type-is arg1 name)
-      (type-is arg2 name)
+      (== (type-of arg1) name)
+      (== (type-of arg2) name)
       (== arg1 arg2))
     (println "Names are equal")))
 
@@ -5552,7 +5565,7 @@ contain no embedded NUL. The string is a symbol key, not source to reparse;
 keys such as `"a b"` and `"123"` work if defined through string-based symbol
 operations. The ordinary runtime name resolution rules apply, including
 undefined variables and reserved names such as `empty`. Generated names
-can also be passed through macro arguments, inspected by `type-is`,
+can also be passed through macro arguments, inspected by `type-of`,
 compared with other names, or emitted via `descend`. They are not a new
 runtime value type. Generating a name does not reparse it as a new
 parse-time operation.
@@ -5563,7 +5576,7 @@ formatting. By contrast, `(stringify 1_000_000)` produces
 numeric conversions: `(type i32 123)` must not collapse to an ordinary
 untyped source `123` (which would parse as `u32`) or survive as a runtime
 `(type i32 123)` call. Converted numeric literals retain their type through
-macro forwarding. The `type-is` predicate can inspect that type without
+macro forwarding. The `type-of` function can inspect that type without
 reparsing numeric text; the future binary compiler will need to preserve it.
 
 #### `(stringify)` and source-spelling preservation
@@ -5698,7 +5711,7 @@ An `error` in an unselected `macro-if` branch is not reached:
 
 ```lisp
 (macro "require-u32" (args "value")
-  (macro-if (type-is-not value u32)
+  (macro-if (!= (type-of value) u32)
     (error "Expected u32, received " (show value) ".")))
 
 ; Expanding require-u32 with -1_000 will fail while parsing:
@@ -5757,7 +5770,7 @@ the registration appeared inside an ordinary `do` or argument list.
   (descend (* temporary 2)))
 
 (expand-macro "calculate" 10 20)
-(macro-assert (not-defined "temporary"))
+(macro-assert (== (kind-of "temporary") empty-kind))
 ; Emits the literal 60 and removes the temporary definition.
 ```
 

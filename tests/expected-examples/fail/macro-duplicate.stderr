@@ -1,4 +1,0 @@
-[FAIL] Parsing failed: examples/fail/macro-duplicate.lisp:2:11: Macro is already defined
-1 | (macro "x" (args) 1)
-2 | (macro "x" (args) 2)
-  |           ↑

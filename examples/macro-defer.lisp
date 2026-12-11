@@ -6,4 +6,4 @@
   (println (descend (type s (* temporary 2)))))
 
 (expand-macro "calculate" 10 20)
-(macro-assert (not-defined "temporary"))
+(macro-assert (== (kind-of "temporary") empty-kind))

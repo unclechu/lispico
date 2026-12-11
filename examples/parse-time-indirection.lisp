@@ -10,4 +10,4 @@
   (println (descend (show foo))))
 (expand-macro "test" (descend (< 1 2)))
 (undefine key)
-(assert (descend (not-defined "some-name")))
+(assert (descend (== (kind-of "some-name") empty-kind)))

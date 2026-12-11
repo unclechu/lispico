@@ -782,8 +782,8 @@ static void check_saved_locals(Interpreter *interpreter, bool fail) {
 static const char metadata_source[] =
   "(macro \"variadic-clean\" (var-args \"prefix\") (macro-defer (macro-assert "
   "(== (macro-get-arg 1) \"owned\"))) (macro-assert (== argc 2)) "
-  "(macro-assert (type-is (macro-get-arg 1) expr)) "
-  "(macro-assert (type-is (descend (macro-get-arg 1)) s)) "
+  "(macro-assert (== (type-of (macro-get-arg 1)) expr)) "
+  "(macro-assert (== (type-of (descend (macro-get-arg 1))) s)) "
   "(macro-assert (== (str prefix (macro-get-arg 1)) \"xowned\"))) "
   "(expand-macro \"variadic-clean\" \"x\" (str \"own\" \"ed\")) "
   "(define \"LOOP-I\" 0) (macro-repeat 2 (define \"LOOP-TEXT\" (descend (str \"own\" \"ed\"))) "
@@ -1072,7 +1072,7 @@ int main(void) {
     {
       "(instruction \"partial\" \"secret\") (descend (str \"left\" \"right\"))\n"
       "(macro \"describe\" (args \"a\" \"b\") (error (str (stringify a) \": \"\n"
-      "(type s (and (type-is a u32) (> a b))) \" \" (show b))))\n"
+      "(type s (and (== (type-of a) u32) (> a b))) \" \" (show b))))\n"
       "(expand-macro \"describe\" 1_000 20)",
       "1_000: 1 TYPE_U32(20)"
     },
@@ -1088,8 +1088,8 @@ int main(void) {
     },
     {
       "(define \"KEY\" (descend (str \"tr\" \"ue\"))) "
-      "(macro-assert (is-defined KEY)) "
-      "(macro-assert (is-defined (type name KEY))) "
+      "(macro-assert (!= (kind-of KEY) empty-kind)) "
+      "(macro-assert (!= (kind-of (stringify (type name KEY))) empty-kind)) "
       "(descend (type (get (str \"K\" \"EY\")) 42))",
       "expects target type"
     },

@@ -430,6 +430,8 @@ typedef enum {
   PARSE_TIME_MACRO_GET_ARG,
 } ParseTimeForm;
 
+#include "parse-fragment-compile-time.h"
+
 static ParseTimeForm detect_parse_time_form(Parser *parser) {
   if (current_char(parser) != '(') return PARSE_TIME_NONE;
 
@@ -500,8 +502,6 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
 
   return PARSE_TIME_NONE;
 }
-
-#include "parse-fragment-compile-time.h"
 
 // Register the currently parsed file as include-once by device and inode.
 // The directive takes effect immediately, including for recursive includes.
@@ -620,7 +620,7 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
     "Parse-time flag name must be nonempty and contain no null bytes",
     &name
   )) return false;
-  bool selected = flag_is_defined(parser, name) == defined_case;
+  bool selected = (parse_time_kind(parser, NULL, name) != SYM_EMPTY) == defined_case;
   wipe_memory(name, strlen(name) + 1u); // +1 includes the terminating NUL.
   free(name);
   if (!skip_layout(parser)) return false;
@@ -1009,7 +1009,23 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   // Instructions, flag definitions and diagnostic forms do not count as source expressions.
   // Ordinary expressions and includes prevent a later include-once declaration
   // in this source file.
-  switch (detect_parse_time_form(parser)) {
+  ParseTimeForm form = detect_parse_time_form(parser);
+  if (form != PARSE_TIME_NONE) {
+    Parser probe = *parser;
+    advance(&probe);
+    if (!skip_layout(&probe)) return false;
+    size_t start = probe.position;
+    while (!is_atom_delimiter(&probe)) advance(&probe);
+    size_t length = probe.position - start;
+    // All structural function names fit in this buffer; retain the original
+    // parser position for diagnostics and specialized source parsing.
+    char name[sizeof("when-not-defined")] = {0};
+    if (length >= sizeof(name)) return parser_fail(parser, "Invalid parse-time function name");
+    memcpy(name, probe.source + start, length);
+    if (parse_time_kind(parser, NULL, name) != SYM_NATIVE_FUNCTION)
+      return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+  }
+  switch (form) {
     case PARSE_TIME_SEQ:
       return parse_seq(parser, result);
     case PARSE_TIME_EXPAND:

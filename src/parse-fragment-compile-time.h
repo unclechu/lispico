@@ -3,6 +3,7 @@
 
 #include "parse-fragment-definitions.h"
 #include "numeric-constants.h"
+#include "numeric-operations.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@ static const ParseTimeValue default_parse_time_value = {
 // `ValueType` entries. Reserve identifiers outside the runtime enumeration.
 #define PARSE_TIME_TYPE_NAME 100u
 #define PARSE_TIME_TYPE_EXPR 101u
+#define PARSE_TIME_MACRO_KIND 200u
 
 // Keep the binary value, not a decimal spelling. In particular, subnormal
 // constants and non-finite arithmetic results need not pass the source lexer.
@@ -73,6 +75,10 @@ static const ParseTimeValue* find_builtin_parse_time_definition(
     NUMERIC_CONSTANT_ENTRY("s", TYPE_U32, u32, TYPE_STRING)
     NUMERIC_CONSTANT_ENTRY("name", TYPE_U32, u32, PARSE_TIME_TYPE_NAME)
     NUMERIC_CONSTANT_ENTRY("expr", TYPE_U32, u32, PARSE_TIME_TYPE_EXPR)
+    NUMERIC_CONSTANT_ENTRY("empty-kind", TYPE_U32, u32, SYM_EMPTY)
+    NUMERIC_CONSTANT_ENTRY("var-kind", TYPE_U32, u32, SYM_VARIABLE)
+    NUMERIC_CONSTANT_ENTRY("native-fn-kind", TYPE_U32, u32, SYM_NATIVE_FUNCTION)
+    NUMERIC_CONSTANT_ENTRY("macro-kind", TYPE_U32, u32, PARSE_TIME_MACRO_KIND)
     NUMERIC_CONSTANT_ENTRY("true", TYPE_U32, u32, 1u)
     NUMERIC_CONSTANT_ENTRY("false", TYPE_U32, u32, 0u)
     NUMERIC_BOUNDARY_CONSTANTS(NUMERIC_CONSTANT_ENTRY)
@@ -109,6 +115,101 @@ static const ParseTimeValue* find_initial_definition(
   return value;
 }
 
+// The same initial namespace is used for introspection and invocation. A
+// structural function is recognized even where it cannot compute a value.
+typedef enum {
+  PARSE_NATIVE_NONE,
+  PARSE_NATIVE_VALUE,
+  PARSE_NATIVE_STRUCTURAL,
+  PARSE_NATIVE_BOTH,
+} ParseNativeCapability;
+
+static ParseNativeCapability parse_native_capability(const char *name) {
+  static const char *const structural[] = {
+    "seq",
+    "include",
+    "instruction",
+    "define",
+    "undefine",
+    "macro",
+    "expand-macro",
+    "macro-if",
+    "macro-repeat",
+    "macro-while",
+    "macro-defer",
+    "macro-assert",
+    "error",
+    "when-defined",
+    "when-not-defined",
+  };
+
+  static const char *const values[] = {
+    "str",
+    "str-from-chars",
+    "str-len",
+    "str-size",
+    "str-char",
+    "str-slice",
+    "str-take",
+    "str-drop",
+    "get",
+    "env-var-has",
+    "env-var-read",
+    "type-of",
+    "kind-of",
+    "type",
+    "show",
+    "stringify",
+    "and",
+    "or",
+    "==",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+  };
+
+  if (
+    strcmp(name, "descend") == 0 ||
+    strcmp(name, "expand") == 0 ||
+    strcmp(name, "macro-get-arg") == 0
+  ) return PARSE_NATIVE_BOTH;
+
+  for (
+    size_t i = 0;
+    i < (sizeof(structural) / sizeof(structural[0]));
+    i++
+  ) {
+    if (strcmp(name, structural[i]) == 0) return PARSE_NATIVE_STRUCTURAL;
+  }
+
+  for (
+    size_t i = 0;
+    i < (sizeof(values) / sizeof(values[0]));
+    i++
+  ) {
+    if (strcmp(name, values[i]) == 0) return PARSE_NATIVE_VALUE;
+  }
+
+  return find_numeric_function(name) != NULL ? PARSE_NATIVE_VALUE : PARSE_NATIVE_NONE;
+}
+
+static MacroDefinition* find_macro(const MacroContext *context, const char *name) {
+  for (
+    MacroDefinition *macro = context->first;
+    macro != NULL;
+    macro = macro->next
+  ) {
+    if (
+      macro->generation != 0 &&
+      !macro->retired &&
+      strcmp(macro->name, name) == 0
+    ) return macro;
+  }
+  return NULL;
+}
+
 // Find the source entry, including an explicit mask of an initial definition.
 static const SourceDefinition* find_source_definition(const Parser *parser, const char *name) {
   for (
@@ -123,6 +224,7 @@ static const SourceDefinition* find_source_definition(const Parser *parser, cons
 
 // A source override may replace an initial value or explicitly mask its presence.
 // A numeric zero or an empty string still constitutes a defined value.
+[[maybe_unused]]
 static const ParseTimeValue* find_unshadowed_initial_definition(
   const Parser *parser,
   const char *name,
@@ -133,11 +235,47 @@ static const ParseTimeValue* find_unshadowed_initial_definition(
   return find_initial_definition(parser->definitions, name, numeric);
 }
 
-static bool flag_is_defined(const Parser *parser, const char *name) {
+[[maybe_unused]]
+static bool parse_time_variable_is_defined(const Parser *parser, const char *name) {
   const SourceDefinition *definition = find_source_definition(parser, name);
   if (definition != NULL) return definition->defined;
   ParseTimeValue numeric = {0};
   return find_initial_definition(parser->definitions, name, &numeric) != NULL;
+}
+
+// Compare global and invocation-local bindings using their encounter order.
+// A tombstone masks initial entries but never masks an invocation’s argument.
+[[maybe_unused]]
+static uint32_t parse_time_kind(
+  const Parser *parser,
+  const MacroBinding *bindings,
+  const char *name
+) {
+  const SourceDefinition *definition = find_source_definition(parser, name);
+  const MacroDefinition *macro = find_macro(parser->macros, name);
+  for (
+    const MacroBinding *binding = bindings;
+    binding != NULL;
+    binding = binding->next
+  ) {
+    if (strcmp(binding->name, name) != 0) continue;
+    if (
+      (
+        definition == NULL ||
+        !definition->defined ||
+        definition->generation <= binding->generation
+      ) &&
+      (macro == NULL || macro->generation <= binding->generation)
+    ) return SYM_VARIABLE;
+    break;
+  }
+  if (macro != NULL) return PARSE_TIME_MACRO_KIND;
+  if (definition != NULL) return definition->defined ? SYM_VARIABLE : SYM_EMPTY;
+  ParseTimeValue numeric = {0};
+  if (find_initial_definition(parser->definitions, name, &numeric) != NULL)
+    return SYM_VARIABLE;
+  if (parse_native_capability(name) != PARSE_NATIVE_NONE) return SYM_NATIVE_FUNCTION;
+  return SYM_EMPTY;
 }
 
 static void free_macro_nodes(MacroNode *node) {
@@ -154,6 +292,66 @@ static void free_macro_nodes(MacroNode *node) {
   }
 }
 
+// Free the formal names stored for a declaration such as `(args "a" "b")`.
+static void free_macro_parameters(MacroParameter *parameter) {
+  while (parameter != NULL) {
+    MacroParameter *next = parameter->next;
+    if (parameter->name != NULL) {
+      wipe_memory(parameter->name, strlen(parameter->name) + 1u); // +1 for `\0`
+      free(parameter->name);
+    }
+    wipe_memory(parameter, sizeof(*parameter));
+    free(parameter);
+    parameter = next;
+  }
+}
+
+static void free_macro_definition(MacroDefinition *definition) {
+  free_macro_nodes(definition->body);
+  free_macro_parameters(definition->parameters);
+  if (definition->name != NULL) {
+    wipe_memory(definition->name, strlen(definition->name) + 1u); // +1 for `\0`.
+    free(definition->name);
+  }
+  wipe_memory(definition, sizeof(*definition));
+  free(definition);
+}
+
+[[maybe_unused]]
+static void free_macro_context(MacroContext *context) {
+  while (context->first != NULL) {
+    MacroDefinition *definition = context->first;
+    context->first = definition->next;
+    free_macro_definition(definition);
+  }
+  context->last = NULL;
+}
+
+// A replaced macro is invisible immediately, but its active invocations still
+// borrow its template and formal names until deferred expansion has finished.
+static void reclaim_retired_macros(MacroContext *context) {
+  MacroDefinition **link = &context->first;
+  context->last = NULL;
+  while (*link != NULL) {
+    MacroDefinition *definition = *link;
+    if (definition->retired && definition->active_count == 0) {
+      *link = definition->next;
+      free_macro_definition(definition);
+    } else {
+      context->last = definition;
+      link = &definition->next;
+    }
+  }
+}
+
+static void retire_macro(Parser *parser, const char *name) {
+  MacroDefinition *definition = find_macro(parser->macros, name);
+  if (definition != NULL) {
+    definition->retired = true;
+    reclaim_retired_macros(parser->macros);
+  }
+}
+
 static void free_source_definition(SourceDefinition *definition) {
   // Wipe the syntax tree and the inline name before releasing their storage.
   free_macro_nodes(definition->syntax);
@@ -164,18 +362,32 @@ static void free_source_definition(SourceDefinition *definition) {
 // A NULL AST means `undefine`. A successful call takes ownership of syntax.
 // Prepare the replacement before releasing the previous definition, since the
 // key may borrow its text and the initializer may reference its AST.
+[[maybe_unused]]
 static bool set_parse_time_definition(
   Parser *parser,
   const char *name,
   size_t length,
-  MacroNode *syntax
+  MacroNode *syntax,
+  bool registering_macro
 ) {
   if (length == 0 || strlen(name) != length)
     return parser_fail(parser, "Parse-time flag name must be nonempty and contain no null bytes");
-  if (name[0] == '-')
-    return parser_fail(parser, "Parse-time flag name cannot start with a dash");
-  if (strchr(name, '=') != NULL)
-    return parser_fail(parser, "Parse-time definition name cannot contain '='");
+  ParseTimeValue numeric = {0};
+  const ParseTimeValue *initial = find_initial_definition(parser->definitions, name, &numeric);
+  bool existing_key = (
+    initial != NULL ||
+    find_source_definition(parser, name) != NULL ||
+    find_macro(parser->macros, name) != NULL ||
+    parse_native_capability(name) != PARSE_NATIVE_NONE
+  );
+  // Retain the source flag-key restrictions for new variables. A macro can
+  // use any nonempty NUL-free key, and existing keys can always be replaced.
+  if (!registering_macro && !existing_key) {
+    if (name[0] == '-')
+      return parser_fail(parser, "Parse-time flag name cannot start with a dash");
+    if (strchr(name, '=') != NULL)
+      return parser_fail(parser, "Parse-time definition name cannot contain “=”");
+  }
 
   // Find the link to the current override so replacing or unlinking it needs
   // no second traversal.
@@ -184,8 +396,6 @@ static bool set_parse_time_definition(
   while (*link != NULL && strcmp((*link)->name, name) != 0)
     link = &(*link)->next;
   SourceDefinition *previous = *link;
-  ParseTimeValue numeric = {0};
-  const ParseTimeValue *initial = find_initial_definition(context, name, &numeric);
 
   // Every successful `define` establishes a new binding order, even when
   // the AST is identical to the previous or initial definition.
@@ -194,7 +404,8 @@ static bool set_parse_time_definition(
 
   // An absent initial name needs no tombstone. Removing a source definition
   // also reveals any macro parameter it previously shadowed.
-  if (syntax == NULL && initial == NULL) {
+  if (syntax == NULL && initial == NULL && parse_native_capability(name) == PARSE_NATIVE_NONE) {
+    retire_macro(parser, name);
     if (previous != NULL) {
       *link = previous->next;
       free_source_definition(previous);
@@ -219,13 +430,34 @@ static bool set_parse_time_definition(
     context->generation++;
     definition->generation = context->generation;
   }
+  retire_macro(parser, name);
   *link = definition;
   if (previous != NULL) free_source_definition(previous);
   return true;
 }
 
+// Publish only a complete template. Removing the previous global binding
+// also installs a tombstone if the name originally belonged to the host or
+// a native function, so undefining the replacement never resurrects it.
+[[maybe_unused]]
+static bool publish_macro(Parser *parser, MacroDefinition *definition) {
+  if (parser->definitions->generation >= UINT64_MAX)
+    return parser_fail(parser, "Parse-time definition order exhausted");
+  if (!set_parse_time_definition(
+    parser,
+    definition->name,
+    strlen(definition->name),
+    NULL,
+    true
+  )) return false;
+  parser->definitions->generation++;
+  definition->generation = parser->definitions->generation;
+  return true;
+}
+
 // Release parser-owned overrides on either success or failure. A second parse
 // starts with the initial and host definitions and no source overrides.
+[[maybe_unused]]
 static void free_source_definitions(ParseTimeDefinitionContext *context) {
   while (context->source != NULL) {
     SourceDefinition *definition = context->source;
@@ -233,11 +465,3 @@ static void free_source_definitions(ParseTimeDefinitionContext *context) {
     free_source_definition(definition);
   }
 }
-
-// A hack to suppress warnings about unused `static`s.
-#ifndef PARSE_IMPLEMENTATION
-typeof(&set_parse_time_definition) set_parse_time_definition_ref = &set_parse_time_definition;
-typeof(&free_source_definitions) free_source_definitions_ref = &free_source_definitions;
-typeof(&flag_is_defined) flag_is_defined_ref = &flag_is_defined;
-typeof(&find_unshadowed_initial_definition) find_unshadowed_initial_definition_ref = &find_unshadowed_initial_definition;
-#endif

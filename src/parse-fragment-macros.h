@@ -183,6 +183,7 @@ static bool parse_macro_name(Parser *parser, char **name) {
 // The definition is registered for later expansions, but emits no runtime
 // expression. A body can be empty, but an argument declaration is required,
 // either `(args …)` or `(var-args …)`.
+[[maybe_unused]]
 static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
   ExpressionSourceLocation location = macro_source_location(parser);
   advance(parser); // `(`
@@ -208,8 +209,6 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
     "Macro name must be nonempty and contain no null bytes",
     &definition->name
   )) return false;
-  if (find_macro(parser->macros, definition->name) != definition)
-    return parser_fail(parser, "Macro is already defined");
 
   if (!skip_layout(parser)) return false;
 
@@ -275,7 +274,7 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
     if (current_char(parser) == ')') {
       advance(parser);
       *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
-      return true;
+      return publish_macro(parser, definition);
     }
     MacroNode *node = NULL;
     if (!parse_macro_node(parser, &node)) {
@@ -294,6 +293,7 @@ static bool parse_macro_definition(Parser *parser, ParsedExpressions *result) {
 // Parse a source-level call such as `(expand-macro "foo" 20 (+ 1 2))`.
 // Resolve `foo`, collect the two actual arguments as raw ASTs, then expand
 // the template in their context. The call itself has no runtime expression.
+[[maybe_unused]]
 static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
   ExpressionSourceLocation call_location = macro_source_location(parser);
   Parser call_parser = *parser;
@@ -312,7 +312,7 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     "Macro name must be nonempty and contain no null bytes",
     &name
   )) return false;
-  const MacroDefinition *definition = find_macro(parser->macros, name);
+  MacroDefinition *definition = find_macro(parser->macros, name);
   wipe_memory(name, strlen(name) + 1u); // +1 to include `\0`
   free(name);
   if (definition == NULL)
@@ -372,6 +372,7 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
 // syntax. Restricted operands must not emit ordinary calls or apply parse-time
 // effects before the shared resolver has decided whether they are supported
 // or reached.
+[[maybe_unused]]
 static bool parse_literal_form(Parser *parser, ParsedExpressions *result) {
   Parser site = *parser;
   MacroNode *node = NULL;
@@ -385,10 +386,3 @@ static bool parse_literal_form(Parser *parser, ParsedExpressions *result) {
   free_macro_nodes(node);
   return success;
 }
-
-// A hack to suppress warnings about unused `static`s.
-#ifndef PARSE_IMPLEMENTATION
-typeof(&parse_macro_definition) parse_macro_definition_ref = &parse_macro_definition;
-typeof(&parse_macro_expansion) parse_macro_expansion_ref = &parse_macro_expansion;
-typeof(&parse_literal_form) parse_literal_form_ref = &parse_literal_form;
-#endif

@@ -48,39 +48,6 @@ PARSE_PRIVATE bool allocate_text(Parser *parser, const char *text, size_t length
 
 #undef PARSE_PRIVATE
 
-// Free the formal names stored for a declaration such as `(args "a" "b")`.
-static void free_macro_parameters(MacroParameter *parameter) {
-  while (parameter != NULL) {
-    MacroParameter *next = parameter->next;
-    if (parameter->name != NULL) {
-      wipe_memory(parameter->name, strlen(parameter->name) + 1u); // +1 for `\0`
-      free(parameter->name);
-    }
-    wipe_memory(parameter, sizeof(*parameter));
-    free(parameter);
-    parameter = next;
-  }
-}
-
-// Release all stored `(macro …)` definitions after the parse. Emitted runtime
-// expressions have their own storage and do not depend on these templates.
-static void free_macro_context(MacroContext *context) {
-  MacroDefinition *definition = context->first;
-  while (definition != NULL) {
-    MacroDefinition *next = definition->next;
-    free_macro_nodes(definition->body);
-    free_macro_parameters(definition->parameters);
-    if (definition->name != NULL) {
-      wipe_memory(definition->name, strlen(definition->name) + 1u); // +1 for `\0`
-      free(definition->name);
-    }
-    wipe_memory(definition, sizeof(*definition));
-    free(definition);
-    definition = next;
-  }
-  *context = (MacroContext) {0};
-}
-
 // Copy a macro name, parameter name or node text into independent owned storage.
 // For a literal `"hello"`, the five decoded bytes are copied, followed by `\0`.
 // This also allows templates to outlive the source buffers of included files.
@@ -110,20 +77,6 @@ static ExpressionSourceLocation macro_source_location(const Parser *parser) {
   };
 }
 
-// Look up the literal name `foo` from `(expand-macro "foo" …)` in the
-// parse-local registry. Ordinary runtime names are not looked up here.
-static const MacroDefinition* find_macro(
-  const MacroContext *context,
-  const char *name
-) {
-  const MacroDefinition *macro = context->first;
-  while (macro != NULL) {
-    if (strcmp(macro->name, name) == 0) return macro;
-    macro = macro->next;
-  }
-  return NULL;
-}
-
 // Find the actual argument for an unquoted formal name. For bindings
 // `a` -> `20` and `b` -> `(+ 1 2)`, looking up `b` returns the list AST.
 static const MacroBinding* find_macro_binding(
@@ -146,6 +99,9 @@ static const MacroBinding* find_visible_macro_binding(
 ) {
   const MacroBinding *binding = find_macro_binding(bindings, name);
   const SourceDefinition *definition = find_source_definition(parser, name);
+  const MacroDefinition *macro = find_macro(parser->macros, name);
+  if (binding != NULL && macro != NULL && macro->generation > binding->generation)
+    return NULL;
   if (
     binding != NULL &&
     definition != NULL &&
@@ -348,6 +304,8 @@ static bool resolve_macro_argument_syntax(
       &head
     )) return false;
     if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "macro-get-arg") == 0) {
+      if (parse_time_kind(parser, bindings, "macro-get-arg") != SYM_NATIVE_FUNCTION)
+        return parser_fail(parser, "Attempt to call a non-function parse-time binding");
       const MacroNode *argument = NULL;
       const MacroBinding *argument_bindings = NULL;
       if (!select_macro_argument(
@@ -636,7 +594,7 @@ static bool resolve_condition_operand(
     node != NULL &&
     node->kind == EXPR_NAME &&
     find_macro_binding(bindings, node->text) == NULL &&
-    !flag_is_defined(parser, node->text)
+    !parse_time_variable_is_defined(parser, node->text)
   ) return parser_fail(parser, "Unbound macro parameter or undefined parse-time name");
 
   return resolve_macro_literal(
@@ -785,60 +743,47 @@ static bool evaluate_macro_comparison(
     return success;
 }
 
-static bool evaluate_macro_definition_predicate(
+static bool resolve_definition_value(
+  Parser *parser,
+  const MacroNode *source,
+  const ParseTimeValue *value,
+  MacroLiteral *result
+);
+
+static bool evaluate_macro_kind_of(
   Parser *parser,
   const MacroNode *node,
   const MacroBinding *bindings,
   uint32_t depth,
-  bool negate,
   MacroLiteral *result
 ) {
   const MacroNode *argument = node->first_child->next;
   if (argument == NULL || argument->next != NULL)
-    return parser_fail(parser, "Definition predicate expects exactly one parse-time expression");
+    return parser_fail(parser, "(kind-of) expects exactly one string key");
 
   MacroLiteral key = {0};
   bool success = false;
-
-  // Resolve the key expression one recursive level below the predicate.
-  // Like `(get)`, accept both name and string literals as lookup keys.
-  if (!resolve_macro_literal_impl(
+  if (!resolve_macro_literal(
     parser,
     argument,
     bindings,
     depth + 1u,
-    "Definition predicate expects a name or string value",
-    MACRO_LITERAL_CLASSIFY_SYNTAX,
+    "(kind-of) expects a string key",
     &key
   )) goto cleanup;
-  if (key.node.kind == EXPR_LIST || key.node.kind == MACRO_NODE_RAW_LIST) {
-    clean_macro_literal(&key);
-    if (!resolve_macro_literal(
-      parser,
-      argument,
-      bindings,
-      depth + 1u,
-      "Definition predicate expects a name or string value",
-      &key
-    )) goto cleanup;
-  }
-  if (key.node.kind != EXPR_NAME && key.node.kind != EXPR_STRING) {
-    parser_fail(parser, "Definition predicate expects a name or string value");
+  if (key.node.kind != EXPR_STRING) {
+    parser_fail(parser, "(kind-of) expects a string key");
     goto cleanup;
   }
-
-  // The definition lookup uses NUL-terminated keys, so reject empty keys
-  // and embedded NUL bytes rather than looking up a truncated key.
   if (key.node.text_length == 0 || memchr(key.node.text, '\0', key.node.text_length) != NULL) {
-    parser_fail(parser, "Definition predicate key must be nonempty and contain no NUL bytes");
+    parser_fail(parser, "(kind-of) key must be nonempty and contain no NUL bytes");
     goto cleanup;
   }
-
-  // Test global definition presence, not the presence of a macro binding
-  // or the truth value of the definition itself.
-  bool present = flag_is_defined(parser, key.node.text);
-  set_macro_boolean(result, node, negate ? !present : present);
-  success = true;
+  ParseTimeValue value = {
+    .kind = EXPR_U32,
+    .data = parse_time_kind(parser, bindings, key.node.text),
+  };
+  success = resolve_definition_value(parser, node, &value, result);
   goto cleanup;
 
   cleanup:
@@ -947,77 +892,63 @@ static bool evaluate_macro_environment_variable(
     return success;
 }
 
-// Resolve both operands in the ordinary encounter-ordered value environment.
-// Classify ordinary parse-time expressions by their resulting type, but
-// preserve supplied expression lists unless explicitly descended.
-static bool evaluate_macro_type_predicate(
+// Inspect one AST fragment. Only explicit reduction/substitution wrappers
+// are executed here; even a directly authored arithmetic list is syntax.
+static bool evaluate_macro_type_of(
   Parser *parser,
   const MacroNode *node,
   const MacroBinding *bindings,
   uint32_t depth,
-  bool negate,
   MacroLiteral *result
 ) {
   const MacroNode *argument = node->first_child->next;
-  if (argument == NULL || argument->next == NULL || argument->next->next != NULL)
-    return parser_fail(parser, "Macro type predicate expects exactly two arguments");
+  if (argument == NULL || argument->next != NULL)
+    return parser_fail(parser, "(type-of) expects exactly one argument");
+
+  if (argument->kind == EXPR_NAME && !argument->literal_name && !argument->captured_argument) {
+    uint32_t kind = parse_time_kind(parser, bindings, argument->text);
+    switch (kind) {
+      case SYM_EMPTY:
+        return parser_fail(parser, "(type-of) name is not defined");
+      case SYM_NATIVE_FUNCTION:
+        return parser_fail(parser, "(type-of) can’t inspect parse-time function (use (kind-of))");
+      case PARSE_TIME_MACRO_KIND:
+        return parser_fail(parser, "(type-of) can’t inspect bound macro (use (kind-of))");
+      default:
+        break;
+    }
+  }
 
   MacroLiteral operand = {0};
-  MacroLiteral type = {0};
   bool success = false;
-  // Each operand is one level below the predicate. The value operand permits
-  // raw call syntax for classification, but the type must resolve to a literal.
   if (!resolve_macro_literal_impl(
     parser,
     argument,
     bindings,
     depth + 1u,
-    "Unsupported macro type predicate operand",
-    MACRO_LITERAL_CLASSIFY_SYNTAX,
+    "Unsupported (type-of) operand",
+    argument->kind == EXPR_LIST ? MACRO_LITERAL_CLASSIFY_ARGUMENT : MACRO_LITERAL_CLASSIFY_SYNTAX,
     &operand
   )) goto cleanup;
-  if (!resolve_macro_literal(
-    parser,
-    argument->next,
-    bindings,
-    depth + 1u,
-    "Macro type predicate expects a u32 type identifier",
-    &type
-  )) goto cleanup;
 
-  // Type identifiers are ordinary u32 values, not reserved source names.
-  // Map type numbers to their corresponding expression kinds.
-  if (type.node.kind != EXPR_U32) {
-    parser_fail(parser, "Macro type predicate expects a u32 type identifier");
-    goto cleanup;
-  }
-  uint32_t kind;
-  switch (type.node.data) {
-    case TYPE_U32: kind = EXPR_U32; break;
-    case TYPE_I32: kind = EXPR_I32; break;
-    case TYPE_F32: kind = EXPR_F32; break;
-    case TYPE_STRING: kind = EXPR_STRING; break;
-    case PARSE_TIME_TYPE_NAME: kind = EXPR_NAME; break;
-    case PARSE_TIME_TYPE_EXPR: kind = EXPR_LIST; break;
+  ParseTimeValue value = { .kind = EXPR_U32 };
+  switch (operand.node.kind) {
+    case EXPR_U32: value.data = TYPE_U32; break;
+    case EXPR_I32: value.data = TYPE_I32; break;
+    case EXPR_F32: value.data = TYPE_F32; break;
+    case EXPR_STRING: value.data = TYPE_STRING; break;
+    case EXPR_NAME: value.data = PARSE_TIME_TYPE_NAME; break;
+    case EXPR_LIST:
+    case MACRO_NODE_RAW_LIST: value.data = PARSE_TIME_TYPE_EXPR; break;
     default:
-      parser_fail(parser, "Unknown macro type predicate type identifier");
+      parser_fail(parser, "Unsupported (type-of) operand");
       goto cleanup;
   }
-
-  // Confetti’s raw list helper constructs the same final expression kind
-  // as a Lispico list, without interpreting the head as a directive.
-  uint32_t operand_kind =
-    operand.node.kind == MACRO_NODE_RAW_LIST
-      ? EXPR_LIST
-      : operand.node.kind;
-  bool matches = operand_kind == kind;
-  set_macro_boolean(result, node, negate ? !matches : matches);
-  success = true;
+  success = resolve_definition_value(parser, node, &value, result);
   goto cleanup;
 
   cleanup:
     clean_macro_literal(&operand);
-    clean_macro_literal(&type);
     return success;
 }
 
@@ -1483,7 +1414,7 @@ static bool get_macro_value(
   reference.location = node->location;
   if (
     find_visible_macro_binding(parser, bindings, reference.text) == NULL &&
-    !flag_is_defined(parser, reference.text)
+    !parse_time_variable_is_defined(parser, reference.text)
   ) {
     parser_fail(parser, "(get) references an undefined parse-time name");
     goto cleanup;
@@ -1555,6 +1486,14 @@ static bool resolve_macro_literal_impl(
       return true;
     }
 
+    uint32_t visible_kind = parse_time_kind(parser, bindings, node->text);
+    if (visible_kind == PARSE_TIME_MACRO_KIND || visible_kind == SYM_NATIVE_FUNCTION) {
+      if (mode != MACRO_LITERAL_VALUE) {
+        result->node = *node;
+        return true;
+      }
+      return parser_fail(parser, invalid_message);
+    }
     const SourceDefinition *definition = find_source_definition(parser, node->text);
     if (definition != NULL && definition->defined && definition->syntax != NULL) {
       if (mode != MACRO_LITERAL_VALUE) {
@@ -1607,6 +1546,14 @@ static bool resolve_macro_literal_impl(
       }
     }
 
+    const MacroNode *original_head = node->first_child;
+    if (
+      original_head != NULL &&
+      original_head->kind == EXPR_NAME &&
+      parse_native_capability(original_head->text) != PARSE_NATIVE_NONE &&
+      parse_time_kind(parser, bindings, original_head->text) != SYM_NATIVE_FUNCTION
+    ) return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+
     const MacroNode *head = NULL;
     if (!resolve_macro_argument_syntax(
       parser,
@@ -1625,6 +1572,41 @@ static bool resolve_macro_literal_impl(
       ) {
         result->node = *node;
         return true;
+      }
+      // Check the namespace before dispatching a native implementation. A
+      // substituted function-name argument may designate a native function,
+      // but an overridden native name must never reach its old implementation.
+      const MacroNode *original = node->first_child;
+      const char *lookup_name = name;
+      if (
+        original != NULL &&
+        original->kind == EXPR_NAME &&
+        parse_native_capability(original->text) != PARSE_NATIVE_NONE
+      ) lookup_name = original->text;
+      uint32_t kind = parse_time_kind(parser, bindings, lookup_name);
+      ParseNativeCapability capability = parse_native_capability(name);
+      if (
+        kind != SYM_NATIVE_FUNCTION &&
+        (kind != SYM_EMPTY || capability != PARSE_NATIVE_NONE) &&
+        (mode == MACRO_LITERAL_VALUE || capability != PARSE_NATIVE_NONE)
+      ) {
+        char message[ERR_MSG_SIZE] = {0};
+        snprintf(message, sizeof(message), "(%s) is not a parse-time function", lookup_name);
+        bool failed = parser_fail(parser, message);
+        wipe_memory(message, sizeof(message));
+        return failed;
+      }
+      if (kind == SYM_NATIVE_FUNCTION && capability == PARSE_NATIVE_STRUCTURAL) {
+        char message[ERR_MSG_SIZE] = {0};
+        snprintf(
+          message,
+          sizeof(message),
+          "(%s) is not intended to be used inside parse-time expressions",
+          name
+        );
+        bool failed = parser_fail(parser, message);
+        wipe_memory(message, sizeof(message));
+        return failed;
       }
       if (strcmp(name, "macro-get-arg") == 0) {
         const MacroNode *argument = NULL;
@@ -1657,7 +1639,7 @@ static bool resolve_macro_literal_impl(
           return parser_fail(parser, "(expand) expects exactly one bound name");
         if (
           find_visible_macro_binding(parser, bindings, argument->text) == NULL &&
-          !flag_is_defined(parser, argument->text)
+          !parse_time_variable_is_defined(parser, argument->text)
         )
           return parser_fail(parser, "(expand) references an undefined parse-time name");
         return resolve_macro_literal_impl(
@@ -1703,24 +1685,10 @@ static bool resolve_macro_literal_impl(
           strcmp(name, "env-var-read") == 0,
           result
         );
-      if (strcmp(name, "type-is") == 0 || strcmp(name, "type-is-not") == 0)
-        return evaluate_macro_type_predicate(
-          parser,
-          node,
-          bindings,
-          depth,
-          strcmp(name, "type-is-not") == 0,
-          result
-        );
-      if (strcmp(name, "is-defined") == 0 || strcmp(name, "not-defined") == 0)
-        return evaluate_macro_definition_predicate(
-          parser,
-          node,
-          bindings,
-          depth,
-          strcmp(name, "not-defined") == 0,
-          result
-        );
+      if (strcmp(name, "type-of") == 0)
+        return evaluate_macro_type_of(parser, node, bindings, depth, result);
+      if (strcmp(name, "kind-of") == 0)
+        return evaluate_macro_kind_of(parser, node, bindings, depth, result);
       if (
         strcmp(name, "type") == 0 ||
         strcmp(name, "show") == 0 ||
@@ -2081,7 +2049,11 @@ static bool clone_macro_syntax(
       const MacroBinding *binding = find_visible_macro_binding(parser, bindings, source->text);
       if (
         (binding != NULL && !binding->implicit_argc) ||
-        (bindings != NULL && binding == NULL && flag_is_defined(parser, source->text))
+        (
+          bindings != NULL &&
+          binding == NULL &&
+          parse_time_variable_is_defined(parser, source->text)
+        )
       ) {
         // Capture authored wrappers such as `descend` in the caller’s
         // environment now. The inserted AST is opaque to the generated macro.
@@ -2161,11 +2133,6 @@ static bool emit_macro_definition(
     clean_macro_literal(&literal);
     return false;
   }
-  if (find_macro(parser->macros, literal.node.text) != NULL) {
-    clean_macro_literal(&literal);
-    return parser_fail(parser, "Macro is already defined");
-  }
-
   // The list children are `macro`, `"inner"`, `(args "x")`, then `(+ x n)`.
   // The signature must be headed by the unquoted name `args` or `var-args`.
   const MacroNode *signature = name->next;
@@ -2272,7 +2239,7 @@ static bool emit_macro_definition(
     else body_tail->next = copy;
     body_tail = copy;
   }
-  return true;
+  return publish_macro(parser, definition);
 }
 
 static bool emit_macro_node(
@@ -2577,7 +2544,7 @@ static void record_macro_parse_trace(
 // `(* 20 2)` and `(+ 30 5)` as siblings, not as children of a wrapper call.
 static bool expand_macro(
   Parser *parser,
-  const MacroDefinition *definition,
+  MacroDefinition *definition,
   const MacroNode *arguments,
   const MacroBinding *caller_bindings,
   ExpressionSourceLocation call_location,
@@ -2618,6 +2585,7 @@ static bool expand_macro(
   // Each binding borrows its argument and the caller’s environment. For
   // `(expand-macro "inner" x)` in an outer template, `x` may be resolved later
   // using `caller_bindings` rather than inner’s newly constructed bindings.
+  definition->active_count++;
   MacroDeferScope defer_scope = {0};
   // Keep the implicit count and the actual argument sequence alive until
   // all deferred expressions have been expanded. Named bindings precede
@@ -2726,6 +2694,8 @@ static bool expand_macro(
     wipe_memory(&implicit, sizeof(implicit));
     wipe_memory(&argc_node, sizeof(argc_node));
     wipe_memory(argc_text, sizeof(argc_text));
+    definition->active_count--;
+    reclaim_retired_macros(parser->macros);
     return success;
 }
 
@@ -2776,6 +2746,10 @@ static bool capture_definition_syntax(
   if (source->kind == EXPR_LIST) {
     const MacroNode *head = source->first_child;
     if (head != NULL && head->kind == EXPR_NAME) {
+      if (
+        parse_native_capability(head->text) == PARSE_NATIVE_BOTH &&
+        parse_time_kind(parser, bindings, head->text) != SYM_NATIVE_FUNCTION
+      ) return parser_fail(parser, "Attempt to call a non-function parse-time binding");
       if (strcmp(head->text, "expand") == 0) {
         const MacroNode *name = head->next;
         if (name == NULL || name->next != NULL || name->kind != EXPR_NAME)
@@ -2789,7 +2763,7 @@ static bool capture_definition_syntax(
             depth + 1u,
             result
           );
-        if (!flag_is_defined(parser, name->text))
+        if (!parse_time_variable_is_defined(parser, name->text))
           return parser_fail(parser, "(expand) references an undefined parse-time name");
         MacroLiteral literal = {0};
         bool success = resolve_macro_literal_impl(
@@ -2868,7 +2842,7 @@ static bool emit_parse_time_definition(
   }
 
   if (!defined) {
-    success = set_parse_time_definition(parser, name.node.text, name.node.text_length, NULL);
+    success = set_parse_time_definition(parser, name.node.text, name.node.text_length, NULL, false);
     goto cleanup;
   }
   // The short form stores exactly the same AST as an explicit literal `1`.
@@ -2886,7 +2860,7 @@ static bool emit_parse_time_definition(
     0,
     &syntax
   )) goto cleanup;
-  success = set_parse_time_definition(parser, name.node.text, name.node.text_length, syntax);
+  success = set_parse_time_definition(parser, name.node.text, name.node.text_length, syntax, false);
   if (success) syntax = NULL; // Ownership transferred to the definition.
   goto cleanup;
 
@@ -3018,7 +2992,7 @@ static bool emit_macro_node_impl(
         result
       );
     }
-    if (bindings != NULL && binding == NULL && flag_is_defined(parser, node->text))
+    if (bindings != NULL && binding == NULL && parse_time_variable_is_defined(parser, node->text))
       return emit_bound_syntax(parser, node, bindings, active, result);
   }
 
@@ -3057,6 +3031,23 @@ static bool emit_macro_node_impl(
       0, // Start a new raw argument lookup.
       &resolved_head
     )) return false;
+
+    // Structural functions are not runtime calls, even if a visible binding
+    // overrides one. Ordinary runtime functions remain in their own namespace.
+    if (head != NULL && head->kind == EXPR_NAME) {
+      ParseNativeCapability capability = parse_native_capability(head->text);
+      if (
+        (capability == PARSE_NATIVE_STRUCTURAL || capability == PARSE_NATIVE_BOTH) &&
+        parse_time_kind(parser, bindings, head->text) != SYM_NATIVE_FUNCTION
+      ) return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+    }
+    if (resolved_head != NULL && resolved_head->kind == EXPR_NAME) {
+      ParseNativeCapability capability = parse_native_capability(resolved_head->text);
+      if (
+        (capability == PARSE_NATIVE_STRUCTURAL || capability == PARSE_NATIVE_BOTH) &&
+        parse_time_kind(parser, bindings, resolved_head->text) != SYM_NATIVE_FUNCTION
+      ) return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+    }
 
     // Indexed argument substitution, like a formal name, emits raw syntax.
     // Do not evaluate a selected runtime call merely to substitute it.
@@ -3139,7 +3130,7 @@ static bool emit_macro_node_impl(
         return parser_fail(parser, "(expand) expects exactly one bound name");
       if (
         find_visible_macro_binding(parser, bindings, name->text) == NULL &&
-        !flag_is_defined(parser, name->text)
+        !parse_time_variable_is_defined(parser, name->text)
       )
         return parser_fail(parser, "(expand) references an undefined parse-time name");
       parser->has_source_expressions = true;
@@ -3184,8 +3175,8 @@ static bool emit_macro_node_impl(
         "Macro name must be nonempty and contain no null bytes",
         &literal
       );
-      const MacroDefinition *definition =
-        valid
+      MacroDefinition *definition =
+        (valid && parse_time_kind(parser, bindings, literal.node.text) == PARSE_TIME_MACRO_KIND)
           ? find_macro(parser->macros, literal.node.text)
           : NULL;
       clean_macro_literal(&literal);
@@ -3276,7 +3267,9 @@ static bool emit_macro_node_impl(
         &literal
       );
       bool wanted = strcmp(head->text, "when-defined") == 0;
-      bool selected = valid && (flag_is_defined(parser, literal.node.text) == wanted);
+      bool selected = valid && (
+        (parse_time_kind(parser, bindings, literal.node.text) != SYM_EMPTY) == wanted
+      );
       clean_macro_literal(&literal);
       if (!valid) return false;
       if (!selected) return true;
@@ -3350,8 +3343,3 @@ static bool emit_macro_node(
 ) {
   return emit_macro_node_impl(parser, node, bindings, active, result, false);
 }
-
-// A hack to suppress warnings about unused `static`s.
-#ifndef PARSE_IMPLEMENTATION
-typeof(&free_macro_context) free_macro_context_ref = &free_macro_context;
-#endif

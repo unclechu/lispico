@@ -94,6 +94,9 @@ typedef struct MacroDefinition {
   MacroParameter *parameters; // Owned formal parameter list, NULL for `(args)`.
   MacroNode *body; // Owned template expressions, NULL for an empty body.
   size_t parameter_count; // Number of formal parameters (2 in the example above).
+  uint64_t generation; // Encounter order; zero until registration succeeds.
+  size_t active_count; // Invocations borrowing this definition.
+  bool retired; // Replaced or removed; no longer visible.
   bool variadic; // `(var-args …)` permits additional unnamed arguments.
   ExpressionSourceLocation location; // Opening `(` of the macro definition.
   struct MacroDefinition *next; // Next definition in the macro context.

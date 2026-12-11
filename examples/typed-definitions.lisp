@@ -11,6 +11,6 @@
 (var "some-name" 42)
 (assert (== (descend target) 42))
 (undefine "amount")
-(assert (descend (not-defined "amount")))
+(assert (descend (== (kind-of "amount") empty-kind)))
 (define "amount")
 (assert (descend amount))
