@@ -786,21 +786,21 @@ static const char metadata_source[] =
   "(macro-assert (type-is (descend (macro-get-arg 1)) s)) "
   "(macro-assert (== (str prefix (macro-get-arg 1)) \"xowned\"))) "
   "(expand-macro \"variadic-clean\" \"x\" (str \"own\" \"ed\")) "
-  "(define \"LOOP-I\" 0) (macro-repeat 2 (define \"LOOP-TEXT\" (str \"own\" \"ed\")) "
-  "(define \"LOOP-I\" (+ LOOP-I 1))) (macro-while (> LOOP-I 0) "
-  "(macro-assert (== (str-size LOOP-TEXT) 5)) (define \"LOOP-I\" (- LOOP-I 1))) "
+  "(define \"LOOP-I\" 0) (macro-repeat 2 (define \"LOOP-TEXT\" (descend (str \"own\" \"ed\"))) "
+  "(define \"LOOP-I\" (descend (+ LOOP-I 1)))) (macro-while (> LOOP-I 0) "
+  "(macro-assert (== (str-size LOOP-TEXT) 5)) (define \"LOOP-I\" (descend (- LOOP-I 1)))) "
   "(undefine \"LOOP-I\") (undefine \"LOOP-TEXT\") "
   "(macro-if (== (str-len (str \"ow\" \"ned\")) 5) "
   "(seq (define \"CONDITIONAL\" \"owned\") (macro-if true (undefine \"CONDITIONAL\"))) "
   "(error \"excluded\")) "
   "(macro \"cleanup\" (args \"key\") (macro-defer (undefine key)) "
   "(macro-defer (macro-assert (== (get key) \"owned\"))) "
-  "(define key (str \"own\" \"ed\"))) (expand-macro \"cleanup\" \"TEMPORARY\") "
+  "(define key (descend (str \"own\" \"ed\")))) (expand-macro \"cleanup\" \"TEMPORARY\") "
   "(macro-assert (== (str-char (str \"a\" \"b\") (+ 0 1)) 98)) "
   "(macro-assert (xor (not 0) 0)) "
   "(undefine \"HOST\") (define \"HOST\") (undefine \"HOST\") "
-  "(define \"TEMP\" \"a\\0b\") (define \"TEMP\" (str TEMP \"c\")) "
-  "(define \"HOST\" TEMP) (define \"COPY\" HOST) (undefine \"HOST\") "
+  "(define \"TEMP\" \"a\\0b\") (define \"TEMP\" (descend (str TEMP \"c\"))) "
+  "(define \"HOST\" (descend TEMP)) (define \"COPY\" (descend HOST)) (undefine \"HOST\") "
   "(undefine \"TEMP\") (undefine \"COPY\") "
   "(define \"FLAG\") (macro (str \"e\" \"mit\") (args \"x\") "
   "(when-defined (str \"FL\" \"AG\") (instruction \"macro-meta\" x))) "
@@ -844,7 +844,7 @@ static size_t check_metadata(Interpreter *interpreter, size_t failing_attempt) {
       }
     }
     assert(metadata_allocations == 15);
-    assert(freed_count != 0); // Macro trees, bindings and compile-time flags.
+    assert(freed_count != 0); // Macro trees, bindings and parse-time flags.
     assert(live_count() == metadata_allocations + interpreter->expression_allocation_count);
     size_t expression_count = interpreter->expression_allocation_count;
     assert(expression_count == 3);
@@ -899,7 +899,11 @@ static size_t check_error_cleanup(
   ProgramMetadata metadata = {0};
   char error[ERR_MSG_SIZE] = {0};
   assert(!parse_source_with_metadata(interpreter, source, strlen(source), &metadata, &error));
-  if (failing_attempt == 0) assert(strstr(error, expected) != NULL);
+  if (failing_attempt == 0) {
+    if (strstr(error, expected) == NULL)
+      fprintf(stderr, "Expected: %s\nActual: %s\nSource: %s\n", expected, error, source);
+    assert(strstr(error, expected) != NULL);
+  }
   else assert(error[0] != '\0');
   assert(interpreter->expression_count == 0 && interpreter->expression_allocation_count == 0);
   assert(metadata.instructions_count == 0);
@@ -987,12 +991,12 @@ int main(void) {
     {
       "(macro \"loop-abort\" (args) (define \"i\" 0) "
       "(macro-repeat 3 (macro-defer (error \"pending\")) "
-      "(descend (str \"ow\" \"ned\")) (define \"i\" (+ i 1)) "
+      "(descend (str \"ow\" \"ned\")) (define \"i\" (descend (+ i 1))) "
       "(macro-if (== i 2) (error \"loop failure\")))) (expand-macro \"loop-abort\")",
       "loop failure"
     },
     {
-      "(macro-if true (seq (define \"TEMP\" (str \"owned\" \" string\")) "
+      "(macro-if true (seq (define \"TEMP\" (descend (str \"owned\" \" string\"))) "
       "(macro-if (> (str-len TEMP) 0) (error \"selected failure\"))) "
       "(error \"excluded\"))",
       "selected failure"
@@ -1015,7 +1019,7 @@ int main(void) {
     },
     {
       "(descend (str-char (str \"owned\" \" string\") (get \"missing\")))",
-      "references an undefined compile-time name"
+      "references an undefined parse-time name"
     },
     {
       "(descend (str-size (type name \"foo\")))",
@@ -1023,7 +1027,7 @@ int main(void) {
     },
     {
       "(instruction \"partial\" \"secret\") \"allocated\" "
-      "(define \"key\" (str \"some-\" \"name\")) (define key 42) "
+      "(define \"key\" (descend (str \"some-\" \"name\"))) (define key 42) "
       "(macro-assert (== (get key) 42) (show (get key))) "
       "(macro \"require\" (args \"key\") (macro-assert (== (get key) 0) "
       "\"Got \" (show (get key)))) "
@@ -1035,19 +1039,19 @@ int main(void) {
       "(macro-assert) message must be a parse-time string"
     },
     {
-      "(define \"key\" (str \"some-\" \"name\")) (define key \"owned\") "
-      "(define \"ref\" (type name key)) "
-      "(macro \"abort\" (args \"x\") (define (str \"x\") (get ref)) "
+      "(define \"key\" (descend (str \"some-\" \"name\"))) (define key \"owned\") "
+      "(define \"ref\" (descend (type name key))) "
+      "(macro \"abort\" (args \"x\") (define (str \"x\") (descend (get ref))) "
       "(define \"self\" \"self\") (undefine self) "
       "(undefine (str \"some-\" \"name\")) (error (show x))) "
       "(expand-macro \"abort\" 42)",
       "TYPE_STRING(\"owned\")"
     },
     {
-      "(define \"value\" (str \"owned\" \" text\")) "
-      "(macro \"save\" (args \"value\") (define \"bar\" value)) "
-      "(expand-macro \"save\" unknown-name)",
-      "(define) references an undefined compile-time name"
+      "(define \"value\" (descend (str \"owned\" \" text\"))) "
+      "(macro \"save\" (args \"value\") (define \"bar\" (descend value))) "
+      "(expand-macro \"save\" (println \"unreducible\"))",
+      "Unsupported parse-time expression"
     },
     { "(instruction \"partial\" \"secret\") \"allocated\" (error \"failed \" \"message\")", "failed message" },
     { "(instruction \"partial\" \"secret\") \"allocated\" "
@@ -1083,7 +1087,7 @@ int main(void) {
       "nonempty name"
     },
     {
-      "(define \"KEY\" (str \"tr\" \"ue\")) "
+      "(define \"KEY\" (descend (str \"tr\" \"ue\"))) "
       "(macro-assert (is-defined KEY)) "
       "(macro-assert (is-defined (type name KEY))) "
       "(descend (type (get (str \"K\" \"EY\")) 42))",
@@ -1117,7 +1121,7 @@ int main(void) {
     },
     {
       "(descend (+ (pow 2 5) (get \"missing\")))",
-      "references an undefined compile-time name"
+      "references an undefined parse-time name"
     },
     {
       "(descend (xor 1 (not 0) (str \"owned\" \" string\")))",
@@ -1129,7 +1133,7 @@ int main(void) {
     },
     {
       "(descend (xor \"invalid\" (get \"missing\")))",
-      "references an undefined compile-time name"
+      "references an undefined parse-time name"
     },
   };
   size_t error_attempts = 0;

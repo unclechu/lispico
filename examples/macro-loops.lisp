@@ -3,15 +3,15 @@
 (assert (== (+ 32
   (macro-repeat 5
     (descend i)
-    (define "i" (+ i 1)))) 42))
+    (define "i" (descend (+ i 1))))) 42))
 (macro-assert (== i 5))
 
 (macro "countdown" (args "n")
-  (define "remaining" n)
+  (define "remaining" (descend n))
   (macro-defer (undefine "remaining"))
   (macro-while (> remaining 0)
     (descend remaining)
-    (define "remaining" (- remaining 1))))
+    (define "remaining" (descend (- remaining 1)))))
 
 (assert (== (+ 36 (expand-macro "countdown" 3)) 42))
 (macro-assert (not-defined "remaining"))

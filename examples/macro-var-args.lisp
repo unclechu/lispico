@@ -4,7 +4,7 @@
     (define "i" 1)
     (macro-while (< i argc)
       (macro-get-arg i)
-      (define "i" (+ i 1)))
+      (define "i" (descend (+ i 1))))
     (undefine "i")))
 
 (expand-macro "sum" 10 (+ 10 20) 2)

@@ -149,7 +149,7 @@ printf '(when-defined "DEBUG" 42) (when-not-defined "DEBUG" 7)\n' > "$TMP_DIR/co
 printf '(when-defined "DEBUG" (instruction "selected") 42) (when-not-defined "DEBUG" 7)\n' > "$TMP_DIR/condition-metadata.lisp"
 printf '(assert (== (kind-of "DEBUG") empty-kind)) 42\n' > "$TMP_DIR/condition-no-runtime-symbol.lisp"
 printf '(when-defined "DEBUG" (include "missing-file.lisp")) (when-not-defined "DEBUG" 7)\n' > "$TMP_DIR/condition-missing-include.lisp"
-run_case 'undefined compile-time flag' 0 $'SYM_VARIABLE(TYPE_U32(7))\n' '' \
+run_case 'undefined parse-time flag' 0 $'SYM_VARIABLE(TYPE_U32(7))\n' '' \
   -p "$TMP_DIR/condition.lisp"
 run_case 'joined -D flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
   -p -DDEBUG "$TMP_DIR/condition.lisp"
@@ -159,7 +159,7 @@ run_case 'long --define flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
   -p --define DEBUG "$TMP_DIR/condition.lisp"
 run_case 'equals --define flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
   -p --define=DEBUG "$TMP_DIR/condition.lisp"
-run_case 'duplicate compile-time flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
+run_case 'duplicate parse-time flag' 0 $'SYM_VARIABLE(TYPE_U32(42))\n' '' \
   -p -DDEBUG --define DEBUG "$TMP_DIR/condition.lisp"
 # Source changes affect CLI flags without changing runtime variables.
 cat > "$TMP_DIR/undefine.lisp" <<'SOURCE'
@@ -175,9 +175,9 @@ run_case 'undefine and redefine CLI flags in source order' 0 \
   $'before\nafter\nredefined\nSYM_VARIABLE(TYPE_U32(42))\n' '' \
   -p -DDEBUG --define DEBUG --var DEBUG u32:9 "$TMP_DIR/undefine.lisp"
 
-run_case 'compile-time flags do not create runtime symbols' 0 \
+run_case 'parse-time flags do not create runtime symbols' 0 \
   $'SYM_VARIABLE(TYPE_U32(42))\n' '' -p -DDEBUG "$TMP_DIR/condition-no-runtime-symbol.lisp"
-run_case 'runtime --var does not define a compile-time flag' 0 \
+run_case 'runtime --var does not define a parse-time flag' 0 \
   $'SYM_VARIABLE(TYPE_U32(7))\n' '' \
   -p --var DEBUG u32:1 "$TMP_DIR/condition.lisp"
 run_case 'conditional compilation without source maps' 0 \
@@ -197,7 +197,7 @@ run_case 'reject -D untyped values' 1 '' 'requires TYPE:VALUE' -DDEBUG=1
 run_case 'reject --define untyped values' 1 '' 'requires TYPE:VALUE' --define=DEBUG=1
 run_case 'reject -D when followed by an option' 1 '' 'cannot start with a dash' -D -p
 
-# All five compile-time types, CLI override ordering and source removal.
+# All five parse-time types, CLI override ordering and source removal.
 cat > "$TMP_DIR/typed-definitions.lisp" <<'SOURCE'
 (println (descend (show U)))
 (println (descend (show I)))
@@ -219,9 +219,9 @@ run_case 'typed definitions and last CLI value wins' 0 \
   "$TYPED_DEFINITIONS_OUTPUT" '' \
   -p -DU=u32:1 --define=U=u32:1_000 -D I=i32:123 -DF=f32:1.25 \
   --define 'S=s:a=b:c' -DN=name:foo -DFLAG=s:old -DFLAG "$TMP_DIR/typed-definitions.lisp"
-run_case 'reject unknown definition type' 1 '' 'invalid compile-time value type' -DX=array:1
-run_case 'reject overflowing definition value' 1 '' 'invalid compile-time value' -DX=u32:4294967296
-run_case 'reject empty name value' 1 '' 'invalid compile-time name value' -DX=name:
+run_case 'reject unknown definition type' 1 '' 'invalid parse-time value type' -DX=array:1
+run_case 'reject overflowing definition value' 1 '' 'invalid parse-time value' -DX=u32:4294967296
+run_case 'reject empty name value' 1 '' 'invalid parse-time name value' -DX=name:
 run_case 'reject empty definition name' 1 '' 'must be nonempty' -D=s:foo
 
 # Initial type identifiers are ordinary definitions, below CLI values.
@@ -618,9 +618,9 @@ run_case 'cannot modify array after --freeze' 1 '' 'is frozen' \
 
 # Prefixed integer values use the same casing and range rules as source.
 printf '%s\n' '(descend MASK)' > "$TMP_DIR/prefixed-definition.lisp"
-run_case 'prefixed compile-time definition' 0 $'SYM_VARIABLE(TYPE_U32(255))\n' '' \
+run_case 'prefixed parse-time definition' 0 $'SYM_VARIABLE(TYPE_U32(255))\n' '' \
   -p -DMASK=u32:0xFF "$TMP_DIR/prefixed-definition.lisp"
-run_case 'reject lowercase hexadecimal digit in definition' 1 '' 'invalid compile-time value' \
+run_case 'reject lowercase hexadecimal digit in definition' 1 '' 'invalid parse-time value' \
   -DMASK=u32:0xff "$TMP_DIR/prefixed-definition.lisp"
 run_case 'prefixed runtime scalar' 0 $'SYM_VARIABLE(TYPE_I32(-255))\n' '' \
   -p --var answer i32:-0xFF "$TMP_DIR/answer.lisp"
@@ -639,7 +639,7 @@ cat > "$TMP_DIR/macro-flags.lisp" <<'LISP'
 (when-not-defined "ALTERNATIVE" (macro "choice" (args) 321))
 (expand-macro "choice")
 LISP
-run_case 'compile-time flags select macro definitions' 0 \
+run_case 'parse-time flags select macro definitions' 0 \
   $'SYM_VARIABLE(TYPE_U32(123))\n' '' \
   -p -DALTERNATIVE "$TMP_DIR/macro-flags.lisp"
 run_case 'absent flags select the other macro definition' 0 \
@@ -685,7 +685,7 @@ run_case 'Confetti renderer with separate name' 0 \
 cat > "$TMP_DIR/storage-growth.lisp" <<'SOURCE'
 (macro "outer" (args) (define "i" 0)
   (macro-repeat 800 (do (descend (str "entry-" (show i))) (+ 20 22))
-    (define "i" (+ i 1))))
+    (define "i" (descend (+ i 1)))))
 (expand-macro "outer")
 42
 SOURCE

@@ -1081,7 +1081,7 @@ static Datum calculate_str_range(
 }
 
 // The shared calculations only borrow the source bytes. Runtime can return
-// these views directly, while the restricted evaluator must copy their bytes
+// these views directly, while the parse-time evaluator must copy their bytes
 // before releasing the operands that own them.
 Datum calculate_str_slice(
   const Datum *args,

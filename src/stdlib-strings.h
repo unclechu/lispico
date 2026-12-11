@@ -17,7 +17,7 @@ ADD_STDLIB_FN_TYPE_DEF(std_str_slice);
 ADD_STDLIB_FN_TYPE_DEF(std_str_take);
 ADD_STDLIB_FN_TYPE_DEF(std_str_drop);
 
-// Byte validation and read-only string operations shared with the restricted evaluator.
+// Byte validation and read-only string operations shared with the parse-time evaluator.
 bool check_str_from_chars_byte(const Datum *argument, char (*fail_msg)[ERR_MSG_SIZE]);
 
 Datum calculate_str_size(

@@ -3,7 +3,7 @@
 (macro "choose" (args "value")
   (macro-if (type-is value u32)
     (seq
-      (define "temporary" (+ value LIMIT))
+      (define "temporary" (descend (+ value LIMIT)))
       (macro-defer (undefine "temporary"))
       (descend temporary)
       2)

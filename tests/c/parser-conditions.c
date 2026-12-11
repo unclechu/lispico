@@ -158,7 +158,7 @@ int main(void) {
   free_program_metadata(&empty_metadata);
   clean_expressions(&interpreter);
 
-  // The legacy parser API behaves as if no compile-time flags were defined.
+  // The legacy parser API behaves as if no parse-time flags were defined.
   char error[ERR_MSG_SIZE] = {'\0'};
   assert(parse_source(&interpreter, numeric, strlen(numeric), &error));
   EvalOutcome legacy = evaluate(&interpreter, NULL, NULL);
@@ -293,6 +293,6 @@ int main(void) {
   assert(unlink(child_path) == 0);
   assert(unlink(main_path) == 0);
   assert(rmdir(directory) == 0);
-  puts("Parser compile-time condition tests passed");
+  puts("Parser parse-time condition tests passed");
   return 0;
 }

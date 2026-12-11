@@ -29,13 +29,13 @@ typedef struct {
 } IncludeContext;
 
 // A source override of an initial host definition, e.g. `(define "LIMIT" 42)`
-// or `(undefine "LIMIT")`. The node owns both the inline name and value text.
+// or `(undefine "LIMIT")`. The node owns its inline name and complete AST.
 typedef struct SourceDefinition {
   struct SourceDefinition *next;
   bool defined; // False masks an initial host definition.
-  ParseTimeValue value;
+  struct MacroNode *syntax; // Owned AST; NULL masks an initial definition.
   uint64_t generation; // Encounter order of the most recent successful `define`.
-  size_t size; // Full allocation size, including both inline strings.
+  size_t size; // Allocation size, including the inline name.
   char name[];
 } SourceDefinition;
 
@@ -73,6 +73,7 @@ typedef struct MacroNode {
   ExpressionSourceLocation location; // Original position in the template or argument source.
   struct MacroNode *first_child; // First expression inside a list, e.g. `+` in `(+ x x)`.
   struct MacroNode *next; // Next sibling, either in a list, body or actual argument sequence.
+  bool literal_name; // A constructed name value, not a reference to a definition.
   bool captured_argument; // Root of actual syntax cloned into a generated macro.
 } MacroNode;
 
@@ -135,11 +136,10 @@ typedef struct MacroDeferScope MacroDeferScope;
 // One active expansion on the parser’s expansion stack. If `outer` expands
 // `(expand-macro "inner" x)`, inner’s frame points back to outer’s frame.
 // This stack detects recursion through macro bodies and bounds expansion depth.
-// Argument substitution can use a temporary frame with `macro == NULL` to omit
-// the current macro from recursion checks while preserving its diagnostic trace.
-// For example, `(expand-macro "one" (expand-macro "one" 40))` is allowed.
+// Substituted fragments retain the active trace, but are not recursively
+// dispatched as parser operations.
 typedef struct MacroExpansionFrame {
-  const MacroDefinition *macro; // Definition being expanded, or NULL for an argument frame.
+  const MacroDefinition *macro; // Definition being expanded.
   const struct MacroExpansionFrame *previous; // Next outer active frame.
   const MacroExpansionTrace *trace; // Registry-owned provenance, if source mapping is enabled.
   MacroDeferScope *defer_scope; // Actual invocation, even during argument substitution.

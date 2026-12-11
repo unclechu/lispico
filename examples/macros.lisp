@@ -21,7 +21,7 @@
 (macro "add" (args "x")
   (+ x 1))
 (macro "add-twice" (args "x")
-  (expand-macro "add" (expand-macro "add" x)))
+  (+ (expand-macro "add" x) 1))
 (assert (== (expand-macro "add-twice" 40) 42))
 
 ; Macro definitions in compile-time conditions are selected before expansion.

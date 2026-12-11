@@ -149,9 +149,9 @@ static CliParseStatus add_compile_time_definition(
   const char *equals = strchr(argument, '=');
   size_t length = equals != NULL ? (size_t)(equals - argument) : strlen(argument);
   if (length == 0)
-    return cli_error(error, error_size, "compile-time flag name must be nonempty");
+    return cli_error(error, error_size, "parse-time flag name must be nonempty");
   if (argument[0] == '-')
-    return cli_error(error, error_size, "compile-time flag name cannot start with a dash");
+    return cli_error(error, error_size, "parse-time flag name cannot start with a dash");
 
   ParseTimeValue literal = {
     .kind = EXPR_U32,
@@ -163,7 +163,7 @@ static CliParseStatus add_compile_time_definition(
     const char *type = equals + 1u; // Skip the `=` separating the name and type.
     const char *colon = strchr(type, ':');
     if (colon == NULL)
-      return cli_error(error, error_size, "compile-time value requires TYPE:VALUE");
+      return cli_error(error, error_size, "parse-time value requires TYPE:VALUE");
     size_t type_length = (size_t)(colon - type);
     const char *text = colon + 1u; // Skip the `:` separating the type and value.
     literal.text = text;
@@ -172,15 +172,15 @@ static CliParseStatus add_compile_time_definition(
       // Match the name validation of `(type name …)`, including the
       // symbol key’s maximum length (one byte is reserved for its NUL).
       if (literal.text_length == 0 || literal.text_length >= SYMBOL_NAME_SIZE)
-        return cli_error(error, error_size, "invalid compile-time name value");
+        return cli_error(error, error_size, "invalid parse-time name value");
       literal.kind = EXPR_NAME;
     } else {
       ValueType target;
       if (!parse_value_type(type, type_length, &target))
-        return cli_error(error, error_size, "invalid compile-time value type");
+        return cli_error(error, error_size, "invalid parse-time value type");
       Value value;
       if (!parse_cli_value(target, text, &value))
-        return cli_error(error, error_size, "invalid compile-time value");
+        return cli_error(error, error_size, "invalid parse-time value");
       switch (target) {
         case TYPE_U32:
           literal.kind = EXPR_U32;
@@ -198,7 +198,7 @@ static CliParseStatus add_compile_time_definition(
           literal.kind = EXPR_STRING;
           break;
         default:
-          return cli_error(error, error_size, "invalid compile-time value type");
+          return cli_error(error, error_size, "invalid parse-time value type");
       }
       // The scalar CLI parser also accepts true/false as numeric aliases.
       // Store their numeric spelling, rather than a runtime symbol name.
@@ -223,10 +223,10 @@ static CliParseStatus add_compile_time_definition(
 
   // Store the NUL-terminated name immediately after the node. +1 for `\0`.
   if (length > (SIZE_MAX - sizeof(ParseTimeDefinition) - 1u))
-    return cli_error(error, error_size, "compile-time definition name is too long");
+    return cli_error(error, error_size, "parse-time definition name is too long");
   ParseTimeDefinition *definition = malloc(sizeof(*definition) + length + 1u);
   if (definition == NULL)
-    return cli_error(error, error_size, "unable to allocate compile-time definition");
+    return cli_error(error, error_size, "unable to allocate parse-time definition");
   char *name = (char *)(definition + 1); // The inline name starts after the node.
   memcpy(name, argument, length);
   name[length] = '\0';
@@ -517,7 +517,7 @@ CliParseStatus parse_cli_args(
     // Help is requested, no more parsing needed
     if (strcmp(arg, "--help") == 0) return CLI_PARSE_HELP;
 
-    // Compile-time definitions do not create any runtime variables or arrays.
+    // Parse-time definitions do not create any runtime variables or arrays.
     if (strcmp(arg, "-D") == 0 || strcmp(arg, "--define") == 0) {
       if ((i + 1) >= argc || strcmp(argv[i + 1], "--") == 0)
         return cli_error(error, error_size, "option “%s” requires a flag name", arg);
@@ -923,9 +923,9 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "      --print-storage-usage      Print storage usage to stderr\n"
     "      --no-print-storage-usage   Suppress storage usage printing\n"
     "\n"
-    "  -DNAME, -D NAME                Define a compile-time flag (repeatable)\n"
-    "  -DNAME=TYPE:VALUE              Define a compile-time value (last wins)\n"
-    "  -D NAME=TYPE:VALUE             Define a compile-time value (last wins)\n"
+    "  -DNAME, -D NAME                Define a parse-time flag (repeatable)\n"
+    "  -DNAME=TYPE:VALUE              Define a parse-time value (last wins)\n"
+    "  -D NAME=TYPE:VALUE             Define a parse-time value (last wins)\n"
     "      --define NAME              Long form of -D (also --define=NAME)\n"
     "      --define NAME=TYPE:VALUE   Long form of -D (also --define=NAME=TYPE:VALUE)\n"
     "\n"

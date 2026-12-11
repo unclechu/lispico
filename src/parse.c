@@ -426,6 +426,7 @@ typedef enum {
   PARSE_TIME_MACRO_WHILE,
   PARSE_TIME_SEQ,
   PARSE_TIME_DESCEND,
+  PARSE_TIME_EXPAND,
   PARSE_TIME_MACRO_GET_ARG,
 } ParseTimeForm;
 
@@ -466,6 +467,8 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     length == (sizeof("macro-while") - 1u) &&
     memcmp(name, "macro-while", length) == 0
   ) return PARSE_TIME_MACRO_WHILE;
+  if (length == (sizeof("expand") - 1u) && memcmp(name, "expand", length) == 0)
+    return PARSE_TIME_EXPAND;
   if (
     length == (sizeof("descend") - 1u) &&
     memcmp(name, "descend", length) == 0
@@ -536,7 +539,7 @@ static bool skip_excluded_condition(Parser *parser) {
   while (nesting > 0) {
     if (!skip_layout(parser)) return false;
     if (parser->position >= parser->length)
-      return parser_fail(parser, "Unterminated compile-time condition");
+      return parser_fail(parser, "Unterminated parse-time condition");
 
     char c = current_char(parser);
     if (c == '"') {
@@ -613,8 +616,8 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
   char *name = NULL;
   if (!parse_restricted_string(
     parser,
-    "Compile-time condition expects a parse-time string flag name",
-    "Compile-time flag name must be nonempty and contain no null bytes",
+    "Parse-time condition expects a parse-time string flag name",
+    "Parse-time flag name must be nonempty and contain no null bytes",
     &name
   )) return false;
   bool selected = flag_is_defined(parser, name) == defined_case;
@@ -1009,6 +1012,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   switch (detect_parse_time_form(parser)) {
     case PARSE_TIME_SEQ:
       return parse_seq(parser, result);
+    case PARSE_TIME_EXPAND:
     case PARSE_TIME_DESCEND:
       parser->has_source_expressions = true;
       return parse_literal_form(parser, result);

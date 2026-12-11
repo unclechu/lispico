@@ -134,7 +134,7 @@ static bool parse_macro_node(Parser *parser, MacroNode **result) {
 }
 
 // Parse and resolve one name/path operand, without parsing the directive body.
-// Copy the result before freeing the raw syntax or temporary restricted value.
+// Copy the result before freeing the raw syntax or temporary parse-time value.
 static bool parse_restricted_string(
   Parser *parser,
   const char *invalid,

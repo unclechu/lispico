@@ -106,7 +106,7 @@ static bool string_fragment(RenderContext *context, const char *text, size_t len
   return write_byte(context, '"');
 }
 
-// An ordinary AST expression needs an explicit bridge to restricted evaluation.
+// An ordinary AST expression needs an explicit bridge to parse-time evaluation.
 // Instructions already evaluate their operands, so they need no wrapper.
 static bool begin_reconstruction(RenderContext *context) {
   if (context->restricted) return true;

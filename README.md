@@ -88,7 +88,7 @@ unnecessarily restricting expressive capabilities.
   generation and transformation as an integral part of the language.
 
 * **Parse-time computation.**
-  Restricted parse-time expressions, definitions, conditions, and loops
+  Parse-time expressions, definitions, conditions, and loops
   allow computations and program-generation decisions to be performed
   before runtime evaluation.
 
@@ -260,7 +260,7 @@ See [resource limits](#resource-limits) for maximum text and nesting sizes.
 ## Execution semantics
 
 Parsing and evaluation are separate operations. The parser resolves supported
-parse-time constructs such as includes, compile-time conditions, and macro
+parse-time constructs such as includes, parse-time conditions, and macro
 expansions before evaluation. Ordinary names and function calls are resolved
 at runtime; a syntactically valid program may therefore fail during evaluation.
 Parsing does not run ordinary stdlib functions or evaluate user-defined
@@ -1565,9 +1565,9 @@ expressive capabilities of the language.
     ```
 
     All core operations are included in `stdlib-bitwise` and available
-    in the restricted parse-time evaluator with the same semantics.
+    in the parse-time evaluator with the same semantics.
     `(descend (bit-cast TYPE VALUE))` emits the resulting literal.
-    Other bitwise calls remain runtime calls outside restricted contexts.
+    Other bitwise calls remain runtime calls outside parse-time contexts.
 
     **Optional extras** (`stdlib-bitwise-extras`):
 
@@ -1590,7 +1590,7 @@ expressive capabilities of the language.
     stdlib. A custom host may opt into runtime extras by including
     `src/stdlib-bitwise-extras.h` and invoking
     `POPULATE_STDLIB_BITWISE_EXTRAS()` during its registration callback.
-    The restricted evaluator includes them by default; to omit the module
+    The parse-time evaluator includes them by default; to omit the module
     entirely, compile all translation units with
     `-DLISPICO_NO_BITWISE_EXTRAS` and omit `src/stdlib-bitwise-extras.c`
     from the host build. Core operations and both renderers remain available.
@@ -2865,7 +2865,7 @@ expressive capabilities of the language.
 - <a id="parse-time-includes"></a>Parse-time includes
 
   Lispico programs can insert expressions from other source files with
-  `(include PATH-EXPR)`. The path is a restricted parse-time expression
+  `(include PATH-EXPR)`. The path is a parse-time expression
   resolving to a nonempty string without embedded NUL bytes. The include
   is expanded during parsing, not evaluation. For example, if
   `lib/arguments.lisp` contains the expressions `2`, `3`, and `4`:
@@ -4188,8 +4188,8 @@ growth.
 
 ## <a id="parse-time-extensions"></a>Parse-time extensions
 
-Generic `(instruction)` collection, parser-owned `include-once`, compile-time
-conditions, explicit AST macros with optional expansion traces, restricted
+Generic `(instruction)` collection, parser-owned `include-once`, parse-time
+conditions, explicit AST macros with optional expansion traces,
 value evaluation, assertions, deferred expansion, conditional selection and
 parse-time loops and variadic macro parameters are implemented. Hygienic
 temporary names remain a possible later extension.
@@ -4204,8 +4204,8 @@ visibly distinct from ordinary runtime calls:
 | ---                                      | ---                                       |
 | `(include PATH-EXPR)`                    | Splice source expressions from a file.    |
 | `(instruction NAME [ARG…])`              | Collect evaluated instruction metadata.   |
-| `(define KEY [VALUE])`                   | Create or replace a compile-time literal. |
-| `(undefine KEY)`                         | Remove a compile-time definition.         |
+| `(define KEY [AST])`                     | Store a parse-time AST fragment.          |
+| `(undefine KEY)`                         | Remove a parse-time definition.           |
 | `(when-defined NAME EXPR…)`              | Splice a body if a definition exists.     |
 | `(when-not-defined NAME EXPR…)`          | Splice a body if a definition is absent.  |
 | `(macro NAME (args "PARAM"…) EXPR…)`     | Define a syntax template.                 |
@@ -4219,27 +4219,29 @@ visibly distinct from ordinary runtime calls:
 | `(error [STRING-EXPR…])`                 | Stop parsing with a diagnostic.           |
 | `(macro-assert COND [STRING-EXPR…])`     | Require a true condition.                 |
 | `(macro-defer EXPR…)`                    | Splice expressions after macro expansion. |
-| `(descend PARSE-TIME-EXPR)`              | Emit one restricted expression’s literal. |
+| `(expand NAME)`                          | Insert a stored AST fragment unchanged.   |
+| `(descend PARSE-TIME-EXPR)`              | Emit one parse-time expression’s literal. |
 
-The internal parse-time functions are listed below. Structural directives
-resolve their name, key, path and value operands using the restricted
-parse-time evaluator. Macro parameter declarations and actual argument
-syntax, and the bodies of structural directives, retain their special
+The parse-time value functions are listed below. Structural directives
+reduce their name, key, path and computational operands using the parse-time
+evaluator. Definition initializers are stored as AST rather than reduced.
+Macro parameter declarations, actual argument syntax and the bodies of
+structural directives retain their special
 syntax and expansion rules. Structural directives are not value functions.
 
 These are **parser operations, not native functions or evaluator special
 forms**. They do not execute at runtime and cannot be invoked through
 `(call)`. They are recognized explicitly by the parser, not by
 searching ordinary function calls for macro names. Unlike a general-purpose
-compile-time interpreter, their arguments have deliberately restricted
-semantics. The final expression table contains only the expressions that
+parse-time interpreter, they support a deliberately limited set of
+operations. The final expression table contains only the expressions that
 remain after include expansion, conditional selection, macro expansion, and
 `seq` splicing.
 
 ### Generic instructions and program metadata
 
-An instruction is declared using a restricted parse-time name expression
-and zero or more restricted argument expressions:
+An instruction is declared using a parse-time name expression
+and zero or more parse-time argument expressions:
 
 ```lisp
 (instruction "symbols-capacity" 4096)
@@ -4251,7 +4253,7 @@ and zero or more restricted argument expressions:
 ```
 
 The name must resolve to a nonempty string without embedded NUL bytes.
-Arguments are resolved from left to right with the shared restricted
+Arguments are resolved from left to right with the shared parse-time
 parse-time evaluator, using existing definition and macro parameter lookup
 rules. Only `u32`, `i32`, `f32`, and string results are supported. A `name`
 result, e.g. `(type name "foo")`, is rejected. Arbitrary runtime calls
@@ -4377,7 +4379,7 @@ at file top level before any runtime expressions or includes. Host-facing
 instructions must eventually be preserved alongside the final expressions when a
 program is compiled to binary, so hosts loading that binary can make the same
 configuration decisions. Parser-only state such as the macro registry,
-include-once tracking and compile-time definitions will not be required for
+include-once tracking and parse-time definitions will not be required for
 runtime evaluation.
 
 #### Desktop host instructions
@@ -4407,7 +4409,7 @@ identify their source location, including the include chain when applicable.
 Without source mapping, the host still explains the error. A rejected
 instruction does not trigger evaluation.
 
-The instruction may occur in an included file or a selected compile-time
+The instruction may occur in an included file or a selected parse-time
 branch. Instructions in excluded branches have no effect. Other hosts may
 ignore this instruction or apply another storage policy. The value is an exact
 requested capacity, **not** a minimum and not a request for automatic growth.
@@ -4416,7 +4418,7 @@ It must eventually be preserved as metadata in compiled binaries.
 `(instruction "print-result")` enables final-result printing in the desktop
 host, without requiring the `-p` / `--print-result` CLI option. It takes **no
 arguments** and may occur in the main source, an included file, or a selected
-compile-time conditional branch:
+parse-time conditional branch:
 
 ```lisp
 (instruction "print-result")
@@ -4433,7 +4435,7 @@ can ignore it.
 The desktop host rejects arguments and duplicate `print-result` instructions,
 even when declarations originate from different included files. Invalid
 instructions receive source-location and include-chain diagnostics when source
-mapping is enabled. Excluded compile-time branches have no effect.
+mapping is enabled. Excluded parse-time branches have no effect.
 
 The source instruction supplies a **default**: explicit `-p` or
 `--print-result` enables final-result printing, while explicit
@@ -4444,7 +4446,7 @@ nor the source instruction is present, the result is not printed.
 `(instruction "print-storage-usage")` requests a storage usage report from
 the desktop host. Like `print-result`, it takes no arguments, rejects
 duplicate declarations, and may be collected from includes or selected
-compile-time branches. The `--print-storage-usage` and
+parse-time branches. The `--print-storage-usage` and
 `--no-print-storage-usage` CLI options override the instruction. See
 [Storage usage reporting](#storage-usage-reporting) for details.
 
@@ -4517,27 +4519,32 @@ identity to register; include-once skipping is relevant to the include-enabled
 parser API with an identifiable source file. Hosts still decide whether and how
 to handle the instruction when inspecting program metadata.
 
-### Compile-time flags and conditional expressions (implemented)
+### Parse-time definitions and conditional expressions (implemented)
 
-Compile-time definitions provide one global namespace for **parsing only**.
-`(define "NAME" [VALUE])` creates or replaces a definition, and
-`(undefine "NAME")` removes it. Repeated definitions overwrite their values;
-removing an absent name is harmless. Neither form creates runtime symbols.
-
-Omitting `VALUE` stores `u32:1`, preserving the flag syntax. An explicit
-value may be a numeric or string literal, a reference to an existing
-compile-time definition or macro parameter, or a restricted parse-time
-expression producing a `u32`, `i32`, `f32`, `s` (string), or `name` value:
+Parse-time definitions provide one global namespace for parsing only.
+`(define KEY [AST])` stores an unreduced AST fragment; `(undefine KEY)`
+removes it. Omitting the fragment is equivalent to storing the `u32` literal
+`1`. A definition can hold a literal, a name, an expression or a sequence.
+An empty sequence is distinct from a flag.
 
 ```lisp
-(define "flag")
-(define "amount" 123)
-(define "amount" -123)
-(define "amount" 123.456)
-(define "amount" "some string")
-(define "amount" (type name "some-name"))
-(define "amount" (type name (str "some-" "name")))
+(define "FLAG")
+(define "FOO" (+ 1 2 bar))
+(define "bar" 321)
+(define "SNAPSHOT" (descend FOO)) ; Stores 324, not the expression.
+(define "ITEMS" (seq 1 2 3))
+(define "EMPTY" (seq))
+(var "bar" 100)
+(println (type s (expand FOO))) ; Prints 103 at runtime from `(println (type s (+ 1 2 bar)))`.
+(println (type s (descend FOO))) ; Prints 324 from `(println (type s 324))`.
 ```
+
+`expand` inserts the stored AST without reduction; `descend` reduces an
+expression to a parse-time value and inserts the resulting literal. In a
+macro, bound names are substituted automatically, including in call-head
+positions. These inserted nodes are descended expressions or values. Outside
+a macro, ordinary runtime names are not substituted.
+A stored sequence is spliced in place, including when empty.
 
 The CLI accepts `-DNAME`, `-D NAME`, `--define NAME`, and `--define=NAME`.
 Each form also accepts `NAME=TYPE:VALUE`, with the same five type identifiers.
@@ -4554,90 +4561,65 @@ lispico -DDEBUG -Dlimit=u32:123 -Doffset=i32:-123 -Dratio=f32:1.25 \
 
 Source and CLI definitions share one ordered context. Changes take effect
 immediately, including inside selected conditions, included files and expanded
-macros. A new definition’s value is evaluated before replacing the old value,
-so `(define "limit" (type i32 limit))` can read an existing `limit`.
-Values are snapshots, not deferred expressions or aliases to other entries.
-CLI definitions are processed only before the standalone `--` separator.
+macros. Macro parameters shadow earlier definitions; a later definition of
+that name takes precedence, and removing it reveals the parameter again.
+Definitions are global. CLI definitions are processed only before `--`.
 
-In restricted parse-time value expressions, a newly bound macro parameter
-shadows definitions of the same name that existed at the start of its
-invocation. A later `define` of that name takes precedence over the binding,
-even if it stores the same value as before. Definitions remain global:
-changes in nested expansions or included files also take effect immediately.
-Removing the definition with `undefine` reveals the parameter again. A new
-invocation binds its parameters after all earlier definitions. Forwarding
-preserves the caller’s binding environment. Ordinary runtime name lookup
-and raw macro syntax substitution are unchanged; use `(descend NAME)` to
-emit a compile-time value as an ordinary expression.
+Reduction at definition time must be explicit. A counter should store its
+next value, not an increasingly large expression or a self-reference:
 
 ```lisp
-(define "smth" "hello")
-(define "smth2" "there")
-(macro "greet" (args "smth")
-  (println (descend (str (type s smth) " " (type s smth2)))))
-(expand-macro "greet" "hi") ; Prints “hi there”.
+(define "i" 0)
+(define "i" (descend (+ i 1)))
 ```
+
+The previous binding is available until the new AST has been constructed.
+Forward references are allowed. Expanding `(define "FOO" (+ FOO 1))` is
+valid, but attempting to reduce `FOO` can exceed existing parser limits.
+Dedicated circular-dependency and infinite-reduction detection is deferred.
+
+Within a macro, the authored initializer captures directly referenced
+bindings. Inserted AST fragments are not recursively substituted or
+reprocessed as parse-time functions:
 
 ```lisp
-(macro "test" (args "foo")
-  (define "foo" (show foo))
-  (error (show foo)))
-(expand-macro "test" (descend (< 1 2)))
-; Parsing fails with TYPE_STRING("TYPE_U32(1)").
+(define "FOO" (+ 2 x))
+(macro "save" (args "x")
+  (define "SAVED" FOO)
+  (define "CAPTURED" (+ 2 x)))
+(expand-macro "save" (- 5 3))
+(expand SAVED) ; (+ 2 x)
+(expand CAPTURED) ; (+ 2 (- 5 3))
 ```
 
-The initializer reads the parameter before the definition is replaced.
-`type-is` and `type-is-not` follow the same encounter-order
-resolution rules, including a newer definition that shadows a parameter.
+A stored `define`, `expand-macro`, `when-defined` or other parse-time call
+inserted into runtime syntax remains a regular runtime call, rather than
+executing at parse time. This also applies to substituted macro arguments.
+Sequences are spliced without recursively interpreting their elements.
 
-A bare name used as a `define` initializer must resolve to an existing
-compile-time value, including through macro parameter forwarding. An
-unresolved name is a parse-time error, never an implicit name literal.
-Use `(type name "foo")` to explicitly construct the name `foo`,
-regardless of whether a definition of that spelling exists. For example:
+`get` accepts a name or string key and looks up the corresponding binding.
+A key must be nonempty and contain no embedded NUL bytes. An absent target
+is a parse-time error. Explicitly constructed name literals (using
+`(type name "foo")`) remain names; use `get` to resolve their spelling.
+String keys are not subject to the runtime symbol-name length limit.
 
 ```lisp
 (define "foo" 123)
-(define "bar" foo) ; Copies the u32 value 123.
-(define "baz" (type name "foo")) ; Stores the literal name foo.
-```
-
-A resolved `name` value is not implicitly looked up again. Descending it
-emits a runtime name expression. Use `get` to explicitly look up its
-compile-time value instead:
-
-```lisp
-(define "foo" 123)
-(define "bar" (type name "foo"))
-(+ 100 (descend (get bar))) ; 223
-(descend (get (type name "foo"))) ; 123
-```
-
-`(get KEY-EXPR)` requires exactly one expression yielding a `name` or
-string value. It looks up the resulting key using the same ordered resolution
-rules as other restricted value expressions. The key must be nonempty and
-contain no embedded NUL bytes. An absent target is a parse-time error. If the
-target itself stores a name or string, the result remains that literal; use
-another `get` for another indirection. String keys are not subject to
-the runtime symbol-name length limit. The restricted operation returns a
-value; use `descend` to emit it into ordinary expressions.
-
-```lisp
-(define "key" "foo")
-(descend (get "foo")) ; 123
+(define "key" (descend (type name "foo")))
 (descend (get key)) ; 123
 (descend (get (str "f" "oo"))) ; 123
 ```
 
-Syntax-inspection operations such as `stringify` and
-`show` still accept raw name syntax. All internal function operands,
-including the conversion target of `type`, are value expressions.
-Operation names themselves remain syntax positions.
+Syntax inspection (`type-is`, `type-is-not`, `stringify` and `show`)
+inspects stored or supplied AST without automatically reducing it. The
+latter two render literal values, not entire expression trees. Arithmetic
+and other value-consuming functions reduce operands as needed; reduction
+does not change the stored AST.
 
 Presence is separate from truth: `is-defined`, `not-defined`,
 `when-defined`, and `when-not-defined` test whether a definition exists, not
 its value. A definition containing `0` or `""` is still present. Numeric
-values may be tested for truth in restricted boolean expressions.
+values may be tested for truth in parse-time boolean expressions.
 
 ```lisp
 ; Run with `-DDEBUG=i32:42`.
@@ -4649,11 +4631,11 @@ values may be tested for truth in restricted boolean expressions.
 ```
 
 A macro template has no effect until expanded. Both `define` and `undefine`
-accept a restricted parse-time expression yielding a string as their key.
+accept a parse-time expression yielding a string as their key.
 For example:
 
 ```lisp
-(define "key" (str "some" "-" "name"))
+(define "key" (descend (str "some" "-" "name")))
 (define key 123)
 (define (str "b" "ar") 321)
 (descend (type s some-name)) ; "123"
@@ -4662,23 +4644,22 @@ For example:
 ```
 
 Keys must be nonempty strings without embedded NUL bytes, a leading dash,
-or an `=` character. Both the key and the value are resolved before the
+or an `=` character. The key is reduced and the AST is captured before the
 entry is modified, including when a key refers to the entry being removed.
-A `name` value supplied through
-the CLI must satisfy the same symbol-key size and nonempty requirements as
-`type name`. Definitions and removals create no runtime expression,
-expression allocation or program instruction. Both are allowed before
-`include-once` under the same placement rules as other parse-time declarations.
+A `name` value supplied through the CLI must satisfy the same symbol-key
+size and nonempty requirements as `type name`. Definitions and removals
+create no runtime expression, expression allocation or program instruction.
+Both are allowed before `include-once` under the same placement rules as
+other parse-time declarations.
 
 The parser stores overrides separately from the borrowed host definitions.
 Removing a source-only definition frees its owned storage; removing a host
 value masks it without modifying the host’s list. An explicit definition
 retains its encounter order even when its value matches the initial host
-value. Replacing a value releases the old owned storage, after copying any
-needed bytes; an identical redefinition can reuse the allocation. All
-parser-owned definitions are wiped and freed on success or failure, so a new
-parse starts with the original host values. Runtime variables with matching
-names are unaffected.
+value. Replacing a value releases the old owned storage after constructing
+the replacement AST. All parser-owned definitions are wiped and freed on
+success or failure, so a new parse starts with the original host values.
+Runtime variables with matching names are unaffected.
 
 ```lisp
 (when-defined "DEBUG"
@@ -4701,7 +4682,7 @@ respecting balanced parentheses, quoted strings, escapes, and nested comments,
 but its contents are not parsed as Lispico expressions. Its ordinary and parse-
 time operations have no side effects. Unterminated strings, comments, and
 unbalanced delimiters still fail parsing. Nesting conditions is allowed, and
-their flag-name arguments are restricted expressions resolving to nonempty
+their flag-name arguments are parse-time expressions resolving to nonempty
 strings without embedded NUL bytes. Only the name is evaluated before
 selecting the branch. For example, `(when-defined (str "DE" "BUG") 42)`
 checks the global definition `DEBUG`. No implicit `(do)` scope is introduced.
@@ -4717,7 +4698,7 @@ placement restriction. A disabled conditional does not mark its file as
 containing runtime expressions or includes.
 
 Host applications can use `ParseTimeDefinition` nodes from
-`src/parse-definitions.h` to provide typed compile-time definitions without
+`src/parse-definitions.h` to provide typed parse-time definitions without
 the desktop CLI. The `parse_source_with_definitions()` and
 `parse_source_with_includes_diagnostic_metadata_definitions()` entry points
 accept a borrowed linked list of those definitions. The host owns the nodes,
@@ -4751,7 +4732,7 @@ free_program_metadata(&metadata);
 ```
 
 AST macro declarations and expansions are processed in selected branches and
-entirely ignored in excluded branches. This ensures compile-time flags can
+entirely ignored in excluded branches. This ensures parse-time flags can
 select between alternative macro definitions without an extra parser pass.
 
 These forms are the intended way to omit development-only assertions from a
@@ -4776,7 +4757,7 @@ exact arity or `(var-args …)` for variadic arity:
 
 Everything after the argument declaration belongs to the macro’s body.
 Those expressions are expanded **as written**, without an implicit `(do)`
-wrapper. The macro name and the name passed to `expand-macro` are restricted
+wrapper. The macro name and the name passed to `expand-macro` are parse-time
 expressions resolving to nonempty strings without embedded NUL bytes.
 Declaration names are resolved when the declaration is encountered, including
 when generated by another macro. Expansion names are resolved when the
@@ -4826,7 +4807,7 @@ Expansion substitutes **complete parsed expression nodes**, not text
 fragments or substrings inside strings. An argument replaces each matching
 parameter occurrence in the macro body, including a function-name position.
 Substitution happens syntactically; it does not evaluate runtime arguments.
-Restricted expressions can explicitly resolve the supplied syntax. For
+Parse-time expressions can explicitly resolve the supplied syntax. For
 example:
 
 ```lisp
@@ -4870,7 +4851,7 @@ temporary macro nodes on success and failure. Definitions and
 resulting expanded expressions participate in ordinary runtime scope and
 control-flow semantics.
 
-Macros can expand into other macro calls, selected compile-time conditions,
+Macros can expand into other macro calls, selected parse-time conditions,
 `(instruction)` declarations, `(include)` directives (when include-aware
 parsing is enabled), and further macro definitions. A generated instruction
 is collected in ordinary `ProgramMetadata`. A generated macro definition is
@@ -4879,10 +4860,10 @@ from a macro use the expansion site’s containing file to resolve relative
 paths. When a macro introduces another macro definition, the inner
 parameters shadow outer macro parameters of the same name.
 
-A macro argument containing a nested call to the same macro is allowed, as
-long as the cycle is only in the argument’s finite syntax. Recursive
-invocations coming from the expanded **macro body**, including mutually
-recursive macro definitions, are rejected.
+Parser calls written in the macro body are processed normally. Calls
+inserted from actual arguments or definitions are not recursively dispatched.
+Recursive invocations coming from the expanded macro body, including
+mutually recursive macro definitions, are rejected.
 
 #### Variadic macros and indexed argument substitution
 
@@ -4891,7 +4872,7 @@ recursive macro definitions, are rejected.
 bind the first two arguments in order. Additional arguments need no names.
 Fixed `(args …)` declarations still require an exact argument count.
 
-Every macro invocation (fixed or variadic) has a restricted `argc` name of
+Every macro invocation (fixed or variadic) has a parse-time `argc` name of
 type `u32`, containing the number of supplied **source expressions** before
 expansion, including named arguments. Use `(descend argc)` to emit this
 count; a bare `argc` in ordinary syntax remains a runtime name unless it
@@ -4903,7 +4884,7 @@ undefined. The count itself is not a global definition.
 `(macro-get-arg INDEX)` selects the actual argument at the zero-based index,
 including named arguments. `INDEX` must resolve to a `u32` smaller than the
 actual argument count. It is evaluated in the selecting invocation’s
-restricted environment. Selection outside a macro argument environment,
+parse-time environment. Selection outside a macro argument environment,
 missing or extra index operands, invalid types, and out-of-range indices
 are parse errors. There is no separate runtime function or runtime argument
 count limit on macro invocations.
@@ -4911,7 +4892,7 @@ count limit on macro invocations.
 In ordinary syntax, `macro-get-arg` substitutes raw syntax just like a
 named parameter. A selected call is not evaluated while parsing; it can
 emit zero or more expressions if it contains parse-time splicing. In a
-restricted expression, `macro-get-arg` resolves the selected argument under
+parse-time expression, `macro-get-arg` resolves the selected argument under
 the same rules as a named parameter, using the original caller’s bindings.
 This preserves numeric spelling for `stringify` and syntax classification
 for `type-is`. It does not evaluate arbitrary runtime calls.
@@ -4922,7 +4903,7 @@ for `type-is`. It does not evaluate arbitrary runtime calls.
     (define "i" 1)
     (macro-while (< i argc)
       (macro-get-arg i)
-      (define "i" (+ i 1)))
+      (define "i" (descend (+ i 1))))
     (undefine "i")))
 
 (expand-macro "sum" 10 (+ 10 20) 2)
@@ -4974,31 +4955,33 @@ checks the existing expression and expression-allocation capacities while
 constructing the **expanded** tree. It detects macro-body recursion cycles
 and limits expansion nesting to `PARSER_MAX_DEPTH`. It does not provide
 hygienic renaming, implicit temporary variables, or a general-purpose
-compile-time evaluator. Expression arguments are substituted
+parse-time evaluator. Expression arguments are substituted
 syntactically, so repeated parameters can repeat side effects at runtime.
-Compile-time features remain parser operations, never native-function calls.
+Parse-time features remain parser operations, never native-function calls.
 
 Compiling to a Lispico binary should serialize the **already expanded final
 expression tree** and any host-facing `ProgramMetadata` instructions. The
 Pico or another embedding host can inspect that metadata and choose how to
 configure storage and execution. Runtime evaluation need not contain the
-parser, macro expansion machinery, or command-line compile-time flags; debug
+parser, macro expansion machinery, or command-line parse-time flags; debug
 source/expansion maps may be optional binary sections.
 
 ### General parse-time metaprogramming and AST splicing
 
-These forms extend the one-pass macro, include and compile-time definition
+These forms extend the one-pass macro, include and parse-time definition
 system. Structural directives are parser operations, not runtime functions.
-They cannot be invoked through `(call)` and do not remain in the final
-runtime expression table.
+They cannot be invoked through `(call)` as parser operations. Authored
+parser calls disappear from the final runtime expression table; stored AST
+inserted without reduction is not reprocessed for further parser calls.
 
-Internal parse-time functions return typed values only within the restricted
-expression evaluator. `descend` is the explicit bridge that emits a resolved
-value into ordinary expression syntax, including outside macros and in
+Parse-time value functions return typed values only within the parse-time
+expression evaluator. `descend` is the explicit bridge that emits a
+descended value into ordinary expression syntax, including outside macros and in
 included files. `macro-get-arg` is a syntax substitution operation like a
-named macro parameter, and may also be used within restricted expressions.
-Directives such as `define`, `instruction`, `error`, `macro-assert` and the
-loop and conditional control operands consume restricted values directly.
+named macro parameter, and may also be used within parse-time expressions.
+Directives such as `instruction`, `error`, `macro-assert` and the loop and
+conditional control operands consume parse-time values directly. `define`
+reduces its key but stores its initializer as syntax.
 They never invoke the runtime evaluator.
 
 #### `(seq)` as a general expression-list splice
@@ -5054,14 +5037,21 @@ syntax until that argument is substituted; it does not change the declared
 macro’s parameter count.
 
 `seq` only splices expression lists. It is not a literal-producing function,
-and does not change the restricted operand grammar of `error`,
+and does not change the parse-time operand grammar of `error`,
 `stringify`, `show`, or `type`.
+
+#### `(expand)` — inserting stored AST
+
+`(expand NAME)` substitutes the AST associated with a parse-time binding.
+The operand must be a bound name. Sequences splice their elements as siblings;
+a flag expands to `1`. The inserted AST is not recursively processed for
+other parse-time calls. The operation works within and outside macros.
 
 #### `(descend)` — emitting parse-time literals
 
-`(descend PARSE-TIME-EXPR)` evaluates exactly one restricted expression and
+`(descend PARSE-TIME-EXPR)` evaluates exactly one parse-time expression and
 emits its resulting literal into the runtime AST. No `descend` wrapper or
-restricted function call remains in the expression table. Numeric results
+parse-time function call remains in the expression table. Numeric results
 retain their genuine type; boolean expressions produce `u32` values `0` or
 `1`. Resolved names (macro arguments, definitions or names produced by
 `type`) become runtime name expressions. Bare operands without a
@@ -5081,7 +5071,7 @@ produce a name or `stringify` to obtain its text.
 All internal function names remain ordinary call heads in ordinary source.
 A name with a runtime counterpart uses that runtime function there; other
 names can be defined by the program or registered by the host. Inside a
-restricted expression, `type`, `str`, arithmetic and the other supported
+parse-time expression, `type`, `str`, arithmetic and the other supported
 functions evaluate during parsing. An outer `descend` emits their result;
 no additional `descend` is required for nested operands.
 
@@ -5171,14 +5161,14 @@ expressions are expanded in source order without a `seq` wrapper:
 (define "i" 0)
 (macro-repeat 5
   (descend i)
-  (define "i" (+ i 1)))
+  (define "i" (descend (+ i 1))))
 (undefine "i")
 ; Emits five sibling literals: 0 1 2 3 4.
 
 (define "i" 0)
 (macro-while (< i 5)
   (descend i)
-  (define "i" (+ i 1)))
+  (define "i" (descend (+ i 1))))
 (undefine "i")
 ; Emits the same five literals.
 ```
@@ -5204,7 +5194,7 @@ Existing expression, allocation and nesting limits still apply. There is no
 additional iteration limit; a nonterminating parse-time loop can prevent
 parsing from finishing. A configurable iteration limit may be added later.
 
-All restricted value functions use the same evaluation context. The
+All parse-time functions use the same evaluation context. The
 following functions return values during parsing; they do not implicitly emit
 expressions. Use `descend` to emit a value in ordinary source.
 
@@ -5259,8 +5249,8 @@ literal strings, not borrowed runtime views. None of these operations
 modifies its operands.
 
 ```lisp
-(define "TEXT" (str-from-chars 65 0 66))
-(define "TAIL" (str-drop TEXT 1))
+(define "TEXT" (descend (str-from-chars 65 0 66)))
+(define "TAIL" (descend (str-drop TEXT 1)))
 (macro-assert (== (str-size TAIL) 2))
 (macro-assert (== (str-char TAIL 0) 0))
 (descend (str-slice TEXT 2 1)) ; "B"
@@ -5278,7 +5268,7 @@ process environment. The emitted values do not read the environment again
 at runtime.
 
 ```lisp
-(define "KEY" (str "HO" "ME"))
+(define "KEY" (descend (str "HO" "ME")))
 (descend (env-var-has KEY))
 (descend (env-var-read KEY "/"))
 ```
@@ -5287,7 +5277,7 @@ at runtime.
 on success.
 
 The following additional internal functions share their spelling with runtime
-operations. They also evaluate during parsing only in restricted contexts.
+operations. They also evaluate during parsing only in parse-time contexts.
 
 | Internal parse-time function         | Meaning                                          |
 | ---                                  | ---                                              |
@@ -5310,7 +5300,7 @@ truth conversion and diagnostics. Unlike `and` and `or`, they eagerly
 resolve all operands from left to right. Numeric types may be mixed, and
 both operations return normalized `u32` booleans. Empty `xor` is false;
 `not` requires exactly one operand. The runtime argument capacity does
-not apply to restricted `xor`. A skipped operand of an outer `and` or `or`
+not apply to parse-time `xor`. A skipped operand of an outer `and` or `or`
 is still not evaluated. Ordinary `not` and `xor` calls remain runtime calls.
 
 ```lisp
@@ -5325,16 +5315,16 @@ arithmetic, overflow checks and finite-value behavior are unchanged. In
 particular, unsigned basic arithmetic wraps modulo 2³², signed overflow
 fails, and operations that permit non-finite `f32` results at runtime also
 permit them during parsing. No runtime argument capacity limit applies to
-restricted arithmetic. The arguments are resolved eagerly from left to right.
+parse-time arithmetic. The arguments are resolved eagerly from left to right.
 Generated numeric results have canonical spelling and retain their exact
 typed bits; they are not reparsed from decimal text.
 
 All [bitwise operations](#bitwise-operations), including `bit-cast` and
-optional extras when enabled, are also restricted functions with shared
+optional extras when enabled, are also parse-time functions with shared
 runtime validation. Use `descend` to emit the result:
 
 ```lisp
-(define "MASK" (bit-shl 1 7))
+(define "MASK" (descend (bit-shl 1 7)))
 (macro-assert (== MASK 128))
 (descend (bit-or MASK 15))
 (descend (bit-cast f32 0x3F800000))
@@ -5342,13 +5332,13 @@ runtime validation. Use `descend` to emit the result:
 ```
 
 ```lisp
-(define "CAPACITY" (* 80 25))
+(define "CAPACITY" (descend (* 80 25)))
 (macro-assert (== CAPACITY 2000))
 (descend (+ CAPACITY 1))
 (descend (type s (pow 2 10)))
 ```
 
-`(descend PARSE-TIME-EXPR)` explicitly emits a restricted expression’s value,
+`(descend PARSE-TIME-EXPR)` explicitly emits a parse-time expression’s value,
 including a definition reference. For example, `(descend (< 1 2))` emits
 `1`, whereas `(< 1 2)` alone remains a runtime call.
 
@@ -5360,20 +5350,20 @@ Both type predicates and `type` resolve their type operands normally,
 including encounter-order shadowing. All predicates produce `u32` booleans.
 
 ```lisp
-(define "FLAG" false)
+(define "FLAG" (descend false))
 (+ 2 (descend (is-defined (str "FL" "AG")))) ; 3
 (descend (not-defined "FLAG")) ; 0
-(define "KEY" (type name "FLAG"))
+(define "KEY" (descend (type name "FLAG")))
 (descend (is-defined KEY)) ; 1
 (descend (not-defined (type name "MISSING"))) ; 1
-(define "TYPE" i32)
+(define "TYPE" (descend i32))
 (descend (type TYPE 42))
 (descend (type (get "s") 42)) ; "42"
 (descend true) ; 1
 (descend false) ; 0
 ```
 
-The parser initially provides the following ordinary compile-time definitions:
+The parser initially provides the following ordinary parse-time definitions:
 
 | Name    | `u32` value           |
 | ---     | ---:                  |
@@ -5418,39 +5408,33 @@ independent of their runtime counterparts. To inspect a literal name such as
 `true` rather than its defined value, construct it with `(type name "true")`.
 
 ```lisp
-(define "TYPE" u32)
+(define "TYPE" (descend u32))
 (descend (type-is (< 123 321) TYPE)) ; 1
 (descend (type-is-not (< 123 321) 3)) ; 1
 (arr-new "foo" (descend u32) 16)
-(define "ARR-TYPE" u32)
+(define "ARR-TYPE" (descend u32))
 (arr-new "bar" (descend ARR-TYPE) 16)
 ```
 
-Type predicates reduce ordinary restricted expressions to their resulting
-literal type. When the operand is a named macro argument or is selected by
-`macro-get-arg`, however, the predicates classify the **supplied syntax**:
-ordinary expression lists remain `expr`, even if they could be reduced to
-restricted values. Forwarding or capturing an argument into a generated
-macro preserves this distinction. An explicit `descend` at either the
-expansion site or the inspection site requests restricted reduction before
-classification. Other restricted operations, such as arithmetic, still
-resolve their operands normally, including supplied arguments.
+Type predicates reduce ordinary parse-time expressions, but inspect the
+stored or supplied AST kind for definitions, named macro arguments and
+`macro-get-arg`. A supplied bare name remains `name` even when defined; a
+stored expression remains `expr`. Explicit `descend` requests reduction.
+The same rule applies to forwarded arguments and captured AST fragments.
 
 ```lisp
-(macro-assert (type-is (+ 20 22) u32))
+(define "FOO" 42)
 (macro "inspect" (args "x")
-  (macro-assert (type-is x expr))
+  (macro-assert (type-is x name))
+  (macro-assert (== (stringify x) "FOO"))
+  (macro-assert (type-is (macro-get-arg 0) name))
   (macro-assert (type-is (descend x) u32)))
-(expand-macro "inspect" (+ 20 22))
+(expand-macro "inspect" FOO)
 ```
 
-Bare operands may refer to compile-time definitions under the usual
-encounter-order shadowing rules. A supplied name referencing a definition
-resolves to its stored literal kind before type testing. These lookups never
-consult runtime variables. An unsupported operation outside type
-classification is a parse-time error **if reached**. Inspecting an ordinary
-argument list, such as `(/ 1 0)`, does not evaluate its contents; explicitly
-reducing it still fails.
+These lookups never consult runtime variables. Inspection of an unreduced
+stored or supplied expression such as `(/ 1 0)` does not execute it.
+Explicitly reducing it still fails.
 
 Both `(and)` and `(or)` evaluate left to right and **short-circuit**.
 As at runtime, numeric zero is false and nonzero is true; `(and)` with no
@@ -5501,8 +5485,8 @@ embedded `\0` bytes are meaningful. For numeric comparisons, use the
 respective `u32`, `i32`, or `f32` comparison directly, matching runtime
 semantics for equal-typed operands.
 
-In restricted comparisons, unquoted references such as `arg1` and `arg2`
-refer to macro parameters or global compile-time definitions. Resolve the
+In parse-time comparisons, unquoted references such as `arg1` and `arg2`
+refer to macro parameters or global parse-time definitions. Resolve the
 binding or definition first, then compare its literal value. A bare operand
 without a binding or definition is a parse-time error. A resolved value is
 not invalid merely because it has the `name` kind.
@@ -5530,9 +5514,9 @@ ordering and name-versus-string comparisons. For example:
 
 #### `(type)` for explicit literal conversions
 
-In a restricted expression, `(type TYPE VALUE)` performs the same scalar
+In a parse-time expression, `(type TYPE VALUE)` performs the same scalar
 conversions, range checks, truncation and formatting as runtime `(type)`.
-`TYPE` is a restricted expression resolving to a supported `u32` type number.
+`TYPE` is a parse-time expression resolving to a supported `u32` type number.
 Initial type definitions, macro parameters and computed type identifiers all
 work. The `name` target is parse-time only and converts strings into name
 expressions. Unquoted names are not runtime symbol lookups; use `stringify`
@@ -5668,7 +5652,7 @@ stops parsing when reached. String literals, substituted string arguments
 are supported.
 With no arguments, `(error)` reports the default message `Parse-time error`.
 A non-string result or an unsupported expression is rejected
-during parsing. Restricted `(str)` and `(type)` use their parse-time
+during parsing. Parse-time `(str)` and `(type)` use their parse-time
 implementations; runtime-only calls are never evaluated. `error` is
 not a native function and cannot be invoked through `(call)` as a parser
 operation.
@@ -5703,7 +5687,7 @@ even after truncation or a NUL. Empty string fragments are allowed, and
 `(error "")` reports an empty message. No runtime expressions are emitted;
 normal parser failure cleanup releases partial expressions and metadata.
 
-`error` accepts string-valued restricted expressions directly. For example:
+`error` accepts string-valued parse-time expressions directly. For example:
 
 ```lisp
 (error "Expected at least " (type s 100) " elements.")
@@ -5749,7 +5733,7 @@ condition stops parsing with `(macro-assert) assertion failed`, followed by
 NUL ends the visible message, and all fragments are still validated.
 Assertions preserve include and expansion traces and participate in normal
 parse-failure cleanup. They are not literal-producing functions and cannot
-be used as restricted value operands or invoked through runtime `call`.
+be used as parse-time value operands or invoked through runtime `call`.
 Unexpanded macros and unselected parse-time branches do not trigger them.
 An ordinary runtime `if` does not suppress a parse-time assertion.
 
@@ -5768,7 +5752,7 @@ the registration appeared inside an ordinary `do` or argument list.
 
 ```lisp
 (macro "calculate" (args "a" "b")
-  (define "temporary" (+ a b))
+  (define "temporary" (descend (+ a b)))
   (macro-defer (undefine "temporary"))
   (descend (* temporary 2)))
 
@@ -5816,9 +5800,9 @@ Options:
       --print-storage-usage      Print storage usage to stderr
       --no-print-storage-usage   Suppress storage usage printing
 
-  -DNAME, -D NAME                Define a compile-time flag (repeatable)
-  -DNAME=TYPE:VALUE              Define a compile-time value (last wins)
-  -D NAME=TYPE:VALUE             Define a compile-time value (last wins)
+  -DNAME, -D NAME                Define a parse-time flag (repeatable)
+  -DNAME=TYPE:VALUE              Define a parse-time value (last wins)
+  -D NAME=TYPE:VALUE             Define a parse-time value (last wins)
       --define NAME              Long form of -D (also --define=NAME)
       --define NAME=TYPE:VALUE   Long form of -D (also --define=NAME=TYPE:VALUE)
 
@@ -5860,7 +5844,7 @@ The original “argc”/“argv” remain unchanged.
 `-D` / `--define` flags select parse-time conditional branches without
 creating runtime variables. Repeated definitions override previous values.
 Use `-DDEBUG` for a flag or `-DDEBUG=u32:1` for a typed value. For details,
-see [compile-time conditions](#parse-time-extensions).
+see [parse-time conditions](#parse-time-extensions).
 
 Without a source file, Lispico reads `/dev/stdin`. Exactly one source file may
 be specified, either positionally or through `--source-file` / `-s`; specifying

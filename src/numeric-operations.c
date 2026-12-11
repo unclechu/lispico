@@ -3,7 +3,7 @@
 #include "numeric-operations.h"
 
 // Explicit allowlist: sharing calculations does not expose arbitrary runtime
-// functions to the restricted parser evaluator.
+// functions to the parse-time evaluator.
 NumericFunction find_numeric_function(const char *name) {
   static const struct {
     const char *name;
