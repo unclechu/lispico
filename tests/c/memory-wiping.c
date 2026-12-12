@@ -881,6 +881,10 @@ static void check_saved_locals(Interpreter *interpreter, bool fail) {
 }
 
 static const char metadata_source[] =
+  "(define \"TREE\" (seq (+ 1 2) \"owned\")) "
+  "(macro-assert (expr-is-seq TREE)) (macro-assert (== (expr-size TREE) 2)) "
+  "(define \"PART\" (expr-get TREE (+ 0 1))) (undefine \"TREE\") "
+  "(macro-assert (== PART \"owned\")) (undefine \"PART\") "
   "(macro \"variadic-clean\" (var-args \"prefix\") (macro-defer (macro-assert "
   "(== (macro-get-arg 1) \"owned\"))) (macro-assert (== argc 2)) "
   "(macro-assert (== (type-of (macro-get-arg 1)) expr)) "

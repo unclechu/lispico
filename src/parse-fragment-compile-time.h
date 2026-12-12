@@ -156,6 +156,8 @@ static ParseNativeCapability parse_native_capability(const char *name) {
     "has-env-var",
     "read-env-var",
     "type-of",
+    "expr-size",
+    "expr-is-seq",
     "kind-of",
     "type",
     "show",
@@ -173,7 +175,8 @@ static ParseNativeCapability parse_native_capability(const char *name) {
   if (
     strcmp(name, "descend") == 0 ||
     strcmp(name, "expand") == 0 ||
-    strcmp(name, "macro-get-arg") == 0
+    strcmp(name, "macro-get-arg") == 0 ||
+    strcmp(name, "expr-get") == 0
   ) return PARSE_NATIVE_BOTH;
 
   for (

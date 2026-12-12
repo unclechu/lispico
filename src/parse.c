@@ -428,6 +428,7 @@ typedef enum {
   PARSE_TIME_DESCEND,
   PARSE_TIME_EXPAND,
   PARSE_TIME_MACRO_GET_ARG,
+  PARSE_TIME_EXPR_GET,
 } ParseTimeForm;
 
 #include "parse-fragment-compile-time.h"
@@ -479,6 +480,8 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     length == (sizeof("macro-get-arg") - 1u) &&
     memcmp(name, "macro-get-arg", length) == 0
   ) return PARSE_TIME_MACRO_GET_ARG;
+  if (length == (sizeof("expr-get") - 1u) && memcmp(name, "expr-get", length) == 0)
+    return PARSE_TIME_EXPR_GET;
   if (length == (sizeof("macro") - 1u) && memcmp(name, "macro", length) == 0)
     return PARSE_TIME_MACRO;
   if (length == (sizeof("expand-macro") - 1u) && memcmp(name, "expand-macro", length) == 0)
@@ -1039,6 +1042,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
     case PARSE_TIME_SEQ:
       return parse_seq(parser, result);
     case PARSE_TIME_EXPAND:
+    case PARSE_TIME_EXPR_GET:
     case PARSE_TIME_DESCEND:
       parser->has_source_expressions = true;
       return parse_literal_form(parser, result);

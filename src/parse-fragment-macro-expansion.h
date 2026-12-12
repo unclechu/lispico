@@ -261,6 +261,16 @@ static bool select_macro_argument(
     return success;
 }
 
+// Select a child from an inspected list. The returned node borrows its
+// storage from the original syntax, never from a generated scalar literal.
+static bool select_expression_child(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const MacroNode **result
+);
+
 // Follow raw named or indexed argument references for syntax-sensitive uses,
 // such as a function-name position. Only the index is evaluated. In ordinary
 // syntax, implicit `argc` is not a formal parameter; a runtime name with that
@@ -303,6 +313,12 @@ static bool resolve_macro_argument_syntax(
       depth + 1u, // Inspect the list’s head at the next level.
       &head
     )) return false;
+    if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "expr-get") == 0) {
+      if (parse_time_kind(parser, bindings, "expr-get") != SYM_NATIVE_FUNCTION)
+        return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+      // Do not follow a selected name through the receiving macro’s bindings.
+      return select_expression_child(parser, node, bindings, depth, result);
+    }
     if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "macro-get-arg") == 0) {
       if (parse_time_kind(parser, bindings, "macro-get-arg") != SYM_NATIVE_FUNCTION)
         return parser_fail(parser, "Attempt to call a non-function parse-time binding");
@@ -382,6 +398,135 @@ static bool inspect_macro_operand(
       : MACRO_LITERAL_CLASSIFY_SYNTAX,
     result
   );
+}
+
+// A raw Confetti list may have a head named `seq` without being a splice.
+// Recognize only the actual structural sequence representation.
+static bool macro_expression_is_sequence(const MacroNode *node) {
+  const MacroNode *head = node->first_child;
+  return (
+    node->kind == EXPR_LIST &&
+    head != NULL &&
+    head->kind == EXPR_NAME &&
+    strcmp(head->text, "seq") == 0
+  );
+}
+
+static bool inspect_expression_list(
+  Parser *parser,
+  const MacroNode *argument,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const char *function,
+  MacroLiteral *result
+) {
+  if (!inspect_macro_operand(
+    parser,
+    argument,
+    bindings,
+    depth,
+    function,
+    "Expected an unreduced expression",
+    result
+  )) return false;
+  if (result->node.kind == EXPR_LIST || result->node.kind == MACRO_NODE_RAW_LIST)
+    return true;
+  char message[ERR_MSG_SIZE] = {0};
+  snprintf(message, sizeof(message), "(%s) expects an expr operand", function);
+  bool failed = parser_fail(parser, message);
+  memory_shred(&parser->interpreter->memory, message, sizeof(message));
+  return failed;
+}
+
+// Index the immediate children only. For a sequence, skip its structural
+// marker, but retain nested sequences as individual children.
+static const MacroNode* macro_expression_children(const MacroNode *node) {
+  if (macro_expression_is_sequence(node)) return node->first_child->next;
+  return node->first_child;
+}
+
+static bool select_expression_child(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const MacroNode **result
+) {
+  if (depth >= PARSER_MAX_DEPTH)
+    return parser_fail(parser, "Maximum expression inspection depth exceeded");
+  const MacroNode *argument = node->first_child->next;
+  if (argument == NULL || argument->next == NULL || argument->next->next != NULL)
+    return parser_fail(parser, "(expr-get) expects exactly two arguments");
+
+  MacroLiteral expression = {0};
+  MacroLiteral index = {0};
+  bool success = false;
+  if (!inspect_expression_list(
+    parser,
+    argument,
+    bindings,
+    depth + 1u, // Inspect the operand one level below the call.
+    "expr-get",
+    &expression
+  )) goto cleanup;
+  if (!resolve_macro_literal(
+    parser,
+    argument->next,
+    bindings,
+    depth + 1u, // Reduce only the index operand.
+    "(expr-get) index must be a parse-time u32 value",
+    &index
+  )) goto cleanup;
+  if (index.node.kind != EXPR_U32) {
+    parser_fail(parser, "(expr-get) index must be u32");
+    goto cleanup;
+  }
+
+  const MacroNode *child = macro_expression_children(&expression.node);
+  for (
+    uint32_t i = 0;
+    child != NULL && i < index.node.data;
+    i++
+  ) child = child->next;
+  if (child == NULL) {
+    parser_fail(parser, "(expr-get) index is out of bounds");
+    goto cleanup;
+  }
+  // Inspected lists borrow their children from existing syntax. Cleaning the
+  // temporary root descriptor does not free the selected node or its text.
+  *result = child;
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&parser->interpreter->memory, &index);
+    clean_macro_literal(&parser->interpreter->memory, &expression);
+    return success;
+}
+
+// A selected child is a single AST fragment, not its following siblings.
+// Confetti’s private target-quoting wrapper represents a string in the
+// translated AST, just as it does when rendered or emitted opaquely.
+static bool expression_child_syntax(
+  Parser *parser,
+  const MacroNode *child,
+  MacroNode *result
+) {
+  if (child->kind == MACRO_NODE_QUOTED_NAME) {
+    const MacroNode *name = child->first_child;
+    if (name == NULL || name->kind != EXPR_NAME)
+      return parser_fail(parser, "(expr-get) invalid quoted target name");
+    *result = (MacroNode) {
+      .kind = EXPR_STRING,
+      .text = name->text,
+      .text_length = name->text_length,
+      .location = child->location,
+    };
+  } else {
+    *result = *child;
+    result->next = NULL;
+  }
+  return true;
 }
 
 static bool transform_macro_literal(
@@ -1035,6 +1180,62 @@ static bool evaluate_macro_type_of(
     return success;
 }
 
+// Both queries inspect the same list representation as `expr-get`.
+static bool evaluate_macro_expression_query(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  bool sequence_query,
+  MacroLiteral *result
+) {
+  const char *function = sequence_query ? "expr-is-seq" : "expr-size";
+  const MacroNode *argument = node->first_child->next;
+  if (argument == NULL || argument->next != NULL) {
+    return parser_fail(
+      parser,
+      sequence_query
+        ? "(expr-is-seq) expects exactly one argument"
+        : "(expr-size) expects exactly one argument"
+    );
+  }
+  MacroLiteral expression = {0};
+  bool success = false;
+  if (!inspect_expression_list(
+    parser,
+    argument,
+    bindings,
+    depth + 1u, // Inspect the operand one level below the call.
+    function,
+    &expression
+  )) goto cleanup;
+
+  if (sequence_query) {
+    set_macro_boolean(result, node, macro_expression_is_sequence(&expression.node));
+    success = true;
+    goto cleanup;
+  }
+
+  ParseTimeValue value = { .kind = EXPR_U32 };
+  for (
+    const MacroNode *child = macro_expression_children(&expression.node);
+    child != NULL;
+    child = child->next
+  ) {
+    if (value.data == UINT32_MAX) {
+      parser_fail(parser, "(expr-size) expression size exceeds u32");
+      goto cleanup;
+    }
+    value.data++;
+  }
+  success = resolve_definition_value(parser, node, &value, result);
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&parser->interpreter->memory, &expression);
+    return success;
+}
+
 // Store resolved fragments until the exact output length is known. Resolving
 // each fragment once avoids repeating transformations or quadratic copying.
 typedef struct MacroStringFragment {
@@ -1624,7 +1825,8 @@ static bool resolve_macro_literal_impl(
         (
           strcmp(head->text, "descend") != 0 &&
           strcmp(head->text, "expand") != 0 &&
-          strcmp(head->text, "macro-get-arg") != 0
+          strcmp(head->text, "macro-get-arg") != 0 &&
+          strcmp(head->text, "expr-get") != 0
         )
       ) {
         result->node = *node;
@@ -1654,7 +1856,8 @@ static bool resolve_macro_literal_impl(
         mode == MACRO_LITERAL_CLASSIFY_ARGUMENT &&
         strcmp(name, "descend") != 0 &&
         strcmp(name, "expand") != 0 &&
-        strcmp(name, "macro-get-arg") != 0
+        strcmp(name, "macro-get-arg") != 0 &&
+        strcmp(name, "expr-get") != 0
       ) {
         result->node = *node;
         return true;
@@ -1719,6 +1922,39 @@ static bool resolve_macro_literal_impl(
           result
         );
       }
+      if (strcmp(name, "expr-get") == 0) {
+        const MacroNode *child = NULL;
+        if (!select_expression_child(parser, node, bindings, depth, &child)) return false;
+        MacroNode selected = {0};
+        if (!expression_child_syntax(parser, child, &selected)) return false;
+        // Syntax inspection stops at the selected child, even if it is itself
+        // a substitution wrapper. A value consumer may reduce it separately.
+        if (mode != MACRO_LITERAL_VALUE) {
+          result->node = selected;
+          memory_shred(&parser->interpreter->memory, &selected, sizeof(selected));
+          return true;
+        }
+        bool success = resolve_macro_literal_impl(
+          parser,
+          &selected,
+          NULL, // Do not capture names from the receiving macro.
+          depth + 1u,
+          invalid_message,
+          mode,
+          result
+        );
+        memory_shred(&parser->interpreter->memory, &selected, sizeof(selected));
+        return success;
+      }
+      if (strcmp(name, "expr-size") == 0 || strcmp(name, "expr-is-seq") == 0)
+        return evaluate_macro_expression_query(
+          parser,
+          node,
+          bindings,
+          depth,
+          strcmp(name, "expr-is-seq") == 0,
+          result
+        );
       if (strcmp(name, "expand") == 0) {
         const MacroNode *argument = node->first_child->next;
         if (argument == NULL || argument->next != NULL || argument->kind != EXPR_NAME)
@@ -2901,6 +3137,17 @@ static bool capture_definition_syntax(
         clean_macro_literal(&parser->interpreter->memory, &literal);
         return success;
       }
+      if (strcmp(head->text, "expr-get") == 0) {
+        const MacroNode *child = NULL;
+        if (!select_expression_child(parser, source, bindings, depth, &child)) return false;
+        MacroNode selected = {0};
+        if (!expression_child_syntax(parser, child, &selected)) return false;
+        // A definition owns its selected subtree independently of the source.
+        // Clone it without reprocessing its contents or capturing local names.
+        bool success = clone_macro_syntax(parser, &selected, NULL, NULL, depth, result);
+        memory_shred(&parser->interpreter->memory, &selected, sizeof(selected));
+        return success;
+      }
       if (strcmp(head->text, "macro-get-arg") == 0 && bindings != NULL) {
         const MacroNode *argument = NULL;
         const MacroBinding *caller = NULL;
@@ -3160,6 +3407,27 @@ static bool emit_macro_node_impl(
         (capability == PARSE_NATIVE_STRUCTURAL || capability == PARSE_NATIVE_BOTH) &&
         parse_time_kind(parser, bindings, resolved_head->text) != SYM_NATIVE_FUNCTION
       ) return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+    }
+
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "expr-get") == 0
+    ) {
+      const MacroNode *child = NULL;
+      if (!select_expression_child(
+        parser,
+        node,
+        bindings,
+        0, // Direct substitution starts at the root of parse-time evaluation.
+        &child
+      )) return false;
+      MacroNode selected = {0};
+      if (!expression_child_syntax(parser, child, &selected)) return false;
+      parser->has_source_expressions = true;
+      bool success = emit_stored_syntax(parser, &selected, active, result);
+      memory_shred(&parser->interpreter->memory, &selected, sizeof(selected));
+      return success;
     }
 
     // Indexed argument substitution, like a formal name, emits raw syntax.
