@@ -928,6 +928,8 @@ static bool parse_include_file(
     .metadata = parser->metadata,
     .macros = parser->macros,
     .active_macro = parser->active_macro,
+    .capture = parser->capture,
+    .capture_depth = parser->capture_depth,
     .definitions = parser->definitions,
     .splice_depth = parser->splice_depth,
     .include_once_entries = parser->include_once_entries,
@@ -1021,6 +1023,10 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
   uint32_t byte_offset = (uint32_t)parser->position;
   uint32_t line = (uint32_t)parser->line;
   uint32_t column = (uint32_t)parser->column;
+
+  // A generated include can contribute syntax to a captured macro result.
+  // Use the raw emitter rather than allocating ordinary runtime expressions.
+  if (parser->capture != NULL) return parse_literal_form(parser, result);
 
   // Instructions, flag definitions and diagnostic forms do not count as source expressions.
   // Ordinary expressions and includes prevent a later include-once declaration

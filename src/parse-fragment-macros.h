@@ -149,6 +149,8 @@ static bool parse_restricted_string(
   if (!skip_layout(parser)) return false;
   if (parser->position >= parser->length || current_char(parser) == ')')
     return parser_fail(parser, invalid);
+  bool preserve = parser->definitions->preserve_retired;
+  MacroNode *checkpoint = parser->macros->temporary_syntax;
   MacroNode *node = NULL;
   MacroLiteral literal = {0};
   bool success = parse_macro_node(parser, &node);
@@ -168,6 +170,7 @@ static bool parse_restricted_string(
   );
   clean_macro_literal(&parser->interpreter->memory, &literal);
   free_macro_nodes(&parser->interpreter->memory, node);
+  release_macro_temporaries(parser, checkpoint, preserve);
   return success;
 }
 

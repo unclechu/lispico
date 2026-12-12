@@ -46,6 +46,9 @@ typedef struct SourceDefinition {
 typedef struct {
   const ParseTimeDefinition *host;
   SourceDefinition *source;
+  SourceDefinition *retired; // Replaced entries still borrowed by an active syntax operation.
+  bool preserve_retired;
+  uint64_t protected_generation; // Only earlier definitions can be borrowed across a capture.
   uint64_t generation; // Shared encounter counter for definitions and macro binding snapshots.
   uint64_t macro_invocation_counter;
 } ParseTimeDefinitionContext;
@@ -83,6 +86,7 @@ typedef struct MacroDefinition {
 typedef struct {
   MacroDefinition *first;
   MacroDefinition *last;
+  MacroNode *temporary_syntax; // Captured roots borrowed by syntax inspectors.
 } MacroContext;
 
 // One temporary mapping from a formal parameter to its actual argument syntax.
@@ -143,12 +147,18 @@ typedef struct MacroLocalDefinition {
 } MacroLocalDefinition;
 
 struct MacroDeferScope {
+  const MacroExpansionFrame *frame; // Invocation owning this binding environment.
   char local_prefix[sizeof("_LOCAL_18446744073709551615_")];
   MacroLocalDefinition *locals;
   MacroBinding include_bindings; // Scope-only environment for generated source files.
   MacroDeferredRegistration *first;
   bool exiting;
 };
+
+// Append cursor for a captured sibling chain. Nested lists temporarily redirect it.
+typedef struct {
+  MacroNode **tail;
+} MacroCapture;
 
 typedef struct {
   Interpreter *interpreter;
@@ -164,6 +174,8 @@ typedef struct {
   ProgramMetadata *metadata; // Owned by the current parse operation.
   MacroContext *macros; // Shared across includes and selected conditions.
   const MacroExpansionFrame *active_macro; // Parent when parsing macro-generated includes.
+  MacroCapture *capture; // Non-NULL when emitting captured AST rather than runtime nodes.
+  uint32_t capture_depth; // Bounds nested capture even across caller environments.
   ParseTimeDefinitionContext *definitions; // Shared host definitions and source overrides.
   uint32_t splice_depth; // Nesting of transparent parse-time lists, including conditions.
   IncludeOnceEntry **include_once_entries; // Shared across the entire parse operation.

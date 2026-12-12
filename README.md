@@ -4751,10 +4751,12 @@ reprocessed as parse-time functions:
 (expand CAPTURED) ; (+ 2 (- 5 3))
 ```
 
-A stored `define`, `expand-macro`, `when-defined` or other parse-time call
-inserted into runtime syntax remains a regular runtime call, rather than
-executing at parse time. This also applies to substituted macro arguments.
-Sequences are spliced without recursively interpreting their elements.
+A stored `define`, `when-defined` or other parse-time call inserted into
+runtime syntax remains a regular runtime call rather than executing at
+parse time. Explicit substitution wrappers in authored syntax, including
+`expand-macro`, are processed during construction. The AST obtained by
+substitution is not reprocessed. Sequences are spliced without recursively
+interpreting their elements.
 
 `get` accepts a name or string key and looks up the corresponding binding.
 A key must be nonempty and contain no embedded NUL bytes. An absent target
@@ -5031,6 +5033,45 @@ Parser calls written in the macro body are processed normally. Calls
 inserted from actual arguments or definitions are not recursively dispatched.
 Recursive invocations coming from the expanded macro body, including
 mutually recursive macro definitions, are rejected.
+
+#### Capturing macro expansion as AST
+
+An authored `(expand-macro NAME EXPR…)` can also occur in a definition
+initializer or a parse-time expression. Instead of reserving runtime
+expression slots, it captures the expanded output as independently owned
+AST. Zero emitted expressions produce an empty `(seq)`, one produces that
+AST itself, and multiple expressions produce a `(seq …)` containing the
+emitted siblings in order (including output from `macro-defer`).
+
+```lisp
+(macro "list" (var-args)
+  (local-define "result" (nil))
+  (local-define "i" (descend argc))
+  (macro-repeat argc
+    (local-define "i" (descend (- i 1)))
+    (local-define "result" (cons (macro-get-arg i) (expand result))))
+  (expand result))
+
+(define "some-list" (expand-macro "list" 10 20 30 40 50))
+(macro-assert (== (expr-size some-list) 3))
+(macro-assert (== (expr-get some-list 1) 10))
+(println (descend (stringify some-list)))
+```
+
+The `cons` and `nil` calls here are just AST; they need not be runtime
+functions. The expansion can be inspected directly by `type-of`,
+`stringify`, `show`, `expr-size`, `expr-is-seq` or `expr-get`. A surrounding
+value-consuming function can instead reduce the resulting AST. Macro
+expansion itself does not reduce ordinary emitted expressions.
+
+Macro bodies, selected branches, loops, generated includes and deferred
+expressions retain their ordinary parse-time effects. In particular,
+global definitions and instructions created during capture remain visible.
+Local definitions are removed after the invocation’s deferred expressions.
+The captured output survives that cleanup, and a later substitution does
+not recursively dispatch its contents. Actual arguments remain lazy;
+finite nested macro calls supplied as arguments can be captured when
+selected, while recursive calls from macro bodies remain errors.
 
 #### Variadic macros and indexed argument substitution
 
@@ -5503,7 +5544,9 @@ For `get`, `macro-get-arg` and `expr-get`, the surrounding context determines
 whether retrieved syntax is reduced. An inspection function preserves a direct
 ordinary call to `get` as an expression; use `descend` to invoke it there.
 `macro-get-arg` and `expr-get` are explicit substitution wrappers, so their
-indices are resolved even in syntax inspection. Reduction never updates the
+indices are resolved even in syntax inspection. An authored `expand-macro`
+is also an explicit wrapper: syntax inspection captures its output, while
+value consumption may additionally reduce it. Reduction never updates the
 stored AST of a definition or argument.
 
 The three string queries share their runtime counterparts’ implementations

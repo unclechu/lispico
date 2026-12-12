@@ -116,6 +116,7 @@ static const MacroBinding* find_visible_macro_binding(
 typedef struct {
   MacroNode node;
   char *owned_text;
+  bool detached_syntax; // A captured or selected AST already resolved in its original scope.
 } MacroLiteral;
 
 static void clean_macro_literal(const MemoryState *memory, MacroLiteral *literal) {
@@ -196,6 +197,50 @@ static bool resolve_macro_literal_impl(
   MacroLiteralMode mode,
   MacroLiteral *result
 );
+
+// Capture an authored macro invocation without reserving runtime storage.
+static bool capture_macro_expansion(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  MacroNode **result
+);
+
+// Inspectors borrow selected nodes, including children of captured expansions.
+// Keep the root alive for the duration of the enclosing syntax operation.
+static bool borrow_macro_expansion(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  const MacroNode **result
+) {
+  MacroNode *syntax = NULL;
+  if (!capture_macro_expansion(parser, node, bindings, &syntax)) return false;
+  syntax->next = parser->macros->temporary_syntax;
+  parser->macros->temporary_syntax = syntax;
+  *result = syntax;
+  return true;
+}
+
+static void release_macro_temporaries(
+  Parser *parser,
+  MacroNode *checkpoint,
+  bool preserve
+) {
+  // Only the outer operation may release earlier ASTs borrowed by its
+  // operands. Emission and directive strings own their final results.
+  if (!preserve) {
+    while (parser->macros->temporary_syntax != checkpoint) {
+      MacroNode *temporary = parser->macros->temporary_syntax;
+      parser->macros->temporary_syntax = temporary->next;
+      temporary->next = NULL;
+      free_macro_nodes(&parser->interpreter->memory, temporary);
+    }
+    free_retired_source_definitions(&parser->interpreter->memory, parser->definitions);
+    parser->definitions->preserve_retired = false;
+    parser->definitions->protected_generation = 0;
+  }
+}
 
 // Select raw actual syntax, rather than evaluating it. The index is a
 // parse-time expression in this invocation; the selected argument retains
@@ -1726,15 +1771,20 @@ static bool get_macro_value(
     &key
   )) goto cleanup;
   if (key.node.kind == EXPR_LIST || key.node.kind == MACRO_NODE_RAW_LIST) {
-    clean_macro_literal(&parser->interpreter->memory, &key);
-    if (!resolve_macro_literal(
+    // Do not invoke a captured macro (or select its child) a second time
+    // merely because the resulting AST still needs reduction to a key.
+    MacroLiteral reduced = {0};
+    bool valid = resolve_macro_literal(
       parser,
-      argument,
-      bindings,
+      key.detached_syntax ? &key.node : argument,
+      key.detached_syntax ? NULL : bindings,
       depth + 1u,
       "(get) expects a name or string value",
-      &key
-    )) goto cleanup;
+      &reduced
+    );
+    clean_macro_literal(&parser->interpreter->memory, &key);
+    key = reduced;
+    if (!valid) goto cleanup;
   }
   if (key.node.kind != EXPR_NAME && key.node.kind != EXPR_STRING) {
     parser_fail(parser, "(get) expects a name or string value");
@@ -1893,7 +1943,8 @@ static bool resolve_macro_literal_impl(
           strcmp(head->text, "descend") != 0 &&
           strcmp(head->text, "expand") != 0 &&
           strcmp(head->text, "macro-get-arg") != 0 &&
-          strcmp(head->text, "expr-get") != 0
+          strcmp(head->text, "expr-get") != 0 &&
+          strcmp(head->text, "expand-macro") != 0
         )
       ) {
         result->node = *node;
@@ -1924,7 +1975,8 @@ static bool resolve_macro_literal_impl(
         strcmp(name, "descend") != 0 &&
         strcmp(name, "expand") != 0 &&
         strcmp(name, "macro-get-arg") != 0 &&
-        strcmp(name, "expr-get") != 0
+        strcmp(name, "expr-get") != 0 &&
+        strcmp(name, "expand-macro") != 0
       ) {
         result->node = *node;
         return true;
@@ -1964,6 +2016,28 @@ static bool resolve_macro_literal_impl(
         memory_shred(&parser->interpreter->memory, message, sizeof(message));
         return failed;
       }
+      if (strcmp(name, "expand-macro") == 0) {
+        const MacroNode *syntax = NULL;
+        if (!borrow_macro_expansion(parser, node, bindings, &syntax)) return false;
+        MacroNode captured = *syntax;
+        captured.next = NULL;
+        if (mode != MACRO_LITERAL_VALUE) {
+          result->node = captured;
+          result->detached_syntax = true;
+          return true;
+        }
+        // Explicit value consumers may reduce the output, but not in the
+        // receiving macro’s binding environment.
+        return resolve_macro_literal_impl(
+          parser,
+          &captured,
+          NULL,
+          depth + 1u,
+          invalid_message,
+          mode,
+          result
+        );
+      }
       if (strcmp(name, "macro-get-arg") == 0) {
         const MacroNode *argument = NULL;
         const MacroBinding *argument_bindings = NULL;
@@ -1998,6 +2072,7 @@ static bool resolve_macro_literal_impl(
         // a substitution wrapper. A value consumer may reduce it separately.
         if (mode != MACRO_LITERAL_VALUE) {
           result->node = selected;
+          result->detached_syntax = true;
           memory_shred(&parser->interpreter->memory, &selected, sizeof(selected));
           return true;
         }
@@ -2978,13 +3053,18 @@ static void clear_macro_locals(Parser *parser, MacroDeferScope *scope) {
       ParseTimeValue numeric = {0};
       if (find_initial_definition(parser->definitions, local->name, &numeric) != NULL) {
         // Preserve the usual undefine mask if a host key collided with ours.
-        free_macro_nodes(memory, definition->syntax);
+        if (definition->syntax != NULL && source_definition_is_protected(parser, definition)) {
+          definition->syntax->next = parser->macros->temporary_syntax;
+          parser->macros->temporary_syntax = definition->syntax;
+        } else {
+          free_macro_nodes(memory, definition->syntax);
+        }
         definition->syntax = NULL;
         definition->defined = false;
         definition->generation = 0;
       } else {
         *link = definition->next;
-        free_source_definition(memory, definition);
+        release_source_definition(parser, definition);
       }
     }
     memory_shred(memory, local, local->size);
@@ -3100,6 +3180,7 @@ static bool expand_macro(
   // a nested invocation creates its own trace linked to this one.
   const MacroExpansionTrace *trace = active != NULL ? active->trace : NULL;
   if (
+    parser->capture == NULL &&
     parser->interpreter->storage.expression_source_locations != NULL &&
     parser->includes != NULL &&
     parser->includes->registry != NULL
@@ -3123,6 +3204,7 @@ static bool expand_macro(
     .trace = trace,
     .defer_scope = &defer_scope,
   };
+  defer_scope.frame = &expansion;
   *result = (ParsedExpressions) { .first = EXPR_NONE, .last = EXPR_NONE };
   // Emit every body expression in order and splice its result into the output.
   // A body containing `(* a 2)` and `(+ b 5)` emits two sibling ranges; an
@@ -3163,6 +3245,100 @@ static bool expand_macro(
     memory_shred(&parser->interpreter->memory, argc_text, sizeof(argc_text));
     definition->active_count--;
     reclaim_retired_macros(&parser->interpreter->memory, parser->macros);
+    return success;
+}
+
+static bool expand_macro_call(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  const MacroExpansionFrame *active,
+  ParsedExpressions *result
+) {
+  const MacroNode *name = node->first_child->next;
+  MacroLiteral literal = {0};
+  bool valid = resolve_directive_string(
+    parser,
+    name,
+    bindings,
+    "(expand-macro) requires a parse-time string name",
+    "Macro name must be nonempty and contain no null bytes",
+    &literal
+  );
+  MacroDefinition *definition =
+    (valid && parse_time_kind(parser, bindings, literal.node.text) == PARSE_TIME_MACRO_KIND)
+      ? find_macro(parser->macros, literal.node.text)
+      : NULL;
+  clean_macro_literal(&parser->interpreter->memory, &literal);
+  if (!valid) return false;
+  if (definition == NULL)
+    return parser_fail(parser, "Macro is not defined before expansion");
+  return expand_macro(parser, definition, name->next, bindings, node->location, active, result);
+}
+
+// A separate output cursor shares all parse-time state, but collects only
+// syntax. No runtime expressions, text allocations or jump caches are touched.
+static bool capture_macro_expansion(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  MacroNode **result
+) {
+  if (parser->capture_depth >= PARSER_MAX_DEPTH)
+    return parser_fail(parser, "Maximum macro capture depth exceeded");
+  // The actual argument’s original environment determines recursion checks.
+  // A finite nested call supplied by the caller is not body recursion.
+  const MacroExpansionFrame *active =
+    (bindings != NULL && bindings->scope != NULL) ? bindings->scope->frame : NULL;
+  MacroNode *children = NULL;
+  MacroCapture output = { .tail = &children };
+  Parser capture = *parser;
+  capture.capture = &output;
+  capture.capture_depth++;
+  if (active == NULL && node->location.source_id == parser->source_id) {
+    capture.position = node->location.byte_offset;
+    capture.line = node->location.line;
+    capture.column = node->location.column;
+  }
+  // New definitions created within this invocation cannot have been borrowed
+  // by its caller. Protect them only if a later nested capture needs to.
+  parser->definitions->preserve_retired = true;
+  parser->definitions->protected_generation = parser->definitions->generation;
+  *result = NULL;
+  ParsedExpressions unused = { .first = EXPR_NONE, .last = EXPR_NONE };
+  bool success = false;
+  if (!expand_macro_call(&capture, node, bindings, active, &unused)) goto cleanup;
+
+  // A single emitted expression retains its own type. Zero or multiple
+  // expressions become a structural sequence, including an empty sequence.
+  if (children != NULL && children->next == NULL) {
+    *result = children;
+    children = NULL;
+  } else {
+    MacroNode marker = {
+      .kind = EXPR_NAME,
+      .text = "seq",
+      .text_length = sizeof("seq") - 1u, // Exclude the terminating NUL.
+      .location = node->location,
+    };
+    MacroNode sequence = {
+      .kind = EXPR_LIST,
+      .first_child = &marker,
+      .location = node->location,
+    };
+    if (!clone_macro_syntax(parser, &sequence, NULL, NULL, 0, result)) goto cleanup;
+    (*result)->first_child->next = children;
+    children = NULL;
+  }
+  success = true;
+  goto cleanup;
+
+  cleanup:
+    free_macro_nodes(&parser->interpreter->memory, children);
+    if (!success) {
+      free_macro_nodes(&parser->interpreter->memory, *result);
+      *result = NULL;
+    }
     return success;
 }
 
@@ -3226,6 +3402,8 @@ static bool capture_definition_syntax(
         parse_native_capability(head->text) == PARSE_NATIVE_BOTH &&
         parse_time_kind(parser, bindings, head->text) != SYM_NATIVE_FUNCTION
       ) return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+      if (strcmp(head->text, "expand-macro") == 0)
+        return capture_macro_expansion(parser, source, bindings, result);
       if (strcmp(head->text, "expand") == 0) {
         const MacroNode *name = head->next;
         if (name == NULL || name->next != NULL || name->kind != EXPR_NAME)
@@ -3596,6 +3774,7 @@ static bool emit_macro_node_impl(
     return success;
   }
 
+  const MacroNode *resolved_list_head = NULL;
   if (!opaque && node->kind == EXPR_LIST) {
     const MacroNode *head = node->first_child;
     // A substituted function-name position can also designate a parser operation.
@@ -3607,6 +3786,11 @@ static bool emit_macro_node_impl(
       0, // Start a new raw argument lookup.
       &resolved_head
     )) return false;
+
+    // A computed name may have required a captured macro expansion. Reuse
+    // it when emitting an ordinary call instead of invoking it a second time.
+    if (resolved_head != NULL && resolved_head != head && resolved_head->kind == EXPR_NAME)
+      resolved_list_head = resolved_head;
 
     // Structural functions are not runtime calls, even if a visible binding
     // overrides one. Ordinary runtime functions remain in their own namespace.
@@ -3762,33 +3946,7 @@ static bool emit_macro_node_impl(
       strcmp(head->text, "expand-macro") == 0
     ) {
       parser->has_source_expressions = true;
-      const MacroNode *name = head->next;
-      MacroLiteral literal = {0};
-      bool valid = resolve_directive_string(
-        parser,
-        name,
-        bindings,
-        "(expand-macro) requires a parse-time string name",
-        "Macro name must be nonempty and contain no null bytes",
-        &literal
-      );
-      MacroDefinition *definition =
-        (valid && parse_time_kind(parser, bindings, literal.node.text) == PARSE_TIME_MACRO_KIND)
-          ? find_macro(parser->macros, literal.node.text)
-          : NULL;
-      clean_macro_literal(&parser->interpreter->memory, &literal);
-      if (!valid) return false;
-      if (definition == NULL)
-        return parser_fail(parser, "Macro is not defined before expansion");
-      return expand_macro(
-        parser,
-        definition,
-        name->next,
-        bindings,
-        node->location,
-        active,
-        result
-      );
+      return expand_macro_call(parser, node, bindings, active, result);
     }
     // `(instruction "custom" x)` and `(macro "inner" (args) 42)` have
     // parse-time effects, but their wrappers contribute no runtime expressions.
@@ -3887,6 +4045,44 @@ static bool emit_macro_node_impl(
   )
     return parser_fail(parser, "Maximum nesting depth exceeded");
 
+  if (parser->capture != NULL) {
+    // Clone only the root; process its authored children through the same
+    // emitter so splices and deferred parse-time effects behave identically.
+    MacroNode root = *node;
+    root.first_child = NULL;
+    MacroNode *copy = NULL;
+    bool success = clone_macro_syntax(parser, &root, NULL, NULL, 0, &copy);
+    if (copy != NULL) {
+      *parser->capture->tail = copy;
+      parser->capture->tail = &copy->next;
+    }
+    if (!success) return false;
+    parser->has_source_expressions = true;
+    if (kind != EXPR_LIST) return true;
+
+    MacroNode **outer_tail = parser->capture->tail;
+    parser->capture->tail = &copy->first_child;
+    parser->depth++;
+    for (const MacroNode *child = node->first_child; child != NULL; child = child->next) {
+      ParsedExpressions unused = { .first = EXPR_NONE, .last = EXPR_NONE };
+      bool selected_head = child == node->first_child && resolved_list_head != NULL;
+      if (!emit_macro_node_impl(
+        parser,
+        selected_head ? resolved_list_head : child,
+        selected_head ? NULL : bindings,
+        active,
+        &unused,
+        opaque || selected_head
+      )) {
+        success = false;
+        break;
+      }
+    }
+    parser->depth--;
+    parser->capture->tail = outer_tail;
+    return success;
+  }
+
   // Ordinary syntax becomes an interpreter expression here. Numeric data is
   // copied directly; names and strings receive their own runtime text storage.
   parser->has_source_expressions = true;
@@ -3921,7 +4117,15 @@ static bool emit_macro_node_impl(
     const MacroNode *child = node->first_child;
     while (child != NULL) {
       ParsedExpressions added = { .first = EXPR_NONE, .last = EXPR_NONE };
-      if (!emit_macro_node_impl(parser, child, bindings, active, &added, opaque)) {
+      bool selected_head = child == node->first_child && resolved_list_head != NULL;
+      if (!emit_macro_node_impl(
+        parser,
+        selected_head ? resolved_list_head : child,
+        selected_head ? NULL : bindings,
+        active,
+        &added,
+        opaque || selected_head
+      )) {
         parser->depth--;
         return false;
       }
@@ -3942,5 +4146,9 @@ static bool emit_macro_node(
   const MacroExpansionFrame *active,
   ParsedExpressions *result
 ) {
-  return emit_macro_node_impl(parser, node, bindings, active, result, false);
+  bool preserve = parser->definitions->preserve_retired;
+  MacroNode *checkpoint = parser->macros->temporary_syntax;
+  bool success = emit_macro_node_impl(parser, node, bindings, active, result, false);
+  release_macro_temporaries(parser, checkpoint, preserve);
+  return success;
 }

@@ -881,6 +881,12 @@ static void check_saved_locals(Interpreter *interpreter, bool fail) {
 }
 
 static const char metadata_source[] =
+  "(macro \"capture-clean\" (args) (local-define \"x\" \"owned\") "
+  "(macro-defer (expand x)) (+ 1 2)) "
+  "(define \"CAPTURE\" (expand-macro \"capture-clean\")) "
+  "(macro-assert (== (expr-get CAPTURE 1) \"owned\")) "
+  "(macro-assert (== (expr-size (expand-macro \"capture-clean\")) 2)) "
+  "(undefine \"CAPTURE\") "
   "(macro \"local-clean\" (args \"arg\") "
   "(local-define \"x\" arg) (local-define \"ref\" (descend (define-ref \"x\"))) "
   "(macro-defer (macro-assert (== (get ref) \"owned\"))) "

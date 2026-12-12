@@ -133,7 +133,6 @@ static ParseNativeCapability parse_native_capability(const char *name) {
     "local-define",
     "undefine",
     "macro",
-    "expand-macro",
     "macro-if",
     "macro-repeat",
     "macro-while",
@@ -177,6 +176,7 @@ static ParseNativeCapability parse_native_capability(const char *name) {
   if (
     strcmp(name, "descend") == 0 ||
     strcmp(name, "expand") == 0 ||
+    strcmp(name, "expand-macro") == 0 ||
     strcmp(name, "macro-get-arg") == 0 ||
     strcmp(name, "expr-get") == 0
   ) return PARSE_NATIVE_BOTH;
@@ -378,6 +378,8 @@ static void free_macro_context(const MemoryState *memory, MacroContext *context)
     free_macro_definition(memory, definition);
   }
   context->last = NULL;
+  free_macro_nodes(memory, context->temporary_syntax);
+  context->temporary_syntax = NULL;
 }
 
 // A replaced macro is invisible immediately, but its active invocations still
@@ -410,6 +412,39 @@ static void free_source_definition(const MemoryState *memory, SourceDefinition *
   free_macro_nodes(memory, definition->syntax);
   memory_shred(memory, definition, definition->size);
   memory_deallocate(memory, definition);
+}
+
+// A captured expansion can redefine a value borrowed by its enclosing
+// operation (for example the first operand of a comparison). Keep such
+// entries alive until that operation finishes; they are no longer visible.
+static bool source_definition_is_protected(
+  const Parser *parser,
+  const SourceDefinition *definition
+) {
+  return (
+    parser->definitions->preserve_retired &&
+    definition->generation <= parser->definitions->protected_generation
+  );
+}
+
+static void release_source_definition(Parser *parser, SourceDefinition *definition) {
+  if (source_definition_is_protected(parser, definition)) {
+    definition->next = parser->definitions->retired;
+    parser->definitions->retired = definition;
+  } else {
+    free_source_definition(&parser->interpreter->memory, definition);
+  }
+}
+
+static void free_retired_source_definitions(
+  const MemoryState *memory,
+  ParseTimeDefinitionContext *context
+) {
+  while (context->retired != NULL) {
+    SourceDefinition *definition = context->retired;
+    context->retired = definition->next;
+    free_source_definition(memory, definition);
+  }
 }
 
 // A NULL AST means `undefine`. A successful call takes ownership of syntax.
@@ -462,7 +497,7 @@ static bool set_parse_time_definition(
     retire_macro(parser, name);
     if (previous != NULL) {
       *link = previous->next;
-      free_source_definition(&parser->interpreter->memory, previous);
+      release_source_definition(parser, previous);
     }
     return true;
   }
@@ -486,7 +521,7 @@ static bool set_parse_time_definition(
   }
   retire_macro(parser, name);
   *link = definition;
-  if (previous != NULL) free_source_definition(&parser->interpreter->memory, previous);
+  if (previous != NULL) release_source_definition(parser, previous);
   return true;
 }
 
@@ -516,6 +551,7 @@ static void free_source_definitions(
   const MemoryState *memory,
   ParseTimeDefinitionContext *context
 ) {
+  free_retired_source_definitions(memory, context);
   while (context->source != NULL) {
     SourceDefinition *definition = context->source;
     context->source = definition->next;
