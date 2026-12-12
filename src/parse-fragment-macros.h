@@ -155,7 +155,7 @@ static bool parse_restricted_string(
   if (success) success = resolve_directive_string(
     parser,
     node,
-    NULL,
+    source_macro_bindings(parser),
     invalid,
     invalid_bytes,
     &literal
@@ -317,7 +317,10 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     "Macro name must be nonempty and contain no null bytes",
     &name
   )) return false;
-  MacroDefinition *definition = find_macro(parser->macros, name);
+  MacroDefinition *definition =
+    parse_time_kind(parser, source_macro_bindings(parser), name) == PARSE_TIME_MACRO_KIND
+      ? find_macro(parser->macros, name)
+      : NULL;
   memory_shred(&parser->interpreter->memory, name, strlen(name) + 1u); // +1 to include `\0`
   memory_deallocate(&parser->interpreter->memory, name);
   if (definition == NULL)
@@ -358,7 +361,7 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
     &call_parser,
     definition,
     arguments,
-    NULL,
+    source_macro_bindings(parser),
     call_location,
     parser->active_macro,
     result
@@ -383,7 +386,13 @@ static bool parse_literal_form(Parser *parser, ParsedExpressions *result) {
   MacroNode *node = NULL;
   bool success = parse_macro_node(parser, &node);
   if (success) {
-    success = emit_macro_node(&site, node, NULL, parser->active_macro, result);
+    success = emit_macro_node(
+      &site,
+      node,
+      source_macro_bindings(parser),
+      parser->active_macro,
+      result
+    );
     // The raw emitter uses the saved source position, but selected ordinary
     // expressions must affect subsequent include-once placement in this file.
     parser->has_source_expressions = site.has_source_expressions;

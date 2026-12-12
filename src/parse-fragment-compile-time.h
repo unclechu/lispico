@@ -130,6 +130,7 @@ static ParseNativeCapability parse_native_capability(const char *name) {
     "include",
     "instruction",
     "define",
+    "local-define",
     "undefine",
     "macro",
     "expand-macro",
@@ -153,6 +154,7 @@ static ParseNativeCapability parse_native_capability(const char *name) {
     "str-take",
     "str-drop",
     "get",
+    "define-ref",
     "has-env-var",
     "read-env-var",
     "type-of",
@@ -225,6 +227,49 @@ static const SourceDefinition* find_source_definition(const Parser *parser, cons
   return NULL;
 }
 
+// A generated include participates in its invocation’s local scope, but it
+// does not implicitly inherit named arguments or substitute runtime names.
+[[maybe_unused]]
+static const MacroBinding* source_macro_bindings(const Parser *parser) {
+  if (parser->active_macro == NULL || parser->active_macro->defer_scope == NULL)
+    return NULL;
+  return &parser->active_macro->defer_scope->include_bindings;
+}
+
+// Resolve the invocation’s mangled key without allocating temporary key text.
+// A removed local does not mask an argument or global binding of the short name.
+static const SourceDefinition* find_local_definition(
+  const Parser *parser,
+  const MacroBinding *bindings,
+  const char *name
+) {
+  if (bindings == NULL || bindings->scope == NULL) return NULL;
+  const char *prefix = bindings->scope->local_prefix;
+  size_t length = strlen(prefix);
+  for (
+    const SourceDefinition *definition = parser->definitions->source;
+    definition != NULL;
+    definition = definition->next
+  ) {
+    if (
+      definition->defined &&
+      strncmp(definition->name, prefix, length) == 0 &&
+      strcmp(definition->name + length, name) == 0
+    ) return definition;
+  }
+  return NULL;
+}
+
+static const SourceDefinition* find_visible_source_definition(
+  const Parser *parser,
+  const MacroBinding *bindings,
+  const char *name
+) {
+  const SourceDefinition *local = find_local_definition(parser, bindings, name);
+  if (local != NULL) return local;
+  return find_source_definition(parser, name);
+}
+
 // A source override may replace an initial value or explicitly mask its presence.
 // A numeric zero or an empty string still constitutes a defined value.
 [[maybe_unused]]
@@ -239,8 +284,12 @@ static const ParseTimeValue* find_unshadowed_initial_definition(
 }
 
 [[maybe_unused]]
-static bool parse_time_variable_is_defined(const Parser *parser, const char *name) {
-  const SourceDefinition *definition = find_source_definition(parser, name);
+static bool parse_time_variable_is_defined(
+  const Parser *parser,
+  const MacroBinding *bindings,
+  const char *name
+) {
+  const SourceDefinition *definition = find_visible_source_definition(parser, bindings, name);
   if (definition != NULL) return definition->defined;
   ParseTimeValue numeric = {0};
   return find_initial_definition(parser->definitions, name, &numeric) != NULL;
@@ -254,6 +303,7 @@ static uint32_t parse_time_kind(
   const MacroBinding *bindings,
   const char *name
 ) {
+  if (find_local_definition(parser, bindings, name) != NULL) return SYM_VARIABLE;
   const SourceDefinition *definition = find_source_definition(parser, name);
   const MacroDefinition *macro = find_macro(parser->macros, name);
   for (
@@ -261,7 +311,7 @@ static uint32_t parse_time_kind(
     binding != NULL;
     binding = binding->next
   ) {
-    if (strcmp(binding->name, name) != 0) continue;
+    if (binding->scope_only || strcmp(binding->name, name) != 0) continue;
     if (
       (
         definition == NULL ||
@@ -371,7 +421,7 @@ static bool set_parse_time_definition(
   const char *name,
   size_t length,
   MacroNode *syntax,
-  bool registering_macro
+  bool allow_unrestricted_key
 ) {
   if (length == 0 || strlen(name) != length)
     return parser_fail(parser, "Parse-time flag name must be nonempty and contain no null bytes");
@@ -384,8 +434,9 @@ static bool set_parse_time_definition(
     parse_native_capability(name) != PARSE_NATIVE_NONE
   );
   // Retain the source flag-key restrictions for new variables. A macro can
-  // use any nonempty NUL-free key, and existing keys can always be replaced.
-  if (!registering_macro && !existing_key) {
+  // use any nonempty NUL-free key. Mangled local keys have already been
+  // validated in their short form. Existing keys can always be replaced.
+  if (!allow_unrestricted_key && !existing_key) {
     if (name[0] == '-')
       return parser_fail(parser, "Parse-time flag name cannot start with a dash");
     if (strchr(name, '=') != NULL)

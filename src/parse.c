@@ -490,6 +490,8 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     return PARSE_TIME_INSTRUCTION;
   if (length == (sizeof("define") - 1u) && memcmp(name, "define", length) == 0)
     return PARSE_TIME_DEFINE;
+  if (length == (sizeof("local-define") - 1u) && memcmp(name, "local-define", length) == 0)
+    return PARSE_TIME_DEFINE;
   if (length == (sizeof("undefine") - 1u) && memcmp(name, "undefine", length) == 0)
     return PARSE_TIME_UNDEFINE;
   if (length == (sizeof("when-defined") - 1u) && memcmp(name, "when-defined", length) == 0)
@@ -623,7 +625,8 @@ static bool parse_condition(Parser *parser, ParsedExpressions *result, bool defi
     "Parse-time flag name must be nonempty and contain no null bytes",
     &name
   )) return false;
-  bool selected = (parse_time_kind(parser, NULL, name) != SYM_EMPTY) == defined_case;
+  uint32_t kind = parse_time_kind(parser, source_macro_bindings(parser), name);
+  bool selected = (kind != SYM_EMPTY) == defined_case;
   // +1 includes the terminating NUL.
   memory_shred(
     &parser->interpreter->memory,
@@ -1035,7 +1038,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
     char name[sizeof("when-not-defined")] = {0};
     if (length >= sizeof(name)) return parser_fail(parser, "Invalid parse-time function name");
     memcpy(name, probe.source + start, length);
-    if (parse_time_kind(parser, NULL, name) != SYM_NATIVE_FUNCTION)
+    if (parse_time_kind(parser, source_macro_bindings(parser), name) != SYM_NATIVE_FUNCTION)
       return parser_fail(parser, "Attempt to call a non-function parse-time binding");
   }
   switch (form) {

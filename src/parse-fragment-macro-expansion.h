@@ -85,7 +85,7 @@ static const MacroBinding* find_macro_binding(
 ) {
   const MacroBinding *binding = bindings;
   while (binding != NULL) {
-    if (strcmp(binding->name, name) == 0) return binding;
+    if (!binding->scope_only && strcmp(binding->name, name) == 0) return binding;
     binding = binding->next;
   }
   return NULL;
@@ -97,6 +97,7 @@ static const MacroBinding* find_visible_macro_binding(
   const MacroBinding *bindings,
   const char *name
 ) {
+  if (find_local_definition(parser, bindings, name) != NULL) return NULL;
   const MacroBinding *binding = find_macro_binding(bindings, name);
   const SourceDefinition *definition = find_source_definition(parser, name);
   const MacroDefinition *macro = find_macro(parser->macros, name);
@@ -283,8 +284,13 @@ static bool resolve_macro_argument_syntax(
   const MacroNode **result
 ) {
   *result = node;
-  if (node == NULL || bindings == NULL || node->captured_argument || node->literal_name)
-    return true;
+  if (
+    node == NULL ||
+    bindings == NULL ||
+    bindings->scope_only ||
+    node->captured_argument ||
+    node->literal_name
+  ) return true;
   if (depth >= PARSER_MAX_DEPTH)
     return parser_fail(parser, "Maximum argument substitution depth exceeded");
 
@@ -300,7 +306,11 @@ static bool resolve_macro_argument_syntax(
       );
     }
     if (binding == NULL) {
-      const SourceDefinition *definition = find_source_definition(parser, node->text);
+      const SourceDefinition *definition = find_visible_source_definition(
+        parser,
+        bindings,
+        node->text
+      );
       if (definition != NULL && definition->defined && definition->syntax != NULL)
         *result = definition->syntax;
     }
@@ -836,7 +846,7 @@ static bool resolve_condition_operand(
     node != NULL &&
     node->kind == EXPR_NAME &&
     find_macro_binding(bindings, node->text) == NULL &&
-    !parse_time_variable_is_defined(parser, node->text)
+    !parse_time_variable_is_defined(parser, bindings, node->text)
   ) return parser_fail(parser, "Unbound macro parameter or undefined parse-time name");
 
   return resolve_macro_literal(
@@ -1026,6 +1036,53 @@ static bool evaluate_macro_kind_of(
     .data = parse_time_kind(parser, bindings, key.node.text),
   };
   success = resolve_definition_value(parser, node, &value, result);
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&parser->interpreter->memory, &key);
+    return success;
+}
+
+// Return an independently owned name, not a pointer into a replaceable entry.
+static bool evaluate_macro_define_ref(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *result
+) {
+  const MacroNode *argument = node->first_child->next;
+  if (argument == NULL || argument->next != NULL)
+    return parser_fail(parser, "(define-ref) expects exactly one string key");
+  MacroLiteral key = {0};
+  bool success = false;
+  if (!resolve_macro_literal(
+    parser,
+    argument,
+    bindings,
+    depth + 1u,
+    "(define-ref) expects a string key",
+    &key
+  )) goto cleanup;
+  if (key.node.kind != EXPR_STRING) {
+    parser_fail(parser, "(define-ref) expects a string key");
+    goto cleanup;
+  }
+  if (key.node.text_length == 0 || memchr(key.node.text, '\0', key.node.text_length) != NULL) {
+    parser_fail(parser, "(define-ref) key must be nonempty and contain no NUL bytes");
+    goto cleanup;
+  }
+  if (
+    find_visible_macro_binding(parser, bindings, key.node.text) != NULL ||
+    parse_time_kind(parser, bindings, key.node.text) != SYM_VARIABLE
+  ) {
+    parser_fail(parser, "(define-ref) requires a visible definition, not an argument or function");
+    goto cleanup;
+  }
+  const SourceDefinition *local = find_local_definition(parser, bindings, key.node.text);
+  const char *name = local != NULL ? local->name : key.node.text;
+  result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };
+  success = set_macro_literal_text(parser, result, name, strlen(name));
   goto cleanup;
 
   cleanup:
@@ -1701,7 +1758,7 @@ static bool get_macro_value(
   reference.location = node->location;
   if (
     find_visible_macro_binding(parser, bindings, reference.text) == NULL &&
-    !parse_time_variable_is_defined(parser, reference.text)
+    !parse_time_variable_is_defined(parser, bindings, reference.text)
   ) {
     parser_fail(parser, "(get) references an undefined parse-time name");
     goto cleanup;
@@ -1768,7 +1825,13 @@ static bool resolve_macro_literal_impl(
     }
 
     // Inspect the supplied name itself, rather than following its definition.
-    if (mode == MACRO_LITERAL_CLASSIFY_ARGUMENT && bindings == NULL) {
+    if (
+      mode == MACRO_LITERAL_CLASSIFY_ARGUMENT &&
+      (
+        bindings == NULL ||
+        (bindings->scope_only && find_local_definition(parser, bindings, node->text) == NULL)
+      )
+    ) {
       result->node = *node;
       return true;
     }
@@ -1781,7 +1844,11 @@ static bool resolve_macro_literal_impl(
       }
       return parser_fail(parser, invalid_message);
     }
-    const SourceDefinition *definition = find_source_definition(parser, node->text);
+    const SourceDefinition *definition = find_visible_source_definition(
+      parser,
+      bindings,
+      node->text
+    );
     if (definition != NULL && definition->defined && definition->syntax != NULL) {
       if (mode != MACRO_LITERAL_VALUE) {
         result->node = *definition->syntax;
@@ -1946,6 +2013,8 @@ static bool resolve_macro_literal_impl(
         memory_shred(&parser->interpreter->memory, &selected, sizeof(selected));
         return success;
       }
+      if (strcmp(name, "define-ref") == 0)
+        return evaluate_macro_define_ref(parser, node, bindings, depth, result);
       if (strcmp(name, "expr-size") == 0 || strcmp(name, "expr-is-seq") == 0)
         return evaluate_macro_expression_query(
           parser,
@@ -1961,7 +2030,7 @@ static bool resolve_macro_literal_impl(
           return parser_fail(parser, "(expand) expects exactly one bound name");
         if (
           find_visible_macro_binding(parser, bindings, argument->text) == NULL &&
-          !parse_time_variable_is_defined(parser, argument->text)
+          !parse_time_variable_is_defined(parser, bindings, argument->text)
         )
           return parser_fail(parser, "(expand) references an undefined parse-time name");
         return resolve_macro_literal_impl(
@@ -2397,8 +2466,9 @@ static bool clone_macro_syntax(
         (binding != NULL && !binding->implicit_argc) ||
         (
           bindings != NULL &&
+          !bindings->scope_only &&
           binding == NULL &&
-          parse_time_variable_is_defined(parser, source->text)
+          parse_time_variable_is_defined(parser, bindings, source->text)
         )
       ) {
         // Capture authored wrappers such as `descend` in the caller’s
@@ -2891,6 +2961,37 @@ static void record_macro_parse_trace(
 // Example: `(macro "foo" (args "a" "b") (* a 2) (+ b 5))` and
 // `(expand-macro "foo" 20 30)` bind `a` -> `20`, `b` -> `30`, then emit
 // `(* 20 2)` and `(+ 30 5)` as siblings, not as children of a wrapper call.
+// Remove exact registered names after user defers, even on failure. No new
+// allocation may be required during cleanup. Explicitly replacing a mangled
+// name with a macro does not escape its invocation’s cleanup.
+static void clear_macro_locals(Parser *parser, MacroDeferScope *scope) {
+  const MemoryState *memory = &parser->interpreter->memory;
+  while (scope->locals != NULL) {
+    MacroLocalDefinition *local = scope->locals;
+    scope->locals = local->next;
+    retire_macro(parser, local->name);
+    SourceDefinition **link = &parser->definitions->source;
+    while (*link != NULL && strcmp((*link)->name, local->name) != 0)
+      link = &(*link)->next;
+    if (*link != NULL) {
+      SourceDefinition *definition = *link;
+      ParseTimeValue numeric = {0};
+      if (find_initial_definition(parser->definitions, local->name, &numeric) != NULL) {
+        // Preserve the usual undefine mask if a host key collided with ours.
+        free_macro_nodes(memory, definition->syntax);
+        definition->syntax = NULL;
+        definition->defined = false;
+        definition->generation = 0;
+      } else {
+        *link = definition->next;
+        free_source_definition(memory, definition);
+      }
+    }
+    memory_shred(memory, local, local->size);
+    memory_deallocate(memory, local);
+  }
+}
+
 static bool expand_macro(
   Parser *parser,
   MacroDefinition *definition,
@@ -2930,12 +3031,23 @@ static bool expand_macro(
   ) return parser_fail(parser, "Macro argument count mismatch");
   if (count > UINT32_MAX) return parser_fail(parser, "Macro argument count exceeds UINT32_MAX");
 
-  // Pair the formal names with the actual AST nodes in declaration order.
-  // Each binding borrows its argument and the caller’s environment. For
-  // `(expand-macro "inner" x)` in an outer template, `x` may be resolved later
-  // using `caller_bindings` rather than inner’s newly constructed bindings.
+  // The identifier belongs to this invocation, not the macro or stack depth.
+  // Included files and nested calls share the same parse-local counter.
+  if (parser->definitions->macro_invocation_counter >= UINT64_MAX)
+    return parser_fail(parser, "Macro invocation identifier exhausted");
+  parser->definitions->macro_invocation_counter++;
   definition->active_count++;
   MacroDeferScope defer_scope = {0};
+  snprintf(
+    defer_scope.local_prefix,
+    sizeof(defer_scope.local_prefix),
+    "_LOCAL_%" PRIu64 "_",
+    parser->definitions->macro_invocation_counter
+  );
+  defer_scope.include_bindings = (MacroBinding) {
+    .scope = &defer_scope,
+    .scope_only = true,
+  };
   // Keep the implicit count and the actual argument sequence alive until
   // all deferred expressions have been expanded. Named bindings precede
   // this stack-owned tail, so an explicit `argc` parameter shadows it.
@@ -2950,6 +3062,7 @@ static bool expand_macro(
   };
   MacroBinding implicit = {
     .name = "argc",
+    .scope = &defer_scope,
     .value = &argc_node,
     .generation = parser->definitions->generation,
     .value_bindings = caller_bindings,
@@ -2957,6 +3070,8 @@ static bool expand_macro(
     .arguments = arguments,
     .argument_count = count,
   };
+  // Pair the formal names with their actual ASTs. Each binding borrows the
+  // caller’s environment so forwarding a name preserves its local scope.
   MacroBinding *bindings = &implicit;
   bool success = false;
   const MacroParameter *parameter = definition->parameters;
@@ -2969,6 +3084,7 @@ static bool expand_macro(
     }
     *binding = (MacroBinding) {
       .name = parameter->name,
+      .scope = &defer_scope,
       .value = argument,
       .generation = parser->definitions->generation,
       .value_bindings = caller_bindings,
@@ -3034,6 +3150,8 @@ static bool expand_macro(
     goto cleanup;
 
   cleanup:
+    clear_macro_locals(parser, &defer_scope);
+    memory_shred(&parser->interpreter->memory, &defer_scope, sizeof(defer_scope));
     while (bindings != &implicit) {
       MacroBinding *next = bindings->next;
       memory_shred(&parser->interpreter->memory, bindings, sizeof(*bindings));
@@ -3061,7 +3179,12 @@ static bool capture_definition_syntax(
     return parser_fail(parser, "Maximum definition syntax depth exceeded");
   if (source->captured_argument)
     return clone_macro_syntax(parser, source, NULL, NULL, depth, result);
-  if (source->kind == EXPR_NAME && bindings != NULL && !source->literal_name) {
+  if (
+    source->kind == EXPR_NAME &&
+    bindings != NULL &&
+    !bindings->scope_only &&
+    !source->literal_name
+  ) {
     const MacroBinding *binding = find_visible_macro_binding(parser, bindings, source->text);
     if (binding != NULL && !binding->implicit_argc) {
       return capture_definition_syntax(
@@ -3073,7 +3196,11 @@ static bool capture_definition_syntax(
       );
     }
     if (binding == NULL) {
-      const SourceDefinition *definition = find_source_definition(parser, source->text);
+      const SourceDefinition *definition = find_visible_source_definition(
+        parser,
+        bindings,
+        source->text
+      );
       if (definition != NULL && definition->defined && definition->syntax != NULL)
         return clone_macro_syntax(parser, definition->syntax, NULL, NULL, depth, result);
       ParseTimeValue numeric = {0};
@@ -3112,7 +3239,7 @@ static bool capture_definition_syntax(
             depth + 1u,
             result
           );
-        if (!parse_time_variable_is_defined(parser, name->text))
+        if (!parse_time_variable_is_defined(parser, bindings, name->text))
           return parser_fail(parser, "(expand) references an undefined parse-time name");
         MacroLiteral literal = {0};
         bool success = resolve_macro_literal_impl(
@@ -3173,18 +3300,63 @@ static bool capture_definition_syntax(
   return true;
 }
 
+// Publish a local definition through the ordinary shared namespace. Register
+// the exact key once, before publishing it, so cleanup needs no allocation.
+static bool set_local_definition(
+  Parser *parser,
+  MacroDeferScope *scope,
+  const char *name,
+  size_t length,
+  MacroNode *syntax
+) {
+  size_t prefix_length = strlen(scope->local_prefix);
+  if (length > (SIZE_MAX - sizeof(MacroLocalDefinition) - prefix_length - 1u))
+    return parser_fail(parser, "Local definition name exceeds allocation limit");
+  size_t key_length = prefix_length + length;
+  for (
+    MacroLocalDefinition *local = scope->locals;
+    local != NULL;
+    local = local->next
+  ) {
+    if (strcmp(local->name + prefix_length, name) == 0)
+      return set_parse_time_definition(parser, local->name, key_length, syntax, true);
+  }
+  // +1 includes the key’s terminating NUL. The registration owns its copy.
+  size_t size = sizeof(MacroLocalDefinition) + (key_length + 1u);
+  const MemoryState *memory = &parser->interpreter->memory;
+  MacroLocalDefinition *local = memory_allocate(memory, size);
+  if (local == NULL) return parser_fail(parser, "Unable to allocate local definition key");
+  *local = (MacroLocalDefinition) { .next = scope->locals, .size = size };
+  memcpy(local->name, scope->local_prefix, prefix_length);
+  memcpy(local->name + prefix_length, name, length + 1u);
+  if (!set_parse_time_definition(parser, local->name, key_length, syntax, true)) {
+    memory_shred(memory, local, size);
+    memory_deallocate(memory, local);
+    return false;
+  }
+  scope->locals = local;
+  return true;
+}
+
 static bool emit_parse_time_definition(
   Parser *parser,
   const MacroNode *head,
-  const MacroBinding *bindings
+  const MacroBinding *bindings,
+  const MacroExpansionFrame *active
 ) {
-  bool defined = strcmp(head->text, "define") == 0;
+  bool local = strcmp(head->text, "local-define") == 0;
+  bool defined = local || strcmp(head->text, "define") == 0;
+  if (local && (active == NULL || active->defer_scope == NULL))
+    return parser_fail(parser, "(local-define) requires an active macro expansion");
   const MacroNode *argument = head->next;
   const MacroNode *value = argument != NULL ? argument->next : NULL;
-  const char *invalid =
-    defined
-      ? "(define) expects a parse-time string name and an optional parse-time value"
-      : "(undefine) expects exactly one parse-time string name";
+  const char *invalid = "(undefine) expects exactly one parse-time string name";
+  if (defined) {
+    invalid =
+      local
+        ? "(local-define) expects a parse-time string name and an optional parse-time value"
+        : "(define) expects a parse-time string name and an optional parse-time value";
+  }
   if (argument == NULL || (value != NULL && (!defined || value->next != NULL)))
     return parser_fail(parser, invalid);
 
@@ -3201,9 +3373,32 @@ static bool emit_parse_time_definition(
     goto cleanup;
   }
 
-  if (!defined) {
-    success = set_parse_time_definition(parser, name.node.text, name.node.text_length, NULL, false);
+  if (name.node.text_length == 0 || strlen(name.node.text) != name.node.text_length) {
+    parser_fail(parser, "Parse-time flag name must be nonempty and contain no null bytes");
     goto cleanup;
+  }
+  if (!defined) {
+    const SourceDefinition *visible = find_local_definition(parser, bindings, name.node.text);
+    const char *key = visible != NULL ? visible->name : name.node.text;
+    success = set_parse_time_definition(parser, key, strlen(key), NULL, false);
+    goto cleanup;
+  }
+  // Apply the ordinary source-name restrictions to new short names, not to
+  // the generated prefix. Existing namespace keys may still be shadowed.
+  if (
+    local &&
+    parse_time_kind(parser, bindings, name.node.text) == SYM_EMPTY &&
+    find_source_definition(parser, name.node.text) == NULL &&
+    parse_native_capability(name.node.text) == PARSE_NATIVE_NONE
+  ) {
+    if (name.node.text[0] == '-') {
+      parser_fail(parser, "Parse-time flag name cannot start with a dash");
+      goto cleanup;
+    }
+    if (strchr(name.node.text, '=') != NULL) {
+      parser_fail(parser, "Parse-time definition name cannot contain “=”");
+      goto cleanup;
+    }
   }
   // The short form stores exactly the same AST as an explicit literal `1`.
   MacroNode flag = {
@@ -3220,7 +3415,23 @@ static bool emit_parse_time_definition(
     0,
     &syntax
   )) goto cleanup;
-  success = set_parse_time_definition(parser, name.node.text, name.node.text_length, syntax, false);
+  if (local) {
+    success = set_local_definition(
+      parser,
+      active->defer_scope,
+      name.node.text,
+      name.node.text_length,
+      syntax
+    );
+  } else {
+    success = set_parse_time_definition(
+      parser,
+      name.node.text,
+      name.node.text_length,
+      syntax,
+      false
+    );
+  }
   if (success) syntax = NULL; // Ownership transferred to the definition.
   goto cleanup;
 
@@ -3352,7 +3563,12 @@ static bool emit_macro_node_impl(
         result
       );
     }
-    if (bindings != NULL && binding == NULL && parse_time_variable_is_defined(parser, node->text))
+    if (
+      bindings != NULL &&
+      !bindings->scope_only &&
+      binding == NULL &&
+      parse_time_variable_is_defined(parser, bindings, node->text)
+    )
       return emit_bound_syntax(parser, node, bindings, active, result);
   }
 
@@ -3511,7 +3727,7 @@ static bool emit_macro_node_impl(
         return parser_fail(parser, "(expand) expects exactly one bound name");
       if (
         find_visible_macro_binding(parser, bindings, name->text) == NULL &&
-        !parse_time_variable_is_defined(parser, name->text)
+        !parse_time_variable_is_defined(parser, bindings, name->text)
       )
         return parser_fail(parser, "(expand) references an undefined parse-time name");
       parser->has_source_expressions = true;
@@ -3582,12 +3798,16 @@ static bool emit_macro_node_impl(
     if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "macro") == 0) {
       return emit_macro_definition(parser, node, bindings);
     }
-    // Definition changes are global, including those emitted by macros.
+    // Ordinary definitions remain global; local declarations belong to the invocation.
     if (
       head != NULL &&
       head->kind == EXPR_NAME &&
-      (strcmp(head->text, "define") == 0 || strcmp(head->text, "undefine") == 0)
-    ) return emit_parse_time_definition(parser, head, bindings);
+      (
+        strcmp(head->text, "define") == 0 ||
+        strcmp(head->text, "local-define") == 0 ||
+        strcmp(head->text, "undefine") == 0
+      )
+    ) return emit_parse_time_definition(parser, head, bindings, active);
     // Process a generated include such as `(include "other.lisp")` when
     // include-aware parsing is enabled. Resolve its path in the caller’s context.
     if (

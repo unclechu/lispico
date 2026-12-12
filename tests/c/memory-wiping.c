@@ -881,6 +881,11 @@ static void check_saved_locals(Interpreter *interpreter, bool fail) {
 }
 
 static const char metadata_source[] =
+  "(macro \"local-clean\" (args \"arg\") "
+  "(local-define \"x\" arg) (local-define \"ref\" (descend (define-ref \"x\"))) "
+  "(macro-defer (macro-assert (== (get ref) \"owned\"))) "
+  "(undefine \"x\") (local-define \"x\" \"owned\")) "
+  "(expand-macro \"local-clean\" \"first\") "
   "(define \"TREE\" (seq (+ 1 2) \"owned\")) "
   "(macro-assert (expr-is-seq TREE)) (macro-assert (== (expr-size TREE) 2)) "
   "(define \"PART\" (expr-get TREE (+ 0 1))) (undefine \"TREE\") "
@@ -1089,6 +1094,12 @@ int main(void) {
     const char *source;
     const char *expected;
   } error_sources[] = {
+    {
+      "(macro \"local-abort\" (args) (local-define \"x\" \"owned\") "
+      "(local-define \"ref\" (descend (define-ref \"x\"))) "
+      "(macro-defer (error (get ref)))) (expand-macro \"local-abort\")",
+      "owned"
+    },
     {
       "(macro \"abort-varargs\" (var-args \"x\") (macro-defer (error \"pending\")) "
       "(macro-get-arg 0) (macro-get-arg 2)) (expand-macro \"abort-varargs\" \"owned\")",

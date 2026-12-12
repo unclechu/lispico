@@ -4292,8 +4292,8 @@ growth.
 Generic `(instruction)` collection, parser-owned `include-once`, parse-time
 conditions, explicit AST macros with optional expansion traces,
 value evaluation, assertions, deferred expansion, conditional selection and
-parse-time loops and variadic macro parameters are implemented. Hygienic
-temporary names remain a possible later extension.
+parse-time loops, variadic macro parameters and invocation-local definitions
+are implemented. Hygienic renaming remains a possible later extension.
 
 The existing [parse-time `(include)`](#parse-time-includes) is the model for
 these extensions: parsing can produce **zero, one, or multiple sibling
@@ -4305,7 +4305,8 @@ visibly distinct from ordinary runtime calls:
 | ---                                      | ---                                       |
 | `(include PATH-EXPR)`                    | Splice source expressions from a file.    |
 | `(instruction NAME [ARG…])`              | Collect evaluated instruction metadata.   |
-| `(define KEY [AST])`                     | Store a parse-time AST fragment.          |
+| `(define KEY [AST])`                     | Store a global parse-time AST fragment.   |
+| `(local-define KEY [AST])`               | Store an invocation-local AST fragment.   |
 | `(undefine KEY)`                         | Remove a parse-time definition.           |
 | `(when-defined NAME EXPR…)`              | Splice a body if a definition exists.     |
 | `(when-not-defined NAME EXPR…)`          | Splice a body if a definition is absent.  |
@@ -4650,6 +4651,59 @@ positions. These inserted nodes are descended expressions or values. Outside
 a macro, ordinary runtime names are not substituted.
 A stored sequence is spliced in place, including when empty.
 
+#### Invocation-local definitions and references
+
+`(local-define KEY [AST])` has the same initializer semantics as `define`,
+including flags, sequences, explicit reduction and AST substitution. It is
+valid only during an active macro invocation. A local definition shadows
+both a macro argument and a global binding with the same short name, even
+if the global binding is subsequently redefined. Ordinary `define` always
+writes the global key; repeat `local-define` to update a local binding.
+`undefine` removes the local first, revealing the argument or global binding
+that would otherwise be visible. Name inspection, reduction and structural
+substitution all observe this lookup order.
+
+Each invocation gets its own monotonically increasing, parse-local `uint64_t`
+identifier. Its local names are stored in the shared namespace as
+`_LOCAL_N_NAME`, where `N` is the invocation identifier. These are ordinary
+keys, not reserved names: explicitly using or colliding with them is allowed,
+but can interfere with local lookup and cleanup. Nested macro invocations do
+not inherit their caller’s locals or arguments. Pass values explicitly as
+macro arguments. Loops and conditional forms do not introduce new scopes.
+
+`(define-ref KEY)` reduces a string key and returns an independently owned
+string (`s`) containing the visible definition’s actual stored name. It
+accepts global, local, host, CLI and built-in value definitions, but rejects
+undefined names, macros, native functions and macro arguments (even when an
+argument shadows a global definition). To reference an argument, first save
+it in a local definition. The returned string identifies a name, not a
+particular value or allocation. Redefining that name updates what `get`
+retrieves; removing it invalidates the reference until the name is recreated.
+
+```lisp
+(macro "increment" (args "ref")
+  (define ref (descend (+ (get ref) 1))))
+
+(macro "example" (args)
+  (local-define "counter" 0)
+  (macro-defer (macro-assert (== counter 2)))
+  (expand-macro "increment" (descend (define-ref "counter")))
+  (expand-macro "increment" (descend (define-ref "counter")))
+  (descend counter))
+
+(expand-macro "example") ; Emits 2.
+```
+
+All registered local names are removed after the invocation’s user-defined
+`macro-defer` blocks finish, including locals created by a defer. On parse
+failure, local cleanup still runs without executing pending user defers.
+References do not extend a local binding’s lifetime. Export an AST with
+`define` to retain an independent copy beyond the invocation.
+Generated includes may explicitly inspect or define locals in the active
+invocation, but do not inherit its named macro arguments or automatically
+substitute ordinary runtime names. No runtime expressions or metadata are
+created by a local declaration or its cleanup.
+
 The CLI accepts `-DNAME`, `-D NAME`, `--define NAME`, and `--define=NAME`.
 Each form also accepts `NAME=TYPE:VALUE`, with the same five type identifiers.
 The `=` separator is required for a typed assignment; a separate argument
@@ -4667,7 +4721,8 @@ Source and CLI definitions share one ordered context. Changes take effect
 immediately, including inside selected conditions, included files and expanded
 macros. Macro parameters shadow earlier definitions; a later definition of
 that name takes precedence, and removing it reveals the parameter again.
-Definitions are global. CLI definitions are processed only before `--`.
+Ordinary `define` is global; `local-define` creates an invocation-local
+binding with higher priority. CLI definitions are processed only before `--`.
 
 Reduction at definition time must be explicit. A counter should store its
 next value, not an increasingly large expression or a self-reference:
@@ -4742,8 +4797,8 @@ for truth in parse-time boolean expressions.
 (when-defined "DEBUG" (println "Defined again"))
 ```
 
-A macro template has no effect until expanded. Both `define` and `undefine`
-accept a parse-time expression yielding a string as their key.
+A macro template has no effect until expanded. `define`, `local-define` and
+`undefine` accept a parse-time expression yielding a string as their key.
 For example:
 
 ```lisp
@@ -5286,7 +5341,7 @@ expressions are expanded in source order without a `seq` wrapper:
 ```
 
 Each iteration expands the original syntax anew, observing current macro
-bindings and global definitions. The count of a `macro-repeat` is unaffected
+bindings and definitions. The count of a `macro-repeat` is unaffected
 by later definition changes. Loops work inside and outside macro expansions,
 including at argument-list positions. No implicit runtime scope, counter,
 macro invocation, or definition restoration is introduced. Use an explicit
@@ -5406,7 +5461,8 @@ arithmetic, even when all of its operands are literals.
 - Type conversion: `type` (both the target type and the operand).
 - Environment access: `has-env-var`, `read-env-var` (including an optional
   default value).
-- Namespace inspection: `kind-of` (the string key, not the bound AST).
+- Namespace inspection: `kind-of`, `define-ref` (the string key, not the
+  bound AST).
 - Explicit reduction: `descend`.
 - Standalone operations: `undefine` (name), `include` (path), `instruction`
   (name and arguments), `macro-assert` (condition and diagnostic string
@@ -5432,7 +5488,7 @@ parse-time functions; it is not the same as reducing a body to a value.
 
 | Function                           | Reduced operands            | Preserved syntax                        |
 | ---                                | ---                         | ---                                     |
-| `define`                           | Name                        | Initializer                             |
+| `define`, `local-define`           | Name                        | Initializer                             |
 | `macro`                            | Name                        | Parameters and body                     |
 | `expand-macro`                     | Name                        | Actual arguments                        |
 | `macro-get-arg`                    | Index                       | Selected argument, in syntax contexts   |
@@ -5629,11 +5685,13 @@ exactly the same typed C values as runtime stdlib registration:
 | `f32-true-min`     | `f32` | `FLT_TRUE_MIN` |
 | `f32-epsilon`      | `f32` | `FLT_EPSILON`  |
 
-Macros and definitions replace one another under the same name. `undefine`
-removes the global binding, including a macro or native parse-time function;
-an overridden initial binding does not reappear. Macro arguments shadow
+Macros and global definitions replace one another under the same name.
+`undefine` removes the visible local definition first, or otherwise removes
+the global binding, including a macro or native parse-time function. An
+overridden initial global binding does not reappear. Macro arguments shadow
 older global bindings, and newer global bindings shadow arguments until
-removed. An active macro invocation retains its original definition through
+removed. Local definitions take precedence over both. An active macro
+invocation retains its original definition through
 its deferred operations, even when replaced or removed during expansion.
 
 All native parse-time functions have kind `native-fn-kind`. A standalone
@@ -5732,7 +5790,7 @@ respective `u32`, `i32`, or `f32` comparison directly, matching runtime
 semantics for equal-typed operands.
 
 In parse-time comparisons, unquoted references such as `arg1` and `arg2`
-refer to macro parameters or global parse-time definitions. Resolve the
+refer to macro parameters or local or global parse-time definitions. Resolve the
 binding or definition first, then compare its literal value. A bare operand
 without a binding or definition is a parse-time error. A resolved value is
 not invalid merely because it has the `name` kind.
@@ -6042,13 +6100,14 @@ the registration appeared inside an ordinary `do` or argument list.
 ; Emits the literal 60 and removes the temporary definition.
 ```
 
-Definitions remain global: removing a temporary definition does not restore
-an earlier value. Deferred expressions resolve parameters and definitions
-when they run, including changes made after registration. Each invocation
-has its own stack; nested invocations finish their own defers before
-returning to their caller. A registration encountered through argument
-substitution or an included file belongs to the currently expanding macro.
-Deferred syntax retains its source locations and binding environment; any
+Ordinary `define` remains global: removing a global temporary definition does
+not restore an earlier global value. Use `local-define` for automatic
+invocation-local cleanup after all user defers. Deferred expressions resolve
+parameters and definitions when they run, including changes made after
+registration. Each invocation has its own stack; nested invocations finish their
+own defers before returning to their caller. A registration encountered through
+argument substitution or an included file belongs to the currently expanding
+macro. Deferred syntax retains its source locations and binding environment; any
 generated includes use the invocation’s expansion context.
 
 Registration outside an active macro or while its own stack is being drained

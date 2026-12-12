@@ -47,6 +47,7 @@ typedef struct {
   const ParseTimeDefinition *host;
   SourceDefinition *source;
   uint64_t generation; // Shared encounter counter for definitions and macro binding snapshots.
+  uint64_t macro_invocation_counter;
 } ParseTimeDefinitionContext;
 
 // One formal parameter declared in `(args "a" "b" "c")`.
@@ -92,8 +93,12 @@ typedef struct {
 // passes its `x` to `inner` as `(expand-macro "inner" x)`, resolving the inner
 // parameter must look up `x` in outer’s bindings, not in inner’s bindings.
 // The binding borrows its name, value and environment; it does not own them.
+typedef struct MacroDeferScope MacroDeferScope;
+
 typedef struct MacroBinding {
   const char *name; // Formal parameter name or implicit `argc`.
+  const MacroDeferScope *scope; // Local definitions of this binding environment.
+  bool scope_only; // Generated includes see local names, but inherit no arguments.
   const MacroNode *value; // Actual argument AST node supplied by the caller.
   uint64_t generation; // Definition counter when this parameter was bound.
   const struct MacroBinding *value_bindings; // Environment in which `value` was supplied.
@@ -105,8 +110,6 @@ typedef struct MacroBinding {
   const MacroNode *arguments;
   size_t argument_count;
 } MacroBinding;
-
-typedef struct MacroDeferScope MacroDeferScope;
 
 // One active expansion on the parser’s expansion stack. If `outer` expands
 // `(expand-macro "inner" x)`, inner’s frame points back to outer’s frame.
@@ -132,7 +135,17 @@ typedef struct MacroDeferredRegistration {
   struct MacroDeferredRegistration *next;
 } MacroDeferredRegistration;
 
+// Each registration owns the exact mangled key, even if its binding is replaced.
+typedef struct MacroLocalDefinition {
+  struct MacroLocalDefinition *next;
+  size_t size;
+  char name[];
+} MacroLocalDefinition;
+
 struct MacroDeferScope {
+  char local_prefix[sizeof("_LOCAL_18446744073709551615_")];
+  MacroLocalDefinition *locals;
+  MacroBinding include_bindings; // Scope-only environment for generated source files.
   MacroDeferredRegistration *first;
   bool exiting;
 };
