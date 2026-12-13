@@ -15,16 +15,20 @@
 (println)
 
 (macro "print-list" (args "list") (seq
-  (local-define "done" false)
+  (local-define-reduced "done" false)
   (local-define "state" list)
 
   (macro-while (not done) (seq
     (macro-assert (== (type-of state) expr))
+    (macro-assert (or
+      (== (expr-get state 0) (type name "cons"))
+      (== (expr-get state 0) (type name "nil"))
+    ))
     (macro-if
       (== (expr-get state 0) (type name "nil"))
       (seq
         (println "NIL")
-        (local-define "done" true)
+        (local-define-reduced "done" true)
       )
       (macro-if
         (== (expr-get state 0) (type name "cons"))
@@ -39,3 +43,136 @@
 
 (println "Cons list traversal:")
 (expand-macro "print-list" (expand some-list))
+
+(macro "construct-arguments" (args "list") (seq
+  (local-define-reduced "done" false)
+  (local-define-reduced "is-first" true)
+  (local-define "state" list)
+
+  (macro-while (not done) (seq
+    (macro-assert (== (type-of state) expr))
+    (macro-assert (or
+      (== (expr-get state 0) (type name "cons"))
+      (== (expr-get state 0) (type name "nil"))
+    ))
+    (macro-if is-first
+      (local-define-reduced "is-first" false)
+      "\n"
+    )
+    (macro-if
+      (== (expr-get state 0) (type name "nil"))
+      (seq
+        "NIL"
+        (local-define-reduced "done" true)
+      )
+      (macro-if
+        (== (expr-get state 0) (type name "cons"))
+        (seq
+          "CONS: "
+          (expr-get state 1)
+          (local-define "state" (expr-get state 2))
+        )
+      )
+    )
+  ))
+))
+
+(println)
+(println
+  "Constructed arguments: "
+  (descend (show (expand-macro "construct-arguments" (expand some-list))))
+)
+
+(println)
+(println "Applied constructed arguments:")
+(println-poly (expand-macro "construct-arguments" (expand some-list)))
+
+(macro "construct-arguments-in-a-var" (args "list") (seq
+  (local-define-reduced "done" false)
+  (local-define-reduced "is-first" true)
+  (local-define "state" list)
+  (local-define "acc" (seq))
+
+  (macro-while (not done) (seq
+    (macro-assert (== (type-of state) expr))
+    (macro-assert (or
+      (== (expr-get state 0) (type name "cons"))
+      (== (expr-get state 0) (type name "nil"))
+    ))
+    (macro-if is-first
+      (local-define-reduced "is-first" false)
+      (local-define "acc" (seq (expand acc) "\n"))
+    )
+    (macro-if
+      (== (expr-get state 0) (type name "nil"))
+      (seq
+        (local-define "acc" (seq (expand acc) "NIL"))
+        (local-define-reduced "done" true)
+      )
+      (macro-if
+        (== (expr-get state 0) (type name "cons"))
+        (seq
+          (local-define "acc" (seq (expand acc) "CONS: " (expr-get state 1)))
+          (local-define "state" (expr-get state 2))
+        )
+      )
+    )
+  ))
+
+  (expand acc)
+))
+
+(println)
+(println
+  "Constructed arguments in a var: "
+  (descend (show (expand-macro "construct-arguments-in-a-var" (expand some-list))))
+)
+
+(println)
+(println "Applied arguments constructed in a var:")
+(println-poly (expand-macro "construct-arguments-in-a-var" (expand some-list)))
+
+(macro "construct-a-string" (args "list") (seq
+  (local-define-reduced "done" false)
+  (local-define-reduced "is-first" true)
+  (local-define "state" list)
+  (local-define "acc" "")
+
+  (macro-while (not done) (seq
+    (macro-assert (== (type-of state) expr))
+    (macro-assert (or
+      (== (expr-get state 0) (type name "cons"))
+      (== (expr-get state 0) (type name "nil"))
+    ))
+    (macro-if is-first
+      (local-define-reduced "is-first" false)
+      (local-define-reduced "acc" (str acc "\n"))
+    )
+    (macro-if
+      (== (expr-get state 0) (type name "nil"))
+      (seq
+        (local-define-reduced "acc" (str acc "NIL"))
+        (local-define-reduced "done" true)
+      )
+      (macro-if
+        (== (expr-get state 0) (type name "cons"))
+        (seq
+          (local-define-reduced "acc" (str acc "CONS: " (stringify (expr-get state 1))))
+          (local-define "state" (expr-get state 2))
+        )
+      )
+    )
+  ))
+
+  (descend acc)
+))
+
+(println)
+(println
+  "Constructed string: "
+  (descend (show (expand-macro "construct-a-string" (expand some-list))))
+)
+
+(println)
+(println "Applied string:")
+(println (expand-macro "construct-a-string" (expand some-list)))
