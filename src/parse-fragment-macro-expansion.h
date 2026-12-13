@@ -455,18 +455,6 @@ static bool inspect_macro_operand(
   );
 }
 
-// A raw Confetti list may have a head named `seq` without being a splice.
-// Recognize only the actual structural sequence representation.
-static bool macro_expression_is_sequence(const MacroNode *node) {
-  const MacroNode *head = node->first_child;
-  return (
-    node->kind == EXPR_LIST &&
-    head != NULL &&
-    head->kind == EXPR_NAME &&
-    strcmp(head->text, "seq") == 0
-  );
-}
-
 static bool inspect_expression_list(
   Parser *parser,
   const MacroNode *argument,
@@ -671,10 +659,11 @@ static bool transform_macro_literal(
   bool expression = operand.node.kind == EXPR_LIST || operand.node.kind == MACRO_NODE_RAW_LIST;
   if (!conversion && expression) {
     MacroLiteral *output = show ? &rendered : result;
-    if (!render_macro_syntax_with_memory(
+    if (!render_macro_syntax_with_options(
       &parser->interpreter->memory,
       &operand.node,
       parser->syntax_renderer,
+      show,
       &output->owned_text,
       &output->node.text_length,
       &message
@@ -3786,13 +3775,7 @@ static bool emit_macro_node_impl(
   }
 
   // A stored sequence splices its children without dispatching their heads.
-  if (
-    opaque &&
-    node->kind == EXPR_LIST &&
-    node->first_child != NULL &&
-    node->first_child->kind == EXPR_NAME &&
-    strcmp(node->first_child->text, "seq") == 0
-  ) {
+  if (opaque && macro_expression_is_sequence(node)) {
     if (parser->depth >= (PARSER_MAX_DEPTH - parser->splice_depth))
       return parser_fail(parser, "Maximum nesting depth exceeded");
     parser->splice_depth++;
@@ -3829,14 +3812,20 @@ static bool emit_macro_node_impl(
 
     // Structural functions are not runtime calls, even if a visible binding
     // overrides one. Ordinary runtime functions remain in their own namespace.
-    if (head != NULL && head->kind == EXPR_NAME) {
+    bool literal_seq = (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      resolved_head->literal_name &&
+      strcmp(resolved_head->text, "seq") == 0
+    );
+    if (!literal_seq && head != NULL && head->kind == EXPR_NAME) {
       ParseNativeCapability capability = parse_native_capability(head->text);
       if (
         (capability == PARSE_NATIVE_STRUCTURAL || capability == PARSE_NATIVE_BOTH) &&
         parse_time_kind(parser, bindings, head->text) != SYM_NATIVE_FUNCTION
       ) return parser_fail(parser, "Attempt to call a non-function parse-time binding");
     }
-    if (resolved_head != NULL && resolved_head->kind == EXPR_NAME) {
+    if (!literal_seq && resolved_head != NULL && resolved_head->kind == EXPR_NAME) {
       ParseNativeCapability capability = parse_native_capability(resolved_head->text);
       if (
         (capability == PARSE_NATIVE_STRUCTURAL || capability == PARSE_NATIVE_BOTH) &&
@@ -3891,6 +3880,7 @@ static bool emit_macro_node_impl(
     if (
       resolved_head != NULL &&
       resolved_head->kind == EXPR_NAME &&
+      !resolved_head->literal_name &&
       strcmp(resolved_head->text, "seq") == 0
     ) return emit_macro_splice(parser, head->next, bindings, active, result);
 

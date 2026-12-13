@@ -3217,7 +3217,17 @@ int main(void) {
       "(define \"TREE\" (/ 1 0))\n"
       "(macro-assert (== (show TREE) \"TYPE_EXPR((/ 1 0))\"))\n"
       "(macro-assert (== (show (println \"x\")) \"TYPE_EXPR((println \\\"x\\\"))\"))\n"
-      "(macro-assert (== (show (seq)) \"TYPE_EXPR()\"))\n"
+      "(macro-assert (== (show (seq)) \"TYPE_EXPR((seq))\"))\n"
+      "(macro-assert (== (show (seq 1 2 3)) \"TYPE_EXPR((seq 1 2 3))\"))\n"
+      "(define \"NESTED\" (seq 1 (seq 2 3) 4))\n"
+      "(macro-assert (== (show NESTED) \"TYPE_EXPR((seq\\n  1\\n  (seq 2 3)\\n  4))\"))\n"
+      "(macro-assert (== (stringify NESTED) \"1 2 3 4\"))\n"
+      "(macro-assert (== (expr-size NESTED) 3))\n"
+      "(define \"CALL\" ((descend (type name \"seq\")) 1 2 3))\n"
+      "(macro-assert (not (expr-is-seq CALL)))\n"
+      "(macro-assert (== (expr-size CALL) 4))\n"
+      "(fn \"seq\" (args \"a\" \"b\" \"c\") (+ a b c))\n"
+      "(assert (== (expand CALL) 6))\n"
       "42",
       NULL,
       42,

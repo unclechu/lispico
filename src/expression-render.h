@@ -41,3 +41,15 @@ bool render_macro_syntax_with_memory(
   size_t *length,
   char (*error)[ERR_MSG_SIZE]
 );
+
+// Diagnostic rendering retains structural sequence wrappers at every depth.
+// The ordinary syntax-rendering entry points retain their flattening behavior.
+bool render_macro_syntax_with_options(
+  const MemoryState *memory,
+  const struct MacroNode *node,
+  ExpressionRenderer renderer,
+  bool preserve_sequences,
+  char **text,
+  size_t *length,
+  char (*error)[ERR_MSG_SIZE]
+);

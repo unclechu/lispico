@@ -6033,8 +6033,11 @@ variables. No substitution occurs inside existing string-literal text.
 runtime `SYM_VARIABLE` wrapper. Numbers preserve their original spelling;
 strings use the runtime value formatter’s quoted and escaped representation.
 Expression trees use the same source renderer as `stringify`, enclosed in
-`TYPE_EXPR(…)`. Sequences render as sibling expressions without their
-`seq` wrapper, including the empty sequence.
+`TYPE_EXPR(…)`. Unlike `stringify`, `show` preserves structural `seq`
+wrappers, including nested and empty sequences. A literal runtime call
+headed by the name `seq` uses the ordinary literal-name reconstruction
+notation instead. Capturing an expansion of multiple expressions produces
+a new sequence; previously expanded wrappers are not reconstructed.
 
 | Argument                      | Resulting string content    |
 | ---                           | ---                         |
@@ -6050,8 +6053,8 @@ Expression trees use the same source renderer as `stringify`, enclosed in
 | `(+ 1 2)`                     | `TYPE_EXPR((+ 1 2))`        |
 | `(descend (+ 1 2))`           | `TYPE_U32(3)`               |
 | `(println "x")`               | `TYPE_EXPR((println "x"))`  |
-| `(seq 1 2 3)`                 | `TYPE_EXPR(1 2 3)`          |
-| `(seq)`                       | `TYPE_EXPR()`               |
+| `(seq 1 2 3)`                 | `TYPE_EXPR((seq 1 2 3))`    |
+| `(seq)`                       | `TYPE_EXPR((seq))`          |
 
 Use `descend` to request reduction explicitly. Direct, stored and supplied
 expression trees follow the same inspection rules. The result can be used

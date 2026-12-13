@@ -20,6 +20,7 @@ typedef struct {
   char *buffer; // NULL during the sizing pass or stream rendering.
   size_t capacity; // Exact text length allocated for the second pass.
   size_t length;
+  bool preserve_sequences; // Retain structural wrappers for AST diagnostics.
   bool macro_syntax; // Read temporary AST nodes instead of interpreter indices.
 
   char (*error)[ERR_MSG_SIZE];
@@ -344,6 +345,7 @@ typedef struct {
   size_t length;
   RenderReference first_child;
   RenderReference next;
+  bool sequence; // A structural macro sequence, not a literal runtime call.
 } RenderNode;
 
 static bool has_node(const RenderContext *context, RenderReference reference) {
@@ -361,6 +363,7 @@ static bool read_node(RenderContext *context, RenderReference reference, RenderN
       .length = syntax->text_length,
       .first_child = { .syntax = syntax->first_child },
       .next = { .syntax = syntax->next },
+      .sequence = macro_expression_is_sequence(syntax),
     };
     if (node->kind == MACRO_NODE_RAW_LIST) node->kind = EXPR_LIST;
     // Confetti’s implicit target quoting is a syntax-only wrapper. Render
@@ -463,6 +466,25 @@ static bool compact_confetti_arguments(
 
 static bool render_list(RenderContext *context, const RenderNode *expression, uint32_t depth) {
   RenderReference child = expression->first_child;
+  bool sequence = context->preserve_sequences && expression->sequence;
+  // The structural marker is not a runtime name to reconstruct. Render its
+  // payload recursively without routing the marker through `render_name()`.
+  if (sequence) {
+    RenderNode marker;
+    if (!read_node(context, child, &marker)) return false;
+    child = marker.next;
+    if (context->confetti) {
+      if (!write_text(context, "seq {")) return false;
+      if (!has_node(context, child)) return write_byte(context, '}');
+      while (has_node(context, child)) {
+        RenderNode item;
+        if (!read_node(context, child, &item) || !line(context, depth + 1u)) return false;
+        if (!render_expression(context, child, depth + 1u, false)) return false;
+        child = item.next;
+      }
+      return line(context, depth) && write_byte(context, '}');
+    }
+  }
   if (context->confetti) {
     RenderNode first;
     bool plain = false;
@@ -491,7 +513,11 @@ static bool render_list(RenderContext *context, const RenderNode *expression, ui
         return true;
       }
       if (!write_text(context, " {")) return false;
-    } else if (!write_text(context, "expr {")) return false;
+    } else {
+      if (!write_text(context, "expr {")) return false;
+      if (context->preserve_sequences && !has_node(context, child))
+        return write_byte(context, '}');
+    }
     while (has_node(context, child)) {
       RenderNode item;
       if (!read_node(context, child, &item) || !line(context, depth + 1u)) return false;
@@ -501,9 +527,10 @@ static bool render_list(RenderContext *context, const RenderNode *expression, ui
     return line(context, depth) && write_byte(context, '}');
   }
 
-  bool compact = compact_list(context, child, depth);
-  if (!write_byte(context, '(')) return false;
-  bool first = true;
+  // Account for the sequence marker and its separator when estimating width.
+  bool compact = compact_list(context, child, depth + (sequence ? 2u : 0u));
+  if (!write_text(context, sequence ? "(seq" : "(")) return false;
+  bool first = !sequence;
   while (has_node(context, child)) {
     RenderNode item;
     if (!read_node(context, child, &item)) return false;
@@ -548,9 +575,9 @@ static bool render_expression(
   }
 }
 
-// A stored sequence represents sibling expressions, not a call. Flatten its
-// top-level sequence wrappers, including empty ones, without executing any
-// parse-time functions or following additional names in the supplied AST.
+// Stringification flattens top-level sequence wrappers, including empty ones.
+// Diagnostics instead render the entire tree. Neither executes parse-time
+// functions or follows additional names in the supplied AST.
 static bool render_macro_sequence(
   RenderContext *context,
   const MacroNode *node,
@@ -559,14 +586,12 @@ static bool render_macro_sequence(
 ) {
   if (depth > PARSER_MAX_DEPTH)
     return render_fail(context, "Invalid expression tree depth");
-  const MacroNode *head = node->first_child;
-  if (
-    node->kind == EXPR_LIST &&
-    head != NULL &&
-    head->kind == EXPR_NAME &&
-    strcmp(head->text, "seq") == 0
-  ) {
-    for (const MacroNode *child = head->next; child != NULL; child = child->next) {
+  if (!context->preserve_sequences && macro_expression_is_sequence(node)) {
+    for (
+      const MacroNode *child = node->first_child->next;
+      child != NULL;
+      child = child->next
+    ) {
       if (!render_macro_sequence(context, child, depth + 1u, first)) return false;
     }
     return true;
@@ -576,10 +601,11 @@ static bool render_macro_sequence(
   return render_expression(context, (RenderReference) { .syntax = node }, 0u, false);
 }
 
-bool render_macro_syntax_with_memory(
+bool render_macro_syntax_with_options(
   const MemoryState *memory,
   const MacroNode *node,
   ExpressionRenderer renderer,
+  bool preserve_sequences,
   char **text,
   size_t *length,
   char (*error)[ERR_MSG_SIZE]
@@ -588,6 +614,7 @@ bool render_macro_syntax_with_memory(
     .memory = memory,
     .error = error,
     .macro_syntax = true,
+    .preserve_sequences = preserve_sequences,
     .confetti = renderer == EXPRESSION_RENDER_CONFETTI,
     .remaining = SIZE_MAX, // Parser-owned trees are acyclic; no runtime table to count.
   };
@@ -624,6 +651,17 @@ bool render_macro_syntax_with_memory(
   *text = buffer;
   *length = context.length;
   return true;
+}
+
+bool render_macro_syntax_with_memory(
+  const MemoryState *memory,
+  const MacroNode *node,
+  ExpressionRenderer renderer,
+  char **text,
+  size_t *length,
+  char (*error)[ERR_MSG_SIZE]
+) {
+  return render_macro_syntax_with_options(memory, node, renderer, false, text, length, error);
 }
 
 bool render_macro_syntax(

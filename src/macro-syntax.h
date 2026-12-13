@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string.h>
+
 #include "expression.h"
 
 // A deferred Confetti syntax diagnostic in a conditional body. It is not a
@@ -31,3 +33,17 @@ typedef struct MacroNode {
   bool literal_name; // A constructed name value, not a reference to a definition.
   bool captured_argument; // Root of actual syntax cloned into a generated macro.
 } MacroNode;
+
+// Only a structural list head is a splice. A constructed literal name or a
+// raw Confetti list may spell `seq` without designating that operation.
+static inline bool macro_expression_is_sequence(const MacroNode *node) {
+  const MacroNode *head = node->first_child;
+  return (
+    node->kind == EXPR_LIST &&
+    head != NULL &&
+    head->kind == EXPR_NAME &&
+    !head->literal_name &&
+    head->text != NULL &&
+    strcmp(head->text, "seq") == 0
+  );
+}
