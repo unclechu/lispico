@@ -4307,6 +4307,8 @@ visibly distinct from ordinary runtime calls:
 | `(instruction NAME [ARG…])`              | Collect evaluated instruction metadata.   |
 | `(define KEY [AST])`                     | Store a global parse-time AST fragment.   |
 | `(local-define KEY [AST])`               | Store an invocation-local AST fragment.   |
+| `(define-reduced KEY EXPR)`              | Store a reduced global parse-time value.  |
+| `(local-define-reduced KEY EXPR)`        | Store a reduced invocation-local value.   |
 | `(undefine KEY)`                         | Remove a parse-time definition.           |
 | `(when-defined NAME EXPR…)`              | Splice a body if a definition exists.     |
 | `(when-not-defined NAME EXPR…)`          | Splice a body if a definition is absent.  |
@@ -4651,6 +4653,34 @@ positions. These inserted nodes are descended expressions or values. Outside
 a macro, ordinary runtime names are not substituted.
 A stored sequence is spliced in place, including when empty.
 
+#### Reduced definitions
+
+`(define-reduced KEY EXPR)` reduces the initializer and stores its resulting
+parse-time value instead of retaining the unreduced AST. It has the same
+value semantics as `(define KEY (descend EXPR))`, without emitting anything
+into runtime storage. `(local-define-reduced KEY EXPR)` does the same for an
+invocation-local definition. Both require exactly two operands; neither has
+an implicit flag initializer. The string key is computed first, and the
+initializer is reduced once before replacing the previous binding.
+
+```lisp
+(define "EXPR" (+ 20 22))
+(define-reduced "VALUE" (+ 20 22))
+(macro-assert (== (type-of EXPR) expr))
+(macro-assert (== (type-of VALUE) u32))
+(macro "counter" (args)
+  (local-define-reduced "i" 0)
+  (macro-repeat 3
+    (local-define-reduced "i" (+ i 1)))
+  (macro-assert (== i 3)))
+(expand-macro "counter")
+```
+
+The local variant follows the same scope, shadowing and cleanup rules as
+`local-define`. Names explicitly constructed with `type name` retain their
+literal-name semantics. An initializer that cannot be reduced to a parse-time
+value causes a parse-time failure.
+
 #### Invocation-local definitions and references
 
 `(local-define KEY [AST])` has the same initializer semantics as `define`,
@@ -4729,7 +4759,7 @@ next value, not an increasingly large expression or a self-reference:
 
 ```lisp
 (define "i" 0)
-(define "i" (descend (+ i 1)))
+(define-reduced "i" (+ i 1))
 ```
 
 The previous binding is available until the new AST has been constructed.
@@ -4799,8 +4829,9 @@ for truth in parse-time boolean expressions.
 (when-defined "DEBUG" (println "Defined again"))
 ```
 
-A macro template has no effect until expanded. `define`, `local-define` and
-`undefine` accept a parse-time expression yielding a string as their key.
+A macro template has no effect until expanded. `define`, `local-define`,
+`define-reduced`, `local-define-reduced` and `undefine` accept a parse-time
+expression yielding a string as their key.
 For example:
 
 ```lisp
@@ -5046,9 +5077,9 @@ emitted siblings in order (including output from `macro-defer`).
 ```lisp
 (macro "list" (var-args)
   (local-define "result" (nil))
-  (local-define "i" (descend argc))
+  (local-define-reduced "i" argc)
   (macro-repeat argc
-    (local-define "i" (descend (- i 1)))
+    (local-define-reduced "i" (- i 1))
     (local-define "result" (cons (macro-get-arg i) (expand result))))
   (expand result))
 
@@ -5505,7 +5536,8 @@ arithmetic, even when all of its operands are literals.
 - Namespace inspection: `kind-of`, `define-ref` (the string key, not the
   bound AST).
 - Explicit reduction: `descend`.
-- Standalone operations: `undefine` (name), `include` (path), `instruction`
+- Standalone operations: `define-reduced`, `local-define-reduced` (key and
+  initializer), `undefine` (name), `include` (path), `instruction`
   (name and arguments), `macro-assert` (condition and diagnostic string
   fragments, even on success), `error` (string fragments).
 

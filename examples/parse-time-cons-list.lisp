@@ -1,9 +1,9 @@
 ; Construct an AST without emitting or evaluating its cons/nil calls.
 (macro "list" (var-args)
   (local-define "result" (nil))
-  (local-define "i" (descend argc))
+  (local-define-reduced "i" argc)
   (macro-repeat argc
-    (local-define "i" (descend (- i 1)))
+    (local-define-reduced "i" (- i 1))
     (local-define "result" (cons (macro-get-arg i) (expand result))))
   (expand result))
 

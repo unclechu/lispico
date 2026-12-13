@@ -3522,28 +3522,45 @@ static bool emit_parse_time_definition(
   const MacroBinding *bindings,
   const MacroExpansionFrame *active
 ) {
-  bool local = strcmp(head->text, "local-define") == 0;
-  bool defined = local || strcmp(head->text, "define") == 0;
-  if (local && (active == NULL || active->defer_scope == NULL))
-    return parser_fail(parser, "(local-define) requires an active macro expansion");
+  bool local_reduced = strcmp(head->text, "local-define-reduced") == 0;
+  bool reduced = local_reduced || strcmp(head->text, "define-reduced") == 0;
+  bool local = local_reduced || strcmp(head->text, "local-define") == 0;
+  bool defined = reduced || local || strcmp(head->text, "define") == 0;
+  if (local && (active == NULL || active->defer_scope == NULL)) {
+    return parser_fail(
+      parser,
+      local_reduced
+        ? "(local-define-reduced) requires an active macro expansion"
+        : "(local-define) requires an active macro expansion"
+    );
+  }
   const MacroNode *argument = head->next;
   const MacroNode *value = argument != NULL ? argument->next : NULL;
   const char *invalid = "(undefine) expects exactly one parse-time string name";
-  if (defined) {
+  if (reduced) {
+    invalid =
+      local
+        ? "(local-define-reduced) expects a parse-time string name and a parse-time value"
+        : "(define-reduced) expects a parse-time string name and a parse-time value";
+  } else if (defined) {
     invalid =
       local
         ? "(local-define) expects a parse-time string name and an optional parse-time value"
         : "(define) expects a parse-time string name and an optional parse-time value";
   }
-  if (argument == NULL || (value != NULL && (!defined || value->next != NULL)))
+  if (
+    argument == NULL ||
+    (reduced && value == NULL) ||
+    (value != NULL && (!defined || value->next != NULL))
+  )
     return parser_fail(parser, invalid);
 
   MacroLiteral name = {0};
   MacroNode *syntax = NULL;
   bool success = false;
 
-  // Compute the key before capturing the initializer. The key must be a string;
-  // the initializer can be arbitrary syntax.
+  // Compute the key before processing the initializer. The key must be a string;
+  // only the reduced variants require the initializer to compute a value.
   if (!resolve_macro_literal(parser, argument, bindings, 0, invalid, &name))
     goto cleanup;
   if (name.node.kind != EXPR_STRING || name.node.text == NULL) {
@@ -3586,7 +3603,25 @@ static bool emit_parse_time_definition(
     .text_length = 1u,
     .location = head->location,
   };
-  if (!capture_definition_syntax(
+  if (reduced) {
+    // Reduce once in the current environment, just like an explicit descend.
+    // Clone before publishing the replacement: the result may borrow its text
+    // from the previous definition, and literal name values must stay literal.
+    MacroLiteral literal = {0};
+    bool captured = resolve_condition_operand(
+      parser,
+      value,
+      bindings,
+      1u, // Match the depth of an initializer inside an explicit descend wrapper.
+      &literal
+    );
+    if (captured) {
+      literal.node.location = value->location;
+      captured = clone_macro_syntax(parser, &literal.node, NULL, NULL, 0, &syntax);
+    }
+    clean_macro_literal(&parser->interpreter->memory, &literal);
+    if (!captured) goto cleanup;
+  } else if (!capture_definition_syntax(
     parser,
     value != NULL ? value : &flag,
     bindings,
@@ -3963,6 +3998,8 @@ static bool emit_macro_node_impl(
       (
         strcmp(head->text, "define") == 0 ||
         strcmp(head->text, "local-define") == 0 ||
+        strcmp(head->text, "define-reduced") == 0 ||
+        strcmp(head->text, "local-define-reduced") == 0 ||
         strcmp(head->text, "undefine") == 0
       )
     ) return emit_parse_time_definition(parser, head, bindings, active);

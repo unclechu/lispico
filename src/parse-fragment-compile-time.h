@@ -131,6 +131,8 @@ static ParseNativeCapability parse_native_capability(const char *name) {
     "instruction",
     "define",
     "local-define",
+    "define-reduced",
+    "local-define-reduced",
     "undefine",
     "macro",
     "macro-if",

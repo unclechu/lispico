@@ -492,6 +492,14 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     return PARSE_TIME_DEFINE;
   if (length == (sizeof("local-define") - 1u) && memcmp(name, "local-define", length) == 0)
     return PARSE_TIME_DEFINE;
+  if (
+    length == (sizeof("define-reduced") - 1u) &&
+    memcmp(name, "define-reduced", length) == 0
+  ) return PARSE_TIME_DEFINE;
+  if (
+    length == (sizeof("local-define-reduced") - 1u) &&
+    memcmp(name, "local-define-reduced", length) == 0
+  ) return PARSE_TIME_DEFINE;
   if (length == (sizeof("undefine") - 1u) && memcmp(name, "undefine", length) == 0)
     return PARSE_TIME_UNDEFINE;
   if (length == (sizeof("when-defined") - 1u) && memcmp(name, "when-defined", length) == 0)
@@ -1041,7 +1049,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
     size_t length = probe.position - start;
     // All structural function names fit in this buffer; retain the original
     // parser position for diagnostics and specialized source parsing.
-    char name[sizeof("when-not-defined")] = {0};
+    char name[sizeof("local-define-reduced")] = {0};
     if (length >= sizeof(name)) return parser_fail(parser, "Invalid parse-time function name");
     memcpy(name, probe.source + start, length);
     if (parse_time_kind(parser, source_macro_bindings(parser), name) != SYM_NATIVE_FUNCTION)
