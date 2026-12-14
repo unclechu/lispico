@@ -317,6 +317,31 @@ static bool select_expression_child(
   const MacroNode **result
 );
 
+// Flatten an inspected expression into independent owned syntax.
+static bool flatten_expression_sequences(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroNode **result
+);
+
+// Keep a transformed tree alive while an enclosing inspection borrows it.
+static bool borrow_flattened_expression(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const MacroNode **result
+) {
+  MacroNode *syntax = NULL;
+  if (!flatten_expression_sequences(parser, node, bindings, depth, &syntax)) return false;
+  syntax->next = parser->macros->temporary_syntax;
+  parser->macros->temporary_syntax = syntax;
+  *result = syntax;
+  return true;
+}
+
 // Follow raw named or indexed argument references for syntax-sensitive uses,
 // such as a function-name position. Only the index is evaluated. In ordinary
 // syntax, implicit `argc` is not a formal parameter; a runtime name with that
@@ -1933,6 +1958,7 @@ static bool resolve_macro_literal_impl(
           strcmp(head->text, "expand") != 0 &&
           strcmp(head->text, "macro-get-arg") != 0 &&
           strcmp(head->text, "expr-get") != 0 &&
+          strcmp(head->text, "expr-flatten-seq") != 0 &&
           strcmp(head->text, "expand-macro") != 0
         )
       ) {
@@ -1965,6 +1991,7 @@ static bool resolve_macro_literal_impl(
         strcmp(name, "expand") != 0 &&
         strcmp(name, "macro-get-arg") != 0 &&
         strcmp(name, "expr-get") != 0 &&
+        strcmp(name, "expr-flatten-seq") != 0 &&
         strcmp(name, "expand-macro") != 0
       ) {
         result->node = *node;
@@ -2076,6 +2103,27 @@ static bool resolve_macro_literal_impl(
         );
         memory_shred(&parser->interpreter->memory, &selected, sizeof(selected));
         return success;
+      }
+      if (strcmp(name, "expr-flatten-seq") == 0) {
+        const MacroNode *syntax = NULL;
+        if (!borrow_flattened_expression(parser, node, bindings, depth, &syntax)) return false;
+        MacroNode flattened = *syntax;
+        flattened.next = NULL;
+        if (mode != MACRO_LITERAL_VALUE) {
+          result->node = flattened;
+          result->detached_syntax = true;
+          return true;
+        }
+        // Only a surrounding value consumer may reduce the transformed AST.
+        return resolve_macro_literal_impl(
+          parser,
+          &flattened,
+          NULL,
+          depth + 1u,
+          invalid_message,
+          mode,
+          result
+        );
       }
       if (strcmp(name, "define-ref") == 0)
         return evaluate_macro_define_ref(parser, node, bindings, depth, result);
@@ -2588,6 +2636,105 @@ static bool clone_macro_syntax(
     tail = copy;
   }
   return true;
+}
+
+// Append transformed children to an owned list. Nested structural sequences
+// are transparent, but ordinary lists are cloned with their boundaries intact.
+static bool flatten_macro_children(
+  Parser *parser,
+  const MacroNode *children,
+  uint32_t depth,
+  MacroNode ***tail
+);
+
+// Clone one AST root without interpreting any of its stored syntax. Keeping
+// this root separate from sibling processing preserves even singleton sequences.
+static bool flatten_macro_syntax(
+  Parser *parser,
+  const MacroNode *source,
+  uint32_t depth,
+  MacroNode **result
+) {
+  if (depth >= PARSER_MAX_DEPTH)
+    return parser_fail(parser, "Maximum expression flattening depth exceeded");
+  if (source->kind != EXPR_LIST && source->kind != MACRO_NODE_RAW_LIST)
+    return clone_macro_syntax(parser, source, NULL, NULL, depth, result);
+
+  bool sequence = macro_expression_is_sequence(source);
+  MacroNode root = *source;
+  root.first_child = NULL;
+  if (!clone_macro_syntax(parser, &root, NULL, NULL, depth, result)) return false;
+  MacroNode **tail = &(*result)->first_child;
+  const MacroNode *children = source->first_child;
+  if (sequence) {
+    // Preserve the root sequence marker; only its payload may be spliced.
+    if (!clone_macro_syntax(parser, children, NULL, NULL, depth + 1u, tail)) return false;
+    tail = &(*tail)->next;
+    children = children->next;
+  }
+  if (!flatten_macro_children(parser, children, depth + 1u, &tail)) return false;
+
+  // Splicing a sequence in an ordinary list’s head position may expose a
+  // name `seq`. Do not accidentally turn that ordinary list into a splice.
+  if (!sequence && macro_expression_is_sequence(*result))
+    (*result)->first_child->literal_name = true;
+  return true;
+}
+
+static bool flatten_macro_children(
+  Parser *parser,
+  const MacroNode *children,
+  uint32_t depth,
+  MacroNode ***tail
+) {
+  for (
+    const MacroNode *child = children;
+    child != NULL;
+    child = child->next
+  ) {
+    // Bound descent through removed wrappers too, not just retained lists.
+    if (depth >= PARSER_MAX_DEPTH)
+      return parser_fail(parser, "Maximum expression flattening depth exceeded");
+    if (macro_expression_is_sequence(child)) {
+      if (!flatten_macro_children(parser, child->first_child->next, depth + 1u, tail))
+        return false;
+    } else {
+      // Attach partial clones immediately so the root owner can free them
+      // if an allocation fails anywhere in the subtree.
+      if (!flatten_macro_syntax(parser, child, depth, *tail)) return false;
+      *tail = &(**tail)->next;
+    }
+  }
+  return true;
+}
+
+static bool flatten_expression_sequences(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroNode **result
+) {
+  const MacroNode *argument = node->first_child->next;
+  if (argument == NULL || argument->next != NULL)
+    return parser_fail(parser, "(expr-flatten-seq) expects exactly one argument");
+
+  MacroLiteral expression = {0};
+  bool success = inspect_expression_list(
+    parser,
+    argument,
+    bindings,
+    depth + 1u, // Inspect the operand without reducing its AST.
+    "expr-flatten-seq",
+    &expression
+  );
+  if (success) success = flatten_macro_syntax(parser, &expression.node, depth, result);
+  clean_macro_literal(&parser->interpreter->memory, &expression);
+  if (!success) {
+    free_macro_nodes(&parser->interpreter->memory, *result);
+    *result = NULL;
+  }
+  return success;
 }
 
 // Register a `(macro …)` AST produced by an outer expansion rather than by
@@ -3431,6 +3578,8 @@ static bool capture_definition_syntax(
         clean_macro_literal(&parser->interpreter->memory, &literal);
         return success;
       }
+      if (strcmp(head->text, "expr-flatten-seq") == 0)
+        return flatten_expression_sequences(parser, source, bindings, depth, result);
       if (strcmp(head->text, "expr-get") == 0) {
         const MacroNode *child = NULL;
         if (!select_expression_child(parser, source, bindings, depth, &child)) return false;
@@ -3851,6 +4000,19 @@ static bool emit_macro_node_impl(
       parser->has_source_expressions = true;
       bool success = emit_stored_syntax(parser, &selected, active, result);
       memory_shred(&parser->interpreter->memory, &selected, sizeof(selected));
+      return success;
+    }
+
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "expr-flatten-seq") == 0
+    ) {
+      MacroNode *syntax = NULL;
+      if (!flatten_expression_sequences(parser, node, bindings, 0, &syntax)) return false;
+      parser->has_source_expressions = true;
+      bool success = emit_stored_syntax(parser, syntax, active, result);
+      free_macro_nodes(&parser->interpreter->memory, syntax);
       return success;
     }
 

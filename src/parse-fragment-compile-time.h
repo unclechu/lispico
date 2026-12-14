@@ -180,7 +180,8 @@ static ParseNativeCapability parse_native_capability(const char *name) {
     strcmp(name, "expand") == 0 ||
     strcmp(name, "expand-macro") == 0 ||
     strcmp(name, "macro-get-arg") == 0 ||
-    strcmp(name, "expr-get") == 0
+    strcmp(name, "expr-get") == 0 ||
+    strcmp(name, "expr-flatten-seq") == 0
   ) return PARSE_NATIVE_BOTH;
 
   for (

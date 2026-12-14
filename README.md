@@ -4317,6 +4317,7 @@ visibly distinct from ordinary runtime calls:
 | `(expand-macro NAME EXPR…)`              | Substitute and splice a template.         |
 | `(macro-get-arg INDEX)`                  | Substitute an actual argument by index.   |
 | `(expr-get EXPR INDEX)`                  | Substitute an immediate AST child.        |
+| `(expr-flatten-seq EXPR)`                | Flatten nested structural sequences.      |
 | `(seq EXPR…)`                            | Splice expressions without a scope.       |
 | `(macro-if COND THEN [ELSE])`            | Select a branch during parsing.           |
 | `(macro-repeat COUNT EXPR…)`             | Expand a body a fixed number of times.    |
@@ -5507,6 +5508,32 @@ to the three inspection functions. Child selection walks the linked list of
 children, so repeated indexed traversal of a large list can take quadratic
 time.
 
+#### Sequence flattening
+
+`(expr-flatten-seq EXPR)` requires an unreduced `expr` operand and returns
+an independently owned expression. It recursively removes nested structural
+`seq` wrappers, splicing their children in order, even inside ordinary lists.
+The root remains an expression of the same kind (ordinary list or sequence),
+including empty and singleton sequences. Empty nested sequences disappear.
+Literal runtime names spelling `seq` do not designate structural sequences.
+
+```lisp
+(define "TREE" (seq 10 (seq 20 (seq 30 40)) (+ 1 (seq 2 3))))
+(define "FLAT" (expr-flatten-seq TREE))
+; FLAT contains (seq 10 20 30 40 (+ 1 2 3)).
+(macro-assert (expr-is-seq FLAT))
+(macro-assert (== (expr-size FLAT) 5))
+(println (descend (show TREE)))
+(println (descend (show FLAT)))
+```
+
+Like `expr-get`, this is an explicit AST substitution operation, not a
+runtime function. It uses syntax inspection to obtain its operand and does
+not reduce or execute stored expressions, mutate the original tree, or
+recursively process substitutions in its result. A surrounding value consumer
+may subsequently reduce the result. Flattening an already flattened tree
+preserves its structure.
+
 #### Operand reduction rules
 
 Reduction is lazy: an expression remains syntax until `descend` explicitly
@@ -5548,6 +5575,7 @@ stored or substituted AST:
   could be reduced.
 - `expr-size`, `expr-is-seq` — inspect the immediate children or sequence
   kind of an unreduced expression.
+- `expr-flatten-seq` — flatten nested sequences without reducing their AST.
 - `expand` — substitute a bound AST; a surrounding value-consuming
   function may subsequently reduce it.
 - `seq` — splice sibling expressions without reducing them to values.
