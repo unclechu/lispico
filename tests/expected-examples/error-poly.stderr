@@ -1,0 +1,5 @@
+[FAIL] Parsing failed: examples/error-poly.lisp:3:1: Number: 1_000, AST: (+ 1 2), reduced: 42
+1 | (define "TREE" (+ 1 2))
+2 | (println "This never executes")
+3 | (error-poly "Number: " 1_000 ", AST: " TREE ", reduced: " (descend (+ 20 22)))
+  | ↑

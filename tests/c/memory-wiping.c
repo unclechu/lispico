@@ -1107,6 +1107,12 @@ int main(void) {
     const char *expected;
   } error_sources[] = {
     {
+      "(instruction \"partial\" \"secret\") \"allocated\" "
+      "(define \"TREE\" (seq (str \"owned\" \"text\") 42)) "
+      "(error-poly \"message: \" TREE \" / \" (descend (str \"own\" \"ed\")))",
+      "message: (str \"owned\" \"text\") 42 / owned"
+    },
+    {
       "(macro \"local-abort\" (args) (local-define \"x\" \"owned\") "
       "(local-define \"ref\" (descend (define-ref \"x\"))) "
       "(macro-defer (error (get ref)))) (expand-macro \"local-abort\")",

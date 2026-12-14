@@ -141,6 +141,7 @@ static ParseNativeCapability parse_native_capability(const char *name) {
     "macro-defer",
     "macro-assert",
     "error",
+    "error-poly",
     "when-defined",
     "when-not-defined",
   };

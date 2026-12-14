@@ -4323,6 +4323,7 @@ visibly distinct from ordinary runtime calls:
 | `(macro-repeat COUNT EXPR…)`             | Expand a body a fixed number of times.    |
 | `(macro-while COND EXPR…)`               | Expand a body while a condition is true.  |
 | `(error [STRING-EXPR…])`                 | Stop parsing with a diagnostic.           |
+| `(error-poly [EXPR…])`                   | Stringify fragments and fail parsing.     |
 | `(macro-assert COND [STRING-EXPR…])`     | Require a true condition.                 |
 | `(macro-defer EXPR…)`                    | Splice expressions after macro expansion. |
 | `(expand NAME)`                          | Insert a stored AST fragment unchanged.   |
@@ -5573,6 +5574,7 @@ stored or substituted AST:
 
 - `type-of`, `stringify`, `show` — inspect AST, regardless of whether it
   could be reduced.
+- `error-poly` — stringify unreduced syntax fragments and fail parsing.
 - `expr-size`, `expr-is-seq` — inspect the immediate children or sequence
   kind of an unreduced expression.
 - `expr-flatten-seq` — flatten nested sequences without reducing their AST.
@@ -6150,6 +6152,27 @@ An `error` in an unselected `macro-if` branch is not reached:
 ; Expected u32, received TYPE_I32(-1_000).
 
 ```
+
+#### `(error-poly)` for polymorphic parse-time diagnostics
+
+`(error-poly [EXPR…])` concatenates the native parse-time `stringify`
+representation of every argument without separators, then fails parsing.
+Unlike `error`, it inspects unreduced syntax, preserving original numeric
+spellings, names and ASTs. Use an explicit `descend` for reduced values.
+
+```lisp
+(error-poly "Expected " 1_000 ", got " (descend (+ 20 22)))
+; Parsing fails with: Expected 1_000, got 42
+
+(error-poly "Unreduced: " (+ 1 2))
+; Parsing fails with: Unreduced: (+ 1 2)
+```
+
+All diagnostic rules of `error` apply, including the default message with
+no arguments, truncation at the first embedded NUL or `ERR_MSG_SIZE` limit,
+and validation of every argument even after truncation. No runtime function
+is registered. `error-poly` uses the native stringification implementation,
+independently of the visible `stringify` binding.
 
 #### `(macro-assert)` for parse-time assertions
 

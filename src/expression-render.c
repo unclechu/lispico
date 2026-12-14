@@ -205,6 +205,7 @@ static bool parser_directive(const char *name) {
     "descend",
     "macro-get-arg",
     "error",
+    "error-poly",
     "macro-assert",
     "macro-defer",
     "macro-if",

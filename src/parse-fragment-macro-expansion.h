@@ -597,6 +597,60 @@ static bool expression_child_syntax(
   return true;
 }
 
+// Stringify one syntax operand independently of the call’s argument list.
+// Both `stringify` and `error-poly` use this path, without dispatching a
+// potentially shadowed `stringify` binding or reducing ordinary lists.
+static bool stringify_macro_operand(
+  Parser *parser,
+  const MacroNode *argument,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  const char *function,
+  const char *invalid,
+  MacroLiteral *result
+) {
+  MacroLiteral operand = {0};
+  char message[ERR_MSG_SIZE] = {0};
+  bool success = false;
+  if (!inspect_macro_operand(
+    parser,
+    argument,
+    bindings,
+    depth,
+    function,
+    invalid,
+    &operand
+  )) goto cleanup;
+  result->node = (MacroNode) { .kind = EXPR_STRING, .location = argument->location };
+
+  // Render lists using the frontend’s source syntax. Scalar text retains
+  // its original spelling and is copied before releasing the operand.
+  if (operand.node.kind == EXPR_LIST || operand.node.kind == MACRO_NODE_RAW_LIST) {
+    if (!render_macro_syntax_with_options(
+      &parser->interpreter->memory,
+      &operand.node,
+      parser->syntax_renderer,
+      false,
+      &result->owned_text,
+      &result->node.text_length,
+      &message
+    )) {
+      parser_fail(parser, message);
+      goto cleanup;
+    }
+    result->node.text = result->owned_text;
+    success = true;
+  } else if (operand.node.text != NULL) {
+    success = set_macro_literal_text(parser, result, operand.node.text, operand.node.text_length);
+  } else parser_fail(parser, invalid);
+  goto cleanup;
+
+  cleanup:
+    clean_macro_literal(&parser->interpreter->memory, &operand);
+    memory_shred(&parser->interpreter->memory, message, sizeof(message));
+    return success;
+}
+
 static bool transform_macro_literal(
   Parser *parser,
   const MacroNode *node,
@@ -647,6 +701,20 @@ static bool transform_macro_literal(
     );
   }
 
+  if (!conversion && !show) {
+    bool success = stringify_macro_operand(
+      parser,
+      argument,
+      bindings,
+      depth + 1u, // Inspect the operand one level below the call.
+      name,
+      "(stringify) expects a literal or expression",
+      result
+    );
+    result->node.location = node->location;
+    return success;
+  }
+
   MacroLiteral operand = {0};
   MacroLiteral rendered = {0};
   bool success = false;
@@ -658,9 +726,7 @@ static bool transform_macro_literal(
       ? "(type name) expects a string literal"
       : conversion
         ? "(type) expects a scalar literal"
-        : show
-          ? "(show) expects a literal or expression"
-          : "(stringify) expects a literal or expression";
+        : "(show) expects a literal or expression";
 
   // Value conversion reduces its operand; text inspection uses the same
   // binding and syntax rules as `type-of`. Both introduce one recursion level.
@@ -678,29 +744,23 @@ static bool transform_macro_literal(
   )) goto cleanup;
   result->node = (MacroNode) { .kind = EXPR_STRING, .location = node->location };
 
-  // Render unreduced trees without emitting expressions or evaluating their
-  // children. Stringify transfers the rendered text directly to the result;
-  // show keeps it temporarily for the same type wrapper used for scalar text.
+  // Show retains the rendered tree temporarily for the same type wrapper
+  // used for scalar text, without emitting or evaluating its children.
   bool expression = operand.node.kind == EXPR_LIST || operand.node.kind == MACRO_NODE_RAW_LIST;
   if (!conversion && expression) {
-    MacroLiteral *output = show ? &rendered : result;
     if (!render_macro_syntax_with_options(
       &parser->interpreter->memory,
       &operand.node,
       parser->syntax_renderer,
-      show,
-      &output->owned_text,
-      &output->node.text_length,
+      true,
+      &rendered.owned_text,
+      &rendered.node.text_length,
       &message
     )) {
       parser_fail(parser, message);
       goto cleanup;
     }
-    output->node.text = output->owned_text;
-    if (!show) {
-      success = true;
-      goto cleanup;
-    }
+    rendered.node.text = rendered.owned_text;
   } else if (operand.node.text == NULL) {
     parser_fail(parser, invalid);
     goto cleanup;
@@ -792,11 +852,6 @@ static bool transform_macro_literal(
       goto cleanup;
     }
     success = set_macro_literal_text(parser, result, text, (size_t)length);
-    goto cleanup;
-  }
-
-  if (!show) {
-    success = set_macro_literal_text(parser, result, operand.node.text, operand.node.text_length);
     goto cleanup;
   }
 
@@ -2276,13 +2331,14 @@ static bool resolve_directive_string(
   return true;
 }
 
-// Both diagnostic forms consume their parse-time expressions during parsing.
-// A successful assertion emits nothing; `error` always stops parsing.
+// All diagnostic forms consume their parse-time operands during parsing.
+// A successful assertion emits nothing; both error forms always stop parsing.
 static bool emit_macro_diagnostic(
   Parser *parser,
   const MacroNode *arguments,
   const MacroBinding *bindings,
-  bool assertion
+  bool assertion,
+  bool poly
 ) {
   bool should_fail = true;
   if (assertion) {
@@ -2307,7 +2363,9 @@ static bool emit_macro_diagnostic(
   const char *invalid =
     assertion
       ? "(macro-assert) message must be a parse-time string"
-      : "(error) arguments must be parse-time strings";
+      : poly
+        ? "(error-poly) expects literals or expressions"
+        : "(error) arguments must be parse-time strings";
   char message[ERR_MSG_SIZE] = {'\0'};
   size_t used = 0;
   bool terminated = false;
@@ -2328,7 +2386,13 @@ static bool emit_macro_diagnostic(
     argument = argument->next
   ) {
     MacroLiteral literal = {0};
-    if (!resolve_macro_literal(parser, argument, bindings, 0, invalid, &literal)) {
+    // Resolve each fragment exactly once, even after the diagnostic is full.
+    // Polymorphic messages inspect syntax instead of reducing to a string.
+    bool resolved =
+      poly
+        ? stringify_macro_operand(parser, argument, bindings, 0, "error-poly", invalid, &literal)
+        : resolve_macro_literal(parser, argument, bindings, 0, invalid, &literal);
+    if (!resolved) {
       clean_macro_literal(&parser->interpreter->memory, &literal);
       goto cleanup;
     }
@@ -4079,13 +4143,15 @@ static bool emit_macro_node_impl(
       resolved_head->kind == EXPR_NAME &&
       (
         strcmp(resolved_head->text, "error") == 0 ||
+        strcmp(resolved_head->text, "error-poly") == 0 ||
         strcmp(resolved_head->text, "macro-assert") == 0
       )
     ) return emit_macro_diagnostic(
       parser,
       head->next,
       bindings,
-      strcmp(resolved_head->text, "macro-assert") == 0
+      strcmp(resolved_head->text, "macro-assert") == 0,
+      strcmp(resolved_head->text, "error-poly") == 0
     );
 
     if (
