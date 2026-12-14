@@ -345,12 +345,14 @@ static bool borrow_flattened_expression(
 // Follow raw named or indexed argument references for syntax-sensitive uses,
 // such as a function-name position. Only the index is evaluated. In ordinary
 // syntax, implicit `argc` is not a formal parameter; a runtime name with that
-// spelling remains a runtime name unless explicitly descended.
+// spelling remains a runtime name unless explicitly descended. Only explicit
+// value evaluation may resolve a global definition as a computed head.
 static bool resolve_macro_argument_syntax(
   Parser *parser,
   const MacroNode *node,
   const MacroBinding *bindings,
   uint32_t depth,
+  bool allow_global,
   const MacroNode **result
 ) {
   *result = node;
@@ -372,15 +374,15 @@ static bool resolve_macro_argument_syntax(
         binding->value,
         binding->value_bindings,
         depth + 1u, // Follow one caller binding.
+        allow_global,
         result
       );
     }
     if (binding == NULL) {
-      const SourceDefinition *definition = find_visible_source_definition(
-        parser,
-        bindings,
-        node->text
-      );
+      const SourceDefinition *definition =
+        allow_global
+          ? find_visible_source_definition(parser, bindings, node->text)
+          : find_local_definition(parser, bindings, node->text);
       if (definition != NULL && definition->defined && definition->syntax != NULL)
         *result = definition->syntax;
     }
@@ -391,6 +393,7 @@ static bool resolve_macro_argument_syntax(
       node->first_child,
       bindings,
       depth + 1u, // Inspect the list’s head at the next level.
+      allow_global,
       &head
     )) return false;
     if (head != NULL && head->kind == EXPR_NAME && strcmp(head->text, "expr-get") == 0) {
@@ -417,6 +420,7 @@ static bool resolve_macro_argument_syntax(
         argument,
         argument_bindings,
         depth + 1u, // Follow the selected actual argument.
+        allow_global,
         result
       );
     }
@@ -1943,13 +1947,11 @@ static bool resolve_macro_literal_impl(
       );
     }
 
-    // Inspect the supplied name itself, rather than following its definition.
+    // A supplied bare name remains syntax unless it refers to a local binding.
+    // Explicit inspection of a directly authored name still sees global values.
     if (
       mode == MACRO_LITERAL_CLASSIFY_ARGUMENT &&
-      (
-        bindings == NULL ||
-        (bindings->scope_only && find_local_definition(parser, bindings, node->text) == NULL)
-      )
+      find_local_definition(parser, bindings, node->text) == NULL
     ) {
       result->node = *node;
       return true;
@@ -2036,6 +2038,7 @@ static bool resolve_macro_literal_impl(
       node->first_child,
       bindings,
       depth,
+      mode == MACRO_LITERAL_VALUE,
       &head
     )) return false;
     if (head != NULL && head->kind == EXPR_NAME) {
@@ -2644,7 +2647,7 @@ static bool clone_macro_syntax(
           bindings != NULL &&
           !bindings->scope_only &&
           binding == NULL &&
-          parse_time_variable_is_defined(parser, bindings, source->text)
+          find_local_definition(parser, bindings, source->text) != NULL
         )
       ) {
         // Capture authored wrappers such as `descend` in the caller’s
@@ -3572,27 +3575,9 @@ static bool capture_definition_syntax(
       );
     }
     if (binding == NULL) {
-      const SourceDefinition *definition = find_visible_source_definition(
-        parser,
-        bindings,
-        source->text
-      );
-      if (definition != NULL && definition->defined && definition->syntax != NULL)
+      const SourceDefinition *definition = find_local_definition(parser, bindings, source->text);
+      if (definition != NULL && definition->syntax != NULL)
         return clone_macro_syntax(parser, definition->syntax, NULL, NULL, depth, result);
-      ParseTimeValue numeric = {0};
-      const ParseTimeValue *value = find_unshadowed_initial_definition(
-        parser,
-        source->text,
-        &numeric
-      );
-      if (value != NULL) {
-        MacroLiteral literal = {0};
-        bool success = resolve_definition_value(parser, source, value, &literal);
-        if (success)
-          success = clone_macro_syntax(parser, &literal.node, NULL, NULL, depth, result);
-        clean_macro_literal(&parser->interpreter->memory, &literal);
-        return success;
-      }
     }
   }
   if (source->kind == EXPR_LIST) {
@@ -3955,6 +3940,7 @@ static bool emit_macro_node_impl(
       node->first_child,
       bindings,
       0, // Start a new raw argument lookup.
+      false, // Implicit substitution is limited to invocation-local bindings.
       &name
     )) return false;
     if (name == NULL || name->kind != EXPR_NAME || name->text == NULL)
@@ -3964,9 +3950,10 @@ static bool emit_macro_node_impl(
     return emit_macro_node(parser, &quoted, NULL, active, result);
   }
 
-  // Only unquoted name nodes can be parameter references: `x` can be replaced
+  // Only unquoted name nodes can be local references: `x` can be replaced
   // by a complete AST, while `"x"` remains a literal string. Function-name
-  // positions are treated just like other name nodes.
+  // positions are treated just like other name nodes. Global definitions
+  // require explicit expansion and never supply an implicit replacement.
   if (!opaque && node->kind == EXPR_NAME && !node->literal_name) {
     const MacroBinding *binding = find_visible_macro_binding(parser, bindings, node->text);
     if (binding != NULL && !binding->implicit_argc) {
@@ -3982,7 +3969,7 @@ static bool emit_macro_node_impl(
       bindings != NULL &&
       !bindings->scope_only &&
       binding == NULL &&
-      parse_time_variable_is_defined(parser, bindings, node->text)
+      find_local_definition(parser, bindings, node->text) != NULL
     )
       return emit_bound_syntax(parser, node, bindings, active, result);
   }
@@ -4015,6 +4002,7 @@ static bool emit_macro_node_impl(
       head,
       bindings,
       0, // Start a new raw argument lookup.
+      false, // Implicit substitution is limited to invocation-local bindings.
       &resolved_head
     )) return false;
 

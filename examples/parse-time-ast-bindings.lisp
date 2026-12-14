@@ -32,7 +32,7 @@
 ; Capture only directly referenced names in the authored syntax.
 (define "TEMPLATE" (+ 2 x))
 (macro "save" (args "x")
-  (define "SAVED" TEMPLATE)
+  (define "SAVED" (expand TEMPLATE))
   (define "CAPTURED" (+ 2 x)))
 (expand-macro "save" (- 5 3))
 (var "x" 8)
@@ -49,7 +49,8 @@
 (define "EMPTY" (seq))
 (define "FLAG")
 (macro "sum" (args)
-  (wrap ITEMS EMPTY (expand FLAG)))
+  (local-define "op" (expand wrap))
+  (op (expand ITEMS) (expand EMPTY) (expand FLAG)))
 (assert (== (expand-macro "sum") 7))
 (assert (== (+ (expand ITEMS) (expand EMPTY) (expand FLAG)) 7))
 (macro-assert (== (type-of FLAG) u32))

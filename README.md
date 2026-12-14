@@ -4650,9 +4650,11 @@ An empty sequence is distinct from a flag.
 
 `expand` inserts the stored AST without reduction; `descend` reduces an
 expression to a parse-time value and inserts the resulting literal. In a
-macro, bound names are substituted automatically, including in call-head
-positions. These inserted nodes are descended expressions or values. Outside
-a macro, ordinary runtime names are not substituted.
+macro, visible named arguments and invocation-local definitions are
+substituted automatically, including in call-head positions. Global, host,
+CLI and built-in value definitions require explicit `expand` or `descend`
+in ordinary syntax. Outside a macro, ordinary runtime names are not
+substituted. Explicit parse-time lookup and reduction remain unchanged.
 A stored sequence is spliced in place, including when empty.
 
 #### Reduced definitions
@@ -4769,14 +4771,15 @@ Forward references are allowed. Expanding `(define "FOO" (+ FOO 1))` is
 valid, but attempting to reduce `FOO` can exceed existing parser limits.
 Dedicated circular-dependency and infinite-reduction detection is deferred.
 
-Within a macro, the authored initializer captures directly referenced
-bindings. Inserted AST fragments are not recursively substituted or
+Within a macro, the authored initializer implicitly captures directly
+referenced local definitions and visible named arguments. Use `expand` to
+capture global syntax. Inserted AST fragments are not recursively substituted or
 reprocessed as parse-time functions:
 
 ```lisp
 (define "FOO" (+ 2 x))
 (macro "save" (args "x")
-  (define "SAVED" FOO)
+  (define "SAVED" (expand FOO))
   (define "CAPTURED" (+ 2 x)))
 (expand-macro "save" (- 5 3))
 (expand SAVED) ; (+ 2 x)
