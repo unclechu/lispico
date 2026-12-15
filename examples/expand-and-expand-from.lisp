@@ -1,0 +1,30 @@
+; Capture retains every seq marker, even empty and deeply nested sequences.
+(define "items" (seq 1 (seq 2 (seq (seq) 3 (seq 4))) (seq 5 (seq 6))))
+(define "direct" (expand items))
+(define "indirect" (expand-from (str "it" "ems")))
+(macro-assert (expr-is-seq direct))
+(macro-assert (expr-is-seq indirect))
+(macro-assert (== (expr-size direct) 3))
+(macro-assert (== (show direct) (show indirect)))
+(macro-assert (expr-is-seq (expr-get indirect 1)))
+(macro-assert (expr-is-seq (expr-get (expr-get indirect 1) 1)))
+(macro-assert (== (expr-size (expr-get (expr-get (expr-get indirect 1) 1) 0)) 0))
+
+; Emission recursively splices nested sequences, preserving their order.
+(println-poly (expand items))
+(println-poly (expand-from "items"))
+
+; Explicit macro splicing inserts only immediate children, not nested ones.
+(macro "inspect" (var-args)
+  (macro-assert (== argc 3))
+  (macro-assert (expr-is-seq (macro-get-arg 1))))
+(expand-macro "inspect" (macro-splice (expand items)))
+(expand-macro "inspect" (macro-splice (expand-from "items")))
+
+; Indirect lookup also preserves ordinary runtime expressions and literals.
+(define "wrapped" (immutable-ref "hello"))
+(define "copy" (expand-from "wrapped"))
+(macro-assert (== (show copy) (show wrapped)))
+(macro-assert (== (expr-get copy 1) "hello"))
+(define "number" 42)
+(expand-from "number")

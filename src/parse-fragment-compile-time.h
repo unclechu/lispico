@@ -180,6 +180,7 @@ static ParseNativeCapability parse_native_capability(const char *name) {
   if (
     strcmp(name, "descend") == 0 ||
     strcmp(name, "expand") == 0 ||
+    strcmp(name, "expand-from") == 0 ||
     strcmp(name, "expand-macro") == 0 ||
     strcmp(name, "macro-get-arg") == 0 ||
     strcmp(name, "expr-get") == 0 ||

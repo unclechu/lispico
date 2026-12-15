@@ -477,8 +477,10 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     length == (sizeof("macro-while") - 1u) &&
     memcmp(name, "macro-while", length) == 0
   ) return PARSE_TIME_MACRO_WHILE;
-  if (length == (sizeof("expand") - 1u) && memcmp(name, "expand", length) == 0)
-    return PARSE_TIME_EXPAND;
+  if (
+    (length == (sizeof("expand") - 1u) && memcmp(name, "expand", length) == 0) ||
+    (length == (sizeof("expand-from") - 1u) && memcmp(name, "expand-from", length) == 0)
+  ) return PARSE_TIME_EXPAND;
   if (
     length == (sizeof("descend") - 1u) &&
     memcmp(name, "descend", length) == 0

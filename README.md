@@ -4393,6 +4393,7 @@ visibly distinct from ordinary runtime calls:
 | `(macro-assert COND [STRING-EXPR…])`     | Require a true condition.                 |
 | `(macro-defer EXPR…)`                    | Splice expressions after macro expansion. |
 | `(expand NAME)`                          | Insert a stored AST fragment unchanged.   |
+| `(expand-from KEY)`                      | Insert stored AST by a computed key.      |
 | `(descend PARSE-TIME-EXPR)`              | Emit one parse-time expression’s literal. |
 
 The parse-time value functions are listed below. Structural directives
@@ -5398,6 +5399,41 @@ The operand must be a bound name. Sequences splice their elements as siblings;
 a flag expands to `1`. The inserted AST is not recursively processed for
 other parse-time calls. The operation works within and outside macros.
 
+#### `(expand-from)` — inserting stored AST by a computed key
+
+`(expand-from KEY)` evaluates exactly one parse-time expression, which must
+produce a nonempty string without embedded NUL bytes. It looks up that
+string in the same visible binding namespace as `expand`. A missing
+binding or a non-string key fails parsing. String keys are not limited by
+runtime symbol name length.
+
+Only the key is reduced. The retrieved AST can have any stored type,
+including a scalar, a name or an unreduced runtime expression. Like
+`expand`, a surrounding value consumer may reduce the retrieved syntax,
+but insertion itself does not recursively process its parse-time calls.
+
+Capturing an expansion in a definition or inspecting it preserves all
+structural `seq` markers, including empty and deeply nested sequences.
+Emitting either expansion into an expression list recursively splices
+nested sequences in place, in source order. A plain expansion supplied as
+a macro argument still counts as one argument; explicit `macro-splice`
+inserts only the immediate children of the sequence.
+
+```lisp
+(define "items" (seq 1 (seq 2 (seq (seq) 3 (seq 4)))))
+(define "direct" (expand items))
+(define "indirect" (expand-from (str "it" "ems")))
+(macro-assert (expr-is-seq direct))
+(macro-assert (expr-is-seq indirect))
+(macro-assert (== (expr-size direct) 2))
+(macro-assert (== (show direct) (show indirect)))
+(println-poly (expand items)) ; 1234
+(println-poly (expand-from "items")) ; 1234
+```
+
+See `examples/expand-and-expand-from.lisp` for a complete comparison,
+including explicit argument splicing and an unreduced runtime expression.
+
 #### `(descend)` — emitting parse-time literals
 
 `(descend PARSE-TIME-EXPR)` evaluates exactly one parse-time expression and
@@ -5707,14 +5743,16 @@ parse-time functions; it is not the same as reducing a body to a value.
 | `macro-get-arg`                    | Index                       | Selected argument, in syntax contexts   |
 | `expr-get`                         | Index                       | Inspected expression and selected child |
 | `get`                              | Computed key, if needed     | Name key or retrieved AST               |
+| `expand-from`                      | String key                  | Retrieved AST                           |
 | `macro-if`                         | Condition                   | Selected branch                         |
 | `macro-repeat`                     | Count                       | Body                                    |
 | `macro-while`                      | Condition on each iteration | Body                                    |
 | `when-defined`, `when-not-defined` | Lookup key                  | Selected body                           |
 
-For `get`, `macro-get-arg` and `expr-get`, the surrounding context determines
-whether retrieved syntax is reduced. An inspection function preserves a direct
-ordinary call to `get` as an expression; use `descend` to invoke it there.
+For `get`, `macro-get-arg`, `expr-get` and `expand-from`, the surrounding
+context determines whether retrieved syntax is reduced. An inspection
+function preserves a direct ordinary call to `get` as an expression; use
+`descend` to invoke it there.
 `macro-get-arg` and `expr-get` are explicit substitution wrappers, so their
 indices are resolved even in syntax inspection. An authored `expand-macro`
 is also an explicit wrapper: syntax inspection captures its output, while

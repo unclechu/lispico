@@ -1908,6 +1908,56 @@ static bool get_macro_value(
     return success;
 }
 
+// Both expansion forms select the same visible binding. Only `expand-from`
+// evaluates its key; keep the resulting string alive until lookup finishes.
+static bool resolve_expansion_name(
+  Parser *parser,
+  const MacroNode *argument,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  bool indirect,
+  MacroLiteral *key
+) {
+  if (indirect) {
+    if (argument == NULL || argument->next != NULL)
+      return parser_fail(parser, "(expand-from) expects exactly one string expression");
+    if (!resolve_macro_literal(
+      parser,
+      argument,
+      bindings,
+      depth + 1u,
+      "(expand-from) expects a string key",
+      key
+    )) return false;
+    if (key->node.kind != EXPR_STRING)
+      return parser_fail(parser, "(expand-from) expects a string key");
+    if (
+      key->node.text_length == 0 ||
+      memchr(key->node.text, '\0', key->node.text_length) != NULL
+    ) return parser_fail(parser, "(expand-from) key must be nonempty and contain no NUL bytes");
+    // Convert only the temporary lookup node, not the stored key or target.
+    key->node.kind = EXPR_NAME;
+    key->node.literal_name = false;
+    key->node.captured_argument = false;
+    key->node.location = argument->location;
+  } else {
+    if (argument == NULL || argument->next != NULL || argument->kind != EXPR_NAME)
+      return parser_fail(parser, "(expand) expects exactly one bound name");
+    key->node = *argument;
+  }
+  key->node.next = NULL;
+  if (
+    find_visible_macro_binding(parser, bindings, key->node.text) == NULL &&
+    !parse_time_variable_is_defined(parser, bindings, key->node.text)
+  ) return parser_fail(
+    parser,
+    indirect
+      ? "(expand-from) references an undefined parse-time name"
+      : "(expand) references an undefined parse-time name"
+  );
+  return true;
+}
+
 // Follow the binding’s original environment, including when its value is a
 // transformation that refers to an outer macro parameter.
 static bool resolve_macro_literal_impl(
@@ -2017,6 +2067,7 @@ static bool resolve_macro_literal_impl(
         (
           strcmp(head->text, "descend") != 0 &&
           strcmp(head->text, "expand") != 0 &&
+          strcmp(head->text, "expand-from") != 0 &&
           strcmp(head->text, "macro-get-arg") != 0 &&
           strcmp(head->text, "expr-get") != 0 &&
           strcmp(head->text, "expr-flatten-seq") != 0 &&
@@ -2051,6 +2102,7 @@ static bool resolve_macro_literal_impl(
         mode == MACRO_LITERAL_CLASSIFY_ARGUMENT &&
         strcmp(name, "descend") != 0 &&
         strcmp(name, "expand") != 0 &&
+        strcmp(name, "expand-from") != 0 &&
         strcmp(name, "macro-get-arg") != 0 &&
         strcmp(name, "expr-get") != 0 &&
         strcmp(name, "expr-flatten-seq") != 0 &&
@@ -2198,24 +2250,27 @@ static bool resolve_macro_literal_impl(
           strcmp(name, "expr-is-seq") == 0,
           result
         );
-      if (strcmp(name, "expand") == 0) {
-        const MacroNode *argument = node->first_child->next;
-        if (argument == NULL || argument->next != NULL || argument->kind != EXPR_NAME)
-          return parser_fail(parser, "(expand) expects exactly one bound name");
-        if (
-          find_visible_macro_binding(parser, bindings, argument->text) == NULL &&
-          !parse_time_variable_is_defined(parser, bindings, argument->text)
-        )
-          return parser_fail(parser, "(expand) references an undefined parse-time name");
-        return resolve_macro_literal_impl(
+      if (strcmp(name, "expand") == 0 || strcmp(name, "expand-from") == 0) {
+        MacroLiteral key = {0};
+        bool success = resolve_expansion_name(
           parser,
-          argument,
+          node->first_child->next,
+          bindings,
+          depth,
+          strcmp(name, "expand-from") == 0,
+          &key
+        );
+        if (success) success = resolve_macro_literal_impl(
+          parser,
+          &key.node,
           bindings,
           depth + 1u,
           invalid_message,
           mode == MACRO_LITERAL_VALUE ? mode : MACRO_LITERAL_CLASSIFY_SYNTAX,
           result
         );
+        clean_macro_literal(&parser->interpreter->memory, &key);
+        return success;
       }
       if (strcmp(name, "descend") == 0)
         return descend_macro_expression(parser, node, bindings, depth, result);
@@ -3530,6 +3585,30 @@ static bool resolve_argument_splice(
           opaque
         );
       }
+      if (strcmp(head->text, "expand-from") == 0) {
+        if (parse_time_kind(parser, bindings, head->text) != SYM_NATIVE_FUNCTION)
+          return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+        MacroLiteral key = {0};
+        bool success = resolve_expansion_name(
+          parser,
+          head->next,
+          bindings,
+          depth,
+          true,
+          &key
+        );
+        if (success) success = resolve_argument_splice(
+          parser,
+          &key.node,
+          bindings,
+          depth + 1u,
+          sequence,
+          child_bindings,
+          opaque
+        );
+        clean_macro_literal(&parser->interpreter->memory, &key);
+        return success;
+      }
     }
   }
   // Other inspectors can supply a stored, selected or captured sequence.
@@ -3842,34 +3921,43 @@ static bool capture_definition_syntax(
       ) return parser_fail(parser, "Attempt to call a non-function parse-time binding");
       if (strcmp(head->text, "expand-macro") == 0)
         return capture_macro_expansion(parser, source, bindings, result);
-      if (strcmp(head->text, "expand") == 0) {
-        const MacroNode *name = head->next;
-        if (name == NULL || name->next != NULL || name->kind != EXPR_NAME)
-          return parser_fail(parser, "(expand) expects exactly one bound name");
-        const MacroBinding *binding = find_visible_macro_binding(parser, bindings, name->text);
-        if (binding != NULL)
-          return capture_definition_syntax(
-            parser,
-            binding->value,
-            binding->value_bindings,
-            depth + 1u,
-            result
-          );
-        if (!parse_time_variable_is_defined(parser, bindings, name->text))
-          return parser_fail(parser, "(expand) references an undefined parse-time name");
-        MacroLiteral literal = {0};
-        bool success = resolve_macro_literal_impl(
+      if (strcmp(head->text, "expand") == 0 || strcmp(head->text, "expand-from") == 0) {
+        MacroLiteral key = {0};
+        bool success = resolve_expansion_name(
           parser,
-          name,
+          head->next,
           bindings,
           depth,
-          "Expected bound syntax",
-          MACRO_LITERAL_CLASSIFY_SYNTAX,
-          &literal
+          strcmp(head->text, "expand-from") == 0,
+          &key
         );
-        if (success)
-          success = clone_macro_syntax(parser, &literal.node, NULL, NULL, depth, result);
-        clean_macro_literal(&parser->interpreter->memory, &literal);
+        if (success) {
+          const MacroBinding *binding = find_visible_macro_binding(parser, bindings, key.node.text);
+          if (binding != NULL) {
+            success = capture_definition_syntax(
+              parser,
+              binding->value,
+              binding->value_bindings,
+              depth + 1u,
+              result
+            );
+          } else {
+            MacroLiteral literal = {0};
+            success = resolve_macro_literal_impl(
+              parser,
+              &key.node,
+              bindings,
+              depth,
+              "Expected bound syntax",
+              MACRO_LITERAL_CLASSIFY_SYNTAX,
+              &literal
+            );
+            if (success)
+              success = clone_macro_syntax(parser, &literal.node, NULL, NULL, depth, result);
+            clean_macro_literal(&parser->interpreter->memory, &literal);
+          }
+        }
+        clean_macro_literal(&parser->interpreter->memory, &key);
         return success;
       }
       if (strcmp(head->text, "descend") == 0) {
@@ -4404,18 +4492,26 @@ static bool emit_macro_node_impl(
     if (
       resolved_head != NULL &&
       resolved_head->kind == EXPR_NAME &&
-      strcmp(resolved_head->text, "expand") == 0
-    ) {
-      const MacroNode *name = head->next;
-      if (name == NULL || name->next != NULL || name->kind != EXPR_NAME)
-        return parser_fail(parser, "(expand) expects exactly one bound name");
-      if (
-        find_visible_macro_binding(parser, bindings, name->text) == NULL &&
-        !parse_time_variable_is_defined(parser, bindings, name->text)
+      (
+        strcmp(resolved_head->text, "expand") == 0 ||
+        strcmp(resolved_head->text, "expand-from") == 0
       )
-        return parser_fail(parser, "(expand) references an undefined parse-time name");
-      parser->has_source_expressions = true;
-      return emit_bound_syntax(parser, name, bindings, active, result);
+    ) {
+      MacroLiteral key = {0};
+      bool success = resolve_expansion_name(
+        parser,
+        head->next,
+        bindings,
+        0,
+        strcmp(resolved_head->text, "expand-from") == 0,
+        &key
+      );
+      if (success) {
+        parser->has_source_expressions = true;
+        success = emit_bound_syntax(parser, &key.node, bindings, active, result);
+      }
+      clean_macro_literal(&parser->interpreter->memory, &key);
+      return success;
     }
 
     if (
