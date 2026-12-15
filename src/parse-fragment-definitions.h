@@ -99,6 +99,13 @@ typedef struct {
 // The binding borrows its name, value and environment; it does not own them.
 typedef struct MacroDeferScope MacroDeferScope;
 
+// An explicitly spliced invocation may mix arguments from different callers.
+// These entries follow the owned, normalized actual argument chain in order.
+typedef struct MacroArgumentScope {
+  const struct MacroBinding *bindings;
+  struct MacroArgumentScope *next;
+} MacroArgumentScope;
+
 typedef struct MacroBinding {
   const char *name; // Formal parameter name or implicit `argc`.
   const MacroDeferScope *scope; // Local definitions of this binding environment.
@@ -109,10 +116,12 @@ typedef struct MacroBinding {
   struct MacroBinding *next; // Next binding of this invocation, not the outer environment.
   // The implicit `argc` binding is also the tail of each invocation’s binding
   // list. It retains all actual syntax, including unnamed arguments. Its
-  // `value_bindings` points to the environment supplying those arguments.
+  // `value_bindings` points to the default environment supplying those
+  // arguments; explicitly spliced calls may carry per-argument scopes.
   bool implicit_argc;
   const MacroNode *arguments;
   size_t argument_count;
+  const MacroArgumentScope *argument_scopes; // NULL when all actuals share one environment.
 } MacroBinding;
 
 // One active expansion on the parser’s expansion stack. If `outer` expands

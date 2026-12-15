@@ -297,8 +297,12 @@ static bool select_macro_argument(
 
   // Index zero refers to the first actual argument, including named ones.
   *argument = invocation->arguments;
-  for (uint32_t i = 0; i < index.node.data; ++i) *argument = (*argument)->next;
-  *argument_bindings = invocation->value_bindings;
+  const MacroArgumentScope *scope = invocation->argument_scopes;
+  for (uint32_t i = 0; i < index.node.data; ++i) {
+    *argument = (*argument)->next;
+    if (scope != NULL) scope = scope->next;
+  }
+  *argument_bindings = scope != NULL ? scope->bindings : invocation->value_bindings;
   success = true;
   goto cleanup;
 
@@ -3275,31 +3279,18 @@ static void clear_macro_locals(Parser *parser, MacroDeferScope *scope) {
   }
 }
 
-static bool expand_macro(
+static bool expand_macro_bound(
   Parser *parser,
   MacroDefinition *definition,
   const MacroNode *arguments,
   const MacroBinding *caller_bindings,
+  const MacroArgumentScope *argument_scopes,
   ExpressionSourceLocation call_location,
   const MacroExpansionFrame *active,
   ParsedExpressions *result
 ) {
-  // Reject body recursion such as `(macro "loop" (args) (expand-macro "loop"))`
-  // as well as mutual recursion. Finite nested calls in actual arguments are
-  // handled separately by `emit_macro_node()`.
-  const MacroExpansionFrame *frame = active;
-  uint32_t depth = 0;
-  while (frame != NULL) {
-    if (frame->macro == definition)
-      return parser_fail(parser, "Recursive macro expansion detected");
-    frame = frame->previous;
-    depth++;
-  }
-  if (depth >= PARSER_MAX_DEPTH)
-    return parser_fail(parser, "Macro expansion depth exceeded");
-
-  // Count actual arguments, not the descendants of each argument AST.
-  // `(expand-macro "foo" (+ 1 2) 30)` supplies exactly two arguments.
+  // Count normalized actuals. Ordinary lists still count as one argument;
+  // explicit argument splices have already been replaced with their children.
   size_t count = 0;
   for (
     const MacroNode *argument = arguments;
@@ -3352,6 +3343,7 @@ static bool expand_macro(
     .implicit_argc = true,
     .arguments = arguments,
     .argument_count = count,
+    .argument_scopes = argument_scopes,
   };
   // Pair the formal names with their actual ASTs. Each binding borrows the
   // caller’s environment so forwarding a name preserves its local scope.
@@ -3359,6 +3351,7 @@ static bool expand_macro(
   bool success = false;
   const MacroParameter *parameter = definition->parameters;
   const MacroNode *argument = arguments;
+  const MacroArgumentScope *argument_scope = argument_scopes;
   while (parameter != NULL) {
     MacroBinding *binding = memory_allocate(&parser->interpreter->memory, sizeof(*binding));
     if (binding == NULL) {
@@ -3370,12 +3363,13 @@ static bool expand_macro(
       .scope = &defer_scope,
       .value = argument,
       .generation = parser->definitions->generation,
-      .value_bindings = caller_bindings,
+      .value_bindings = argument_scope != NULL ? argument_scope->bindings : caller_bindings,
       .next = bindings,
     };
     bindings = binding;
     parameter = parameter->next;
     argument = argument->next;
+    if (argument_scope != NULL) argument_scope = argument_scope->next;
   }
 
   // Record this invocation’s call and definition locations. All ordinary
@@ -3446,6 +3440,265 @@ static bool expand_macro(
     memory_shred(&parser->interpreter->memory, &implicit, sizeof(implicit));
     memory_shred(&parser->interpreter->memory, &argc_node, sizeof(argc_node));
     memory_shred(&parser->interpreter->memory, argc_text, sizeof(argc_text));
+    definition->active_count--;
+    reclaim_retired_macros(&parser->interpreter->memory, parser->macros);
+    return success;
+}
+
+// Only an authored, immediate actual argument is an argument splice. A raw
+// Confetti list or a literal name with the same spelling is ordinary syntax.
+static bool is_macro_argument_splice(const MacroNode *node) {
+  const MacroNode *head = node->first_child;
+  return (
+    node->kind == EXPR_LIST &&
+    !node->captured_argument &&
+    head != NULL &&
+    head->kind == EXPR_NAME &&
+    !head->literal_name &&
+    strcmp(head->text, "macro-splice") == 0
+  );
+}
+
+// Resolve the sequence itself, not its children. Following a live argument
+// must preserve its caller’s environment; inspecting stored or captured AST
+// must not accidentally bind its names in the receiving macro.
+static bool resolve_argument_splice(
+  Parser *parser,
+  const MacroNode *node,
+  const MacroBinding *bindings,
+  uint32_t depth,
+  MacroLiteral *sequence,
+  const MacroBinding **child_bindings,
+  bool *opaque
+) {
+  if (depth >= PARSER_MAX_DEPTH)
+    return parser_fail(parser, "Maximum argument splice depth exceeded");
+  if (node->captured_argument) {
+    bindings = NULL;
+    *opaque = true;
+  }
+  if (macro_expression_is_sequence(node)) {
+    sequence->node = *node;
+    *child_bindings = bindings;
+    return true;
+  }
+  if (node->kind == EXPR_NAME && !node->literal_name && !node->captured_argument) {
+    const MacroBinding *binding = find_visible_macro_binding(parser, bindings, node->text);
+    if (binding != NULL) return resolve_argument_splice(
+      parser,
+      binding->value,
+      binding->value_bindings,
+      depth + 1u,
+      sequence,
+      child_bindings,
+      opaque
+    );
+  }
+  if (node->kind == EXPR_LIST && !node->captured_argument) {
+    const MacroNode *head = node->first_child;
+    if (head != NULL && head->kind == EXPR_NAME && !head->literal_name) {
+      if (strcmp(head->text, "macro-get-arg") == 0) {
+        if (parse_time_kind(parser, bindings, head->text) != SYM_NATIVE_FUNCTION)
+          return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+        const MacroNode *argument = NULL;
+        const MacroBinding *caller = NULL;
+        if (!select_macro_argument(parser, node, bindings, depth, &argument, &caller))
+          return false;
+        return resolve_argument_splice(
+          parser,
+          argument,
+          caller,
+          depth + 1u,
+          sequence,
+          child_bindings,
+          opaque
+        );
+      }
+      if (strcmp(head->text, "expand") == 0) {
+        if (parse_time_kind(parser, bindings, head->text) != SYM_NATIVE_FUNCTION)
+          return parser_fail(parser, "Attempt to call a non-function parse-time binding");
+        const MacroNode *name = head->next;
+        if (name == NULL || name->next != NULL || name->kind != EXPR_NAME)
+          return parser_fail(parser, "(expand) expects exactly one bound name");
+        return resolve_argument_splice(
+          parser,
+          name,
+          bindings,
+          depth + 1u,
+          sequence,
+          child_bindings,
+          opaque
+        );
+      }
+    }
+  }
+  // Other inspectors can supply a stored, selected or captured sequence.
+  // Their result has no live argument environment of its own.
+  *child_bindings = NULL;
+  *opaque = true;
+  if (!inspect_macro_operand(
+    parser,
+    node,
+    bindings,
+    depth,
+    "macro-splice",
+    "(macro-splice) expects a structural seq operand",
+    sequence
+  )) return false;
+  if (!macro_expression_is_sequence(&sequence->node))
+    return parser_fail(parser, "(macro-splice) expects a structural seq operand");
+  return true;
+}
+
+// Clone exactly one actual, leaving its siblings to the caller. The separate
+// scope chain is temporary and never becomes part of a persistent syntax AST.
+static bool append_spliced_argument(
+  Parser *parser,
+  const MacroNode *source,
+  const MacroBinding *bindings,
+  bool opaque,
+  MacroNode ***tail,
+  MacroArgumentScope ***scope_tail
+) {
+  MacroNode *copy = NULL;
+  if (!clone_macro_syntax(parser, source, NULL, NULL, 0, &copy)) {
+    free_macro_nodes(&parser->interpreter->memory, copy);
+    return false;
+  }
+  **tail = copy;
+  *tail = &copy->next;
+  if (opaque) copy->captured_argument = true;
+  MacroArgumentScope *scope = memory_allocate(&parser->interpreter->memory, sizeof(*scope));
+  if (scope == NULL) return parser_fail(parser, "Unable to allocate macro argument scope");
+  *scope = (MacroArgumentScope) { .bindings = bindings };
+  **scope_tail = scope;
+  *scope_tail = &scope->next;
+  return true;
+}
+
+static bool expand_macro(
+  Parser *parser,
+  MacroDefinition *definition,
+  const MacroNode *arguments,
+  const MacroBinding *caller_bindings,
+  ExpressionSourceLocation call_location,
+  const MacroExpansionFrame *active,
+  ParsedExpressions *result
+) {
+  // Reject body recursion such as `(macro "loop" (args) (expand-macro "loop"))`
+  // as well as mutual recursion. Finite nested calls in actual arguments are
+  // handled separately by `emit_macro_node()`.
+  const MacroExpansionFrame *frame = active;
+  uint32_t depth = 0;
+  while (frame != NULL) {
+    if (frame->macro == definition)
+      return parser_fail(parser, "Recursive macro expansion detected");
+    frame = frame->previous;
+    depth++;
+  }
+  if (depth >= PARSER_MAX_DEPTH)
+    return parser_fail(parser, "Macro expansion depth exceeded");
+
+  // Ordinary calls need no additional argument copies or scope entries.
+  bool has_splice = false;
+  for (
+    const MacroNode *argument = arguments;
+    argument != NULL;
+    argument = argument->next
+  ) {
+    if (is_macro_argument_splice(argument)) {
+      has_splice = true;
+      break;
+    }
+  }
+  if (!has_splice) return expand_macro_bound(
+    parser,
+    definition,
+    arguments,
+    caller_bindings,
+    NULL,
+    call_location,
+    active,
+    result
+  );
+
+  // An operand may capture another macro expansion that replaces this
+  // definition. Pin the selected definition until the entire call finishes.
+  definition->active_count++;
+  bool preserve = parser->definitions->preserve_retired;
+  MacroNode *checkpoint = parser->macros->temporary_syntax;
+  MacroNode *normalized = NULL;
+  MacroNode **tail = &normalized;
+  MacroArgumentScope *scopes = NULL;
+  MacroArgumentScope **scope_tail = &scopes;
+  bool success = false;
+  for (
+    const MacroNode *argument = arguments;
+    argument != NULL;
+    argument = argument->next
+  ) {
+    if (!is_macro_argument_splice(argument)) {
+      if (!append_spliced_argument(parser, argument, caller_bindings, false, &tail, &scope_tail))
+        goto cleanup;
+      continue;
+    }
+    if (parse_time_kind(parser, caller_bindings, "macro-splice") != SYM_NATIVE_FUNCTION) {
+      parser_fail(parser, "Attempt to call a non-function parse-time binding");
+      goto cleanup;
+    }
+    const MacroNode *operand = argument->first_child->next;
+    if (operand == NULL || operand->next != NULL) {
+      parser_fail(parser, "(macro-splice) expects exactly one argument");
+      goto cleanup;
+    }
+    MacroLiteral sequence = {0};
+    const MacroBinding *child_bindings = NULL;
+    bool opaque = false;
+    bool valid = resolve_argument_splice(
+      parser,
+      operand,
+      caller_bindings,
+      0,
+      &sequence,
+      &child_bindings,
+      &opaque
+    );
+    if (valid) {
+      for (
+        const MacroNode *child = sequence.node.first_child->next;
+        child != NULL;
+        child = child->next
+      ) {
+        if (!append_spliced_argument(parser, child, child_bindings, opaque, &tail, &scope_tail)) {
+          valid = false;
+          break;
+        }
+      }
+    }
+    clean_macro_literal(&parser->interpreter->memory, &sequence);
+    if (!valid) goto cleanup;
+  }
+  success = expand_macro_bound(
+    parser,
+    definition,
+    normalized,
+    caller_bindings,
+    scopes,
+    call_location,
+    active,
+    result
+  );
+  goto cleanup;
+
+  cleanup:
+    free_macro_nodes(&parser->interpreter->memory, normalized);
+    while (scopes != NULL) {
+      MacroArgumentScope *next = scopes->next;
+      memory_shred(&parser->interpreter->memory, scopes, sizeof(*scopes));
+      memory_deallocate(&parser->interpreter->memory, scopes);
+      scopes = next;
+    }
+    release_macro_temporaries(parser, checkpoint, preserve);
     definition->active_count--;
     reclaim_retired_macros(&parser->interpreter->memory, parser->macros);
     return success;
@@ -4068,6 +4321,12 @@ static bool emit_macro_node_impl(
       return success;
     }
 
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "macro-splice") == 0
+    ) return parser_fail(parser, "(macro-splice) requires a direct (expand-macro) argument");
+
     // Indexed argument substitution, like a formal name, emits raw syntax.
     // Do not evaluate a selected runtime call merely to substitute it.
     if (
@@ -4180,7 +4439,8 @@ static bool emit_macro_node_impl(
     }
 
     // Expand a nested call stored in the body, e.g. `(expand-macro "inner" x)`.
-    // Resolve only the name; subsequent siblings remain raw actual arguments.
+    // Resolve the name, then normalize explicit splices. Ordinary actual
+    // arguments remain raw syntax until substitution.
     if (
       head != NULL &&
       head->kind == EXPR_NAME &&

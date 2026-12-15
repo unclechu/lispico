@@ -359,7 +359,8 @@ static bool parse_macro_expansion(Parser *parser, ParsedExpressions *result) {
   // Use the saved call-site parser for expansion diagnostics and relative
   // includes, while the original parser has advanced past the closing `)`.
   // The call expression itself has no runtime node. Its children are cloned
-  // into the surrounding list or program directly.
+  // into the surrounding list or program directly. The shared expander
+  // resolves explicit argument splices before binding the actuals.
   bool success = expand_macro(
     &call_parser,
     definition,
