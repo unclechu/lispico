@@ -68,6 +68,17 @@ void print_interpreter_storage_usage(
     sizeof(*storage->expression_allocations)
   );
 
+  uint32_t hash_count = 0;
+  for (uint32_t i = 0; i < interpreter->expression_allocation_hash_capacity; ++i)
+    if (interpreter->expression_allocation_hashes[i] != 0) hash_count++;
+  parser_bytes += print_table(
+    stream,
+    "Expression allocation hashes",
+    hash_count,
+    interpreter->expression_allocation_hash_capacity,
+    sizeof(uint32_t)
+  );
+
   // Each descriptor records the actual size of its backing allocation. Names,
   // string terminators, array elements and descriptors are therefore counted
   // without traversing expression references or counting deduplicated data twice.
@@ -227,6 +238,38 @@ void print_interpreter_storage_usage(
     print_bytes(stream, sizeof(interpreter->jump_cache_replace_way));
     fputc('\n', stream);
     runtime_bytes += sizeof(interpreter->jump_cache_replace_way);
+#endif
+#if EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT > 0
+    uint32_t scoped_hash_count = 0;
+    for (uint32_t i = 0; i < EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT; ++i)
+      if (interpreter->scoped_hash_cache[i].valid) scoped_hash_count++;
+    runtime_bytes += print_table(
+      stream,
+      "Scoped hash cache",
+      scoped_hash_count,
+      EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT,
+      sizeof(*interpreter->scoped_hash_cache)
+    );
+    fputs("  Scoped hash cache replacement state: allocated ", stream);
+    print_bytes(stream, sizeof(interpreter->scoped_hash_cache_replace_way));
+    fputc('\n', stream);
+    runtime_bytes += sizeof(interpreter->scoped_hash_cache_replace_way);
+#endif
+#if EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT > 0
+    uint32_t symbol_index_count = 0;
+    for (uint32_t i = 0; i < EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT; ++i)
+      if (interpreter->symbol_index_cache[i].valid) symbol_index_count++;
+    runtime_bytes += print_table(
+      stream,
+      "Symbol index cache",
+      symbol_index_count,
+      EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT,
+      sizeof(*interpreter->symbol_index_cache)
+    );
+    fputs("  Symbol index cache replacement state: allocated ", stream);
+    print_bytes(stream, sizeof(interpreter->symbol_index_cache_replace_way));
+    fputc('\n', stream);
+    runtime_bytes += sizeof(interpreter->symbol_index_cache_replace_way);
 #endif
     fputs("  Runtime total: ", stream);
     print_bytes(stream, runtime_bytes);

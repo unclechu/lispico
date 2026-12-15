@@ -1226,6 +1226,71 @@ expressive capabilities of the language.
   and dispatch. The primary saving is repeated search for a destination in
   programs with many expressions before or around a label.
 
+- **Symbol name caching**
+
+  Parsed names and eligible string literals share text allocations. After
+  parsing, the desktop interpreter optionally prepares an array of 32-bit
+  FNV-1a hashes indexed by allocation index. No hash table search is needed
+  to retrieve these hashes. Empty strings, oversized names and strings
+  containing embedded NUL bytes are not cached as names. A zero hash is
+  treated as uncached and falls back to ordinary hashing.
+
+  Two independent, bounded evaluator caches use two-way set-associative
+  buckets, each with at most two key comparisons per lookup:
+
+  * The scoped hash cache stores the full hash of a qualified `_LOCAL_…`
+    or `_FN_…` name, keyed by scope expression index and text allocation
+    index. The function-label namespace uses `EXPR_NONE` as its scope.
+  * The symbol index cache stores exact symbol-table slot indices or misses,
+    keyed by the same indices and a function-label discriminator. Each
+    visible scope is still checked separately. Insertion invalidates cached
+    misses by changing `symbol_count`; symbol-table cleanup clears all slot
+    entries. Changes to values and kinds do not invalidate occupied slots.
+
+  A slot-cache hit avoids qualification, hashing and symbol-table probing.
+  A hash-cache hit avoids hashing, but still verifies the full name if
+  necessary when probing. Each `Symbol` stores its full hash to reject
+  nonmatching names before string comparison. `String` descriptors may carry
+  trusted name hashes and parsed allocation identities; writable copies and
+  changed byte ranges discard this metadata. A read-only view of mutable
+  backing storage does not acquire a trusted hash.
+
+  The desktop enables both caches by default. They can be disabled or
+  re-enabled independently (the last option for each wins):
+
+  ```sh
+  lispico --no-symbol-hash-cache program.lisp
+  lispico --no-symbol-index-cache program.lisp
+  lispico --symbol-hash-cache --symbol-index-cache program.lisp
+  ```
+
+  Hashes and slot caches do not affect language semantics. Embedded hosts
+  opt in after parsing with `prepare_symbol_hash_cache()` (owned storage)
+  or `prepare_symbol_hash_cache_with_storage()` (borrowed `uint32_t` buffer
+  with capacity at least `expression_allocation_count`). Enable slot
+  caching by setting `interpreter.symbol_index_cache_enabled`. Preparation
+  is optional; the desktop falls back to uncached hashing if allocation
+  fails. Expression cleanup releases or wipes the hash buffer according to
+  its ownership and memory policy, and invalidates both bounded caches.
+  Program hashes are reusable across evaluations of unchanged expressions.
+  Do not modify the parsed tables or hash buffers while the caches are in use.
+
+  `EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT` and
+  `EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT` both default to 64. Each may be zero
+  (compiled out) or a power of two greater than or equal to two. The runtime
+  options disable use, not the compiled-in storage. The full hash in
+  `Symbol` and optional metadata fields in `String` are always present.
+  For example:
+
+  ```sh
+  CFLAGS='-DEVAL_SCOPED_HASH_CACHE_ENTRY_COUNT=0 -DEVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT=0' ./build.sh
+  ```
+
+  No cache depends on symbol table capacity when storing a name hash. The
+  program hash table is separate from the parsed AST, so a future compiled
+  format could optionally store it; runtime symbol indices must not be
+  serialized. No compiled-program format is introduced by this change.
+
 - Supported instructions
 
   * <a id="basic-arithmetics"></a>Basic arithmetics
@@ -6269,10 +6334,18 @@ Options:
 
   -p, --print-result             Print the final evaluation result
       --no-print-result          Suppress final-result printing
+
       --memory-shredding         Enable secure memory erasure
       --no-memory-shredding      Disable secure memory erasure (default)
+
       --print-storage-usage      Print storage usage to stderr
-      --no-print-storage-usage   Suppress storage usage printing
+      --no-print-storage-usage   Suppress storage usage printing (default)
+
+      --symbol-hash-cache        Cache parsed and scoped name hashes (default)
+      --no-symbol-hash-cache     Disable optional name hash caches
+
+      --symbol-index-cache       Cache exact symbol lookups (default)
+      --no-symbol-index-cache    Disable exact symbol lookup cache
 
   -DNAME, -D NAME                Define a parse-time flag (repeatable)
   -DNAME=TYPE:VALUE              Define a parse-time value (last wins)
@@ -6618,7 +6691,9 @@ zero capacity.
 
 After evaluation, it also reports symbols (including built-ins and retained
 local symbol slots), runtime allocation tracking, deferred expressions and
-the evaluator’s jump cache, when compiled in. Expression and runtime payload
+the evaluator’s jump, scoped hash and symbol index caches, when compiled in.
+The optional allocation-indexed hash table is accounted for in parser
+storage. Expression and runtime payload
 sizes are taken from the respective allocation descriptors. This includes
 string terminators, array element storage, string-array descriptors and
 separately allocated string elements. Shared references, slices and

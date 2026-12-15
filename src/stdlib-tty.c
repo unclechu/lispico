@@ -223,7 +223,11 @@ Datum std_tty_read_byte(Interpreter *interpreter, const Datum *args, size_t argc
       goto fail;
     }
 
-    destination = symbol_lookup_scoped(interpreter, symbol_name);
+    destination = symbol_lookup_scoped_cached(
+      interpreter,
+      symbol_name,
+      &name_arg->as.value.as.string
+    );
     if (destination == NULL) {
       snprintf(
         fail_msg,
@@ -392,7 +396,11 @@ Datum std_tty_size(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) array “%s” is not defined", fn_name, symbol_name);
     goto fail;

@@ -31,6 +31,8 @@ typedef struct {
   bool print_result_explicit; // True when a CLI option selected either state.
   bool print_storage_usage;
   bool print_storage_usage_explicit;
+  bool symbol_hash_cache;
+  bool symbol_index_cache;
   bool memory_shredding;
   bool memory_shredding_explicit;
 

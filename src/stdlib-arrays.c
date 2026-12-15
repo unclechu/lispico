@@ -24,7 +24,11 @@ static Symbol* get_array(
     return NULL;
   }
 
-  Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &name->as.value.as.string
+  );
   if (symbol == NULL) {
     snprintf(*fail_msg, sizeof(*fail_msg), "(%s) array “%s” is not defined", fn_name, symbol_name);
     return NULL;
@@ -190,6 +194,7 @@ static Datum std_arr_new_impl(
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   const char *fn_name = is_local ? "local-arr-new" : "arr-new";
   char symbol_name[SYMBOL_NAME_SIZE] = {'\0'};
+  char local_name[SYMBOL_NAME_SIZE] = {'\0'};
 
   if (!validate_argc(interpreter, fn_name, &fail_msg, 3, argc)) return return_value;
 
@@ -204,7 +209,6 @@ static Datum std_arr_new_impl(
       goto fail;
     }
 
-    char local_name[SYMBOL_NAME_SIZE];
     if (!local_symbol_name(
       interpreter->local_scope->expression_index,
       symbol_name,
@@ -213,7 +217,6 @@ static Datum std_arr_new_impl(
       snprintf(fail_msg, sizeof(fail_msg), "(%s) array name is too long", fn_name);
       goto fail;
     }
-    memcpy(symbol_name, local_name, strlen(local_name) + 1);
   }
 
   if (
@@ -244,7 +247,15 @@ static Datum std_arr_new_impl(
     goto fail;
   }
 
-  Symbol *existing_symbol = symbol_lookup(interpreter, symbol_name);
+  Symbol *existing_symbol = symbol_lookup_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string,
+    is_local ? interpreter->local_scope->expression_index : EXPR_NONE,
+    false
+  );
+  // The remaining definition and diagnostic paths use the stored name.
+  if (is_local) memcpy(symbol_name, local_name, strlen(local_name) + 1u);
   if (existing_symbol != NULL && !is_local) {
     snprintf(
       fail_msg,

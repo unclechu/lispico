@@ -21,6 +21,26 @@
   } EvalJumpCacheEntry;
 #endif
 
+#if EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT > 0
+  typedef struct {
+    uint32_t scope_expression_index;
+    uint32_t name_allocation_index;
+    uint32_t name_hash;
+    bool valid;
+  } EvalScopedHashCacheEntry;
+#endif
+
+#if EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT > 0
+  typedef struct {
+    uint32_t scope_expression_index;
+    uint32_t name_allocation_index;
+    uint32_t symbol_index; // UINT32_MAX means no symbol was found.
+    uint32_t symbol_count; // A miss expires when a new symbol is inserted.
+    bool function_label;
+    bool valid;
+  } EvalSymbolIndexCacheEntry;
+#endif
+
 // Record of an allocation owned by the evaluator.
 typedef struct {
   void *data;
@@ -248,6 +268,23 @@ typedef struct Interpreter {
   #if EVAL_JUMP_CACHE_ENTRY_COUNT > 0
     EvalJumpCacheEntry jump_cache[EVAL_JUMP_CACHE_ENTRY_COUNT];
     uint8_t jump_cache_replace_way[EVAL_JUMP_CACHE_ENTRY_COUNT / 2u];
+  #endif
+
+  // Optional program metadata, independent of the expression and symbol tables.
+  // Zero hashes are treated as uncached (including the rare genuine zero hash).
+  uint32_t *expression_allocation_hashes;
+  uint32_t expression_allocation_hash_capacity;
+  bool expression_allocation_hashes_owned;
+  bool symbol_hash_cache_enabled;
+  bool symbol_index_cache_enabled;
+
+  #if EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT > 0
+    EvalScopedHashCacheEntry scoped_hash_cache[EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT];
+    uint8_t scoped_hash_cache_replace_way[EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT / 2u];
+  #endif
+  #if EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT > 0
+    EvalSymbolIndexCacheEntry symbol_index_cache[EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT];
+    uint8_t symbol_index_cache_replace_way[EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT / 2u];
   #endif
 
   // Pseudo-local scopes, one frame for each active `(do)`.

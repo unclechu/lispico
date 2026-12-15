@@ -62,6 +62,31 @@ static_assert(
   "EVAL_JUMP_CACHE_ENTRY_COUNT must be zero or a power of two >= 2"
 );
 
+// Bounded two-way caches. Zero removes the corresponding storage and code.
+#ifndef EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT
+  #define EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT 64u
+#endif
+#ifndef EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT
+  #define EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT 64u
+#endif
+
+static_assert(
+  EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT == 0 ||
+  (
+    EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT >= 2 &&
+    (EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT & (EVAL_SCOPED_HASH_CACHE_ENTRY_COUNT - 1u)) == 0
+  ),
+  "Scoped hash cache size must be zero or a power of two >= 2"
+);
+static_assert(
+  EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT == 0 ||
+  (
+    EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT >= 2 &&
+    (EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT & (EVAL_SYMBOL_INDEX_CACHE_ENTRY_COUNT - 1u)) == 0
+  ),
+  "Symbol index cache size must be zero or a power of two >= 2"
+);
+
 // User-defined functions are registered as regular labels using this template
 #define EVAL_FN_LABEL_FORMAT_TEMPLATE "_FN_%s"
 

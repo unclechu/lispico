@@ -498,6 +498,8 @@ CliParseStatus parse_cli_args(
     .expression_allocation_initial_capacity = EXPR_ALLOCATION_CAPACITY,
     .expression_allocation_max_capacity = EXPR_ALLOCATION_MAX_CAPACITY,
     .with_source_map = true,
+    .symbol_hash_cache = true,
+    .symbol_index_cache = true,
     .source_context_before = 3u,
     .raw_args_start = argc,
   };
@@ -574,6 +576,23 @@ CliParseStatus parse_cli_args(
     if (strcmp(arg, "--no-print-result") == 0) {
       options->print_result = false;
       options->print_result_explicit = true;
+      continue;
+    }
+
+    if (strcmp(arg, "--symbol-hash-cache") == 0) {
+      options->symbol_hash_cache = true;
+      continue;
+    }
+    if (strcmp(arg, "--no-symbol-hash-cache") == 0) {
+      options->symbol_hash_cache = false;
+      continue;
+    }
+    if (strcmp(arg, "--symbol-index-cache") == 0) {
+      options->symbol_index_cache = true;
+      continue;
+    }
+    if (strcmp(arg, "--no-symbol-index-cache") == 0) {
+      options->symbol_index_cache = false;
       continue;
     }
 
@@ -931,10 +950,18 @@ void print_cli_usage(FILE *stream, const char *program_name) {
     "\n"
     "  -p, --print-result             Print the final evaluation result\n"
     "      --no-print-result          Suppress final-result printing\n"
+    "\n"
     "      --memory-shredding         Enable secure memory erasure\n"
     "      --no-memory-shredding      Disable secure memory erasure (default)\n"
+    "\n"
     "      --print-storage-usage      Print storage usage to stderr\n"
-    "      --no-print-storage-usage   Suppress storage usage printing\n"
+    "      --no-print-storage-usage   Suppress storage usage printing (default)\n"
+    "\n"
+    "      --symbol-hash-cache        Cache parsed and scoped name hashes (default)\n"
+    "      --no-symbol-hash-cache     Disable optional name hash caches\n"
+    "\n"
+    "      --symbol-index-cache       Cache exact symbol lookups (default)\n"
+    "      --no-symbol-index-cache    Disable exact symbol lookup cache\n"
     "\n"
     "  -DNAME, -D NAME                Define a parse-time flag (repeatable)\n"
     "  -DNAME=TYPE:VALUE              Define a parse-time value (last wins)\n"

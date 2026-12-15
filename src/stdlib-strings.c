@@ -339,7 +339,11 @@ Datum std_str_get(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
 
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) variable “%s” is not defined", fn_name, symbol_name);
@@ -572,7 +576,11 @@ Datum std_str_set(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
 
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) variable “%s” is not defined", fn_name, symbol_name);
@@ -728,6 +736,7 @@ static Datum std_str_new_impl(
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
   const char *fn_name = is_local ? "local-str-new" : "str-new";
   char symbol_name[SYMBOL_NAME_SIZE] = {'\0'};
+  char local_name[SYMBOL_NAME_SIZE] = {'\0'};
 
   if (!validate_argc(interpreter, fn_name, &fail_msg, 2, argc)) return return_value;
 
@@ -742,12 +751,10 @@ static Datum std_str_new_impl(
       goto fail;
     }
 
-    char local_name[SYMBOL_NAME_SIZE];
     if (!local_symbol_name(interpreter->local_scope->expression_index, symbol_name, &local_name)) {
       snprintf(fail_msg, sizeof(fail_msg), "(%s) variable name is too long", fn_name);
       goto fail;
     }
-    memcpy(symbol_name, local_name, strlen(local_name) + 1); // +1 for the `\0`
   }
 
   if (args[1].kind != SYM_VARIABLE || args[1].as.value.type != TYPE_U32) {
@@ -756,7 +763,15 @@ static Datum std_str_new_impl(
   }
 
   // A local definition may replace an existing unfrozen local variable.
-  Symbol *existing_symbol = symbol_lookup(interpreter, symbol_name);
+  Symbol *existing_symbol = symbol_lookup_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string,
+    is_local ? interpreter->local_scope->expression_index : EXPR_NONE,
+    false
+  );
+  // The remaining definition and diagnostic paths use the stored name.
+  if (is_local) memcpy(symbol_name, local_name, strlen(local_name) + 1u);
   if (existing_symbol != NULL && !is_local) {
     snprintf(
       fail_msg,
@@ -869,7 +884,11 @@ Datum std_str_resize(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
   if (symbol == NULL) {
     snprintf(
       fail_msg,

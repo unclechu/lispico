@@ -210,7 +210,11 @@ Datum std_get(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  const Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  const Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) variable “%s” is not defined", fn_name, symbol_name);
     goto fail;
@@ -256,7 +260,11 @@ Datum std_var_ref(Interpreter *interpreter, const Datum *args, size_t argc) {
   }
 
   // Use ordinary scoped variable lookup, not function-aware introspection.
-  const Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  const Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) variable “%s” is not defined", fn_name, symbol_name);
     goto fail;
@@ -287,6 +295,8 @@ Datum std_var_ref(Interpreter *interpreter, const Datum *args, size_t argc) {
         .base = symbol->name,
         .immutable_ref = true,
         .nul_terminated = true,
+        .hash_valid = interpreter->symbol_hash_cache_enabled,
+        .name_hash = symbol->name_hash,
       },
     },
   };
@@ -315,7 +325,11 @@ Datum std_reset(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) variable “%s” is not defined", fn_name, symbol_name);
     goto fail;
@@ -362,7 +376,11 @@ Datum std_freeze(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup_introspection(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_introspection_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) symbol “%s” is not defined", fn_name, symbol_name);
     goto fail;
@@ -392,7 +410,11 @@ Datum std_is_frozen(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup_introspection(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_introspection_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) symbol “%s” is not defined", fn_name, symbol_name);
     goto fail;
@@ -464,7 +486,13 @@ static Datum std_var_impl(
     }
 
     // Avoid allocating the copy if the requested symbol name already exists.
-    if (symbol_lookup(interpreter, symbol_name) != NULL) {
+    if (symbol_lookup_cached(
+      interpreter,
+      symbol_name,
+      &args[0].as.value.as.string,
+      EXPR_NONE,
+      false
+    ) != NULL) {
       snprintf(
         fail_msg,
         sizeof(fail_msg),
@@ -596,10 +624,15 @@ static Datum std_var_impl(
     if (string.length != 0) memcpy(data, string.data, string.length);
     data[string.length] = '\0';
 
-    value.as.string.data = data;
-    value.as.string.base = data;
-    value.as.string.immutable_ref = false;
-    value.as.string.nul_terminated = true;
+    // A writable copy has different backing storage and must not inherit
+    // the original allocation identity or trusted name hash.
+    value.as.string = (String) {
+      .data = data,
+      .base = data,
+      .length = string.length,
+      .immutable_ref = false,
+      .nul_terminated = true,
+    };
   }
 
   define_scalar:
@@ -656,7 +689,11 @@ Datum std_set(Interpreter *interpreter, const Datum *args, size_t argc) {
   }
 
   if (args[1].kind == SYM_ARRAY) {
-    Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+    Symbol *symbol = symbol_lookup_scoped_cached(
+      interpreter,
+      symbol_name,
+      &args[0].as.value.as.string
+    );
 
     if (symbol == NULL) {
       snprintf(
@@ -853,7 +890,11 @@ Datum std_set(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+  Symbol *symbol = symbol_lookup_scoped_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string
+  );
 
   if (symbol == NULL) {
     snprintf(
@@ -976,8 +1017,18 @@ static Datum std_override_impl(
 
   Symbol *symbol =
     scoped
-      ? symbol_lookup_scoped(interpreter, symbol_name)
-      : symbol_lookup(interpreter, symbol_name);
+      ? symbol_lookup_scoped_cached(
+        interpreter,
+        symbol_name,
+        &args[0].as.value.as.string
+      )
+      : symbol_lookup_cached(
+        interpreter,
+        symbol_name,
+        &args[0].as.value.as.string,
+        EXPR_NONE,
+        false
+      );
 
   if (symbol == NULL) {
     snprintf(
@@ -1152,10 +1203,15 @@ static Datum std_override_impl(
 
     if (string.length != 0) memcpy(data, string.data, string.length);
     data[string.length] = '\0';
-    value.as.string.data = data;
-    value.as.string.base = data;
-    value.as.string.immutable_ref = false;
-    value.as.string.nul_terminated = true;
+    // A writable copy has different backing storage and must not inherit
+    // the original allocation identity or trusted name hash.
+    value.as.string = (String) {
+      .data = data,
+      .base = data,
+      .length = string.length,
+      .immutable_ref = false,
+      .nul_terminated = true,
+    };
   }
 
   commit_scalar_override:
@@ -1236,7 +1292,13 @@ Datum std_local(Interpreter *interpreter, const Datum *args, size_t argc) {
     args[1],
   };
 
-  Symbol *symbol = symbol_lookup(interpreter, local_name);
+  Symbol *symbol = symbol_lookup_cached(
+    interpreter,
+    name,
+    &args[0].as.value.as.string,
+    interpreter->local_scope->expression_index,
+    false
+  );
 
   return_value =
     (symbol == NULL)
@@ -1245,7 +1307,13 @@ Datum std_local(Interpreter *interpreter, const Datum *args, size_t argc) {
 
   if (interpreter->eval_outcome.kind != EVAL_OK) return return_value;
 
-  symbol = symbol_lookup(interpreter, local_name);
+  symbol = symbol_lookup_cached(
+    interpreter,
+    name,
+    &args[0].as.value.as.string,
+    interpreter->local_scope->expression_index,
+    false
+  );
   if (symbol == NULL) {
     snprintf(
       fail_msg,

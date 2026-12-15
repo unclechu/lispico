@@ -7,7 +7,7 @@
 #include "storage.h"
 
 // Calculate hash for a given string (simple and fast FNV-1a algorithm)
-static uint32_t hash_name(const char *name) {
+uint32_t symbol_name_hash(const char *name) {
   uint32_t hash = 2166136261u;
   // Keep XOR-ing and multiplying until `*name` is `\0` (terminated)
   for (; *name; ++name) {
@@ -32,7 +32,11 @@ static uint32_t hash_name(const char *name) {
   }
   ```
 */
-Symbol* symbol_lookup(Interpreter *interpreter, const char *name) {
+Symbol* symbol_lookup_hashed(
+  Interpreter *interpreter,
+  const char *name,
+  uint32_t name_hash
+) {
   if (interpreter == NULL || !interpreter->configured || name == NULL) return NULL;
 
   Symbol *symbols = interpreter->storage.symbols;
@@ -42,7 +46,7 @@ Symbol* symbol_lookup(Interpreter *interpreter, const char *name) {
 
   // Getting hash-table index between 0 and `symbol_capacity`-1.
   // Modulo over `symbol_capacity`.
-  size_t i = hash_name(name) & (symbol_capacity - 1u);
+  size_t i = name_hash & (symbol_capacity - 1u);
 
   // Finding the `Symbol` by name starting with calculated hash address.
   // Shifting forward in case of a hash-collision.
@@ -56,7 +60,7 @@ Symbol* symbol_lookup(Interpreter *interpreter, const char *name) {
 
     // Name is matching, `Symbol` is found.
     // Otherwise it’s a hash-collision, continue search.
-    if (strcmp(s->name, name) == 0) return s;
+    if (s->name_hash == name_hash && strcmp(s->name, name) == 0) return s;
 
     // Shift index of the hash table (with modulo over `symbol_capacity`).
     // Slot occupied by another name; continue probing.
@@ -64,6 +68,11 @@ Symbol* symbol_lookup(Interpreter *interpreter, const char *name) {
   }
 
   return NULL; // `Symbol` not found
+}
+
+Symbol* symbol_lookup(Interpreter *interpreter, const char *name) {
+  if (name == NULL) return NULL;
+  return symbol_lookup_hashed(interpreter, name, symbol_name_hash(name));
 }
 
 // Build the symbol name belonging to a particular `(do)` expression.
@@ -89,7 +98,11 @@ bool local_symbol_name(
 }
 
 // Resolve a name from the innermost active `(do)` to the global namespace.
-Symbol* symbol_lookup_scoped(Interpreter *interpreter, const char *name) {
+Symbol* symbol_lookup_scoped_cached(
+  Interpreter *interpreter,
+  const char *name,
+  const String *metadata
+) {
   if (interpreter == NULL || name == NULL) return NULL;
 
   for (
@@ -97,47 +110,43 @@ Symbol* symbol_lookup_scoped(Interpreter *interpreter, const char *name) {
     scope != NULL;
     scope = scope->previous
   ) {
-    char local_name[SYMBOL_NAME_SIZE] = {'\0'};
-    if (!local_symbol_name(scope->expression_index, name, &local_name)) {
-      memory_shred(&interpreter->memory, local_name, sizeof(local_name));
-      continue;
-    }
-
-    // Regular symbol lookup using prefixed name.
-    Symbol *symbol = symbol_lookup(interpreter, local_name);
-    memory_shred(&interpreter->memory, local_name, sizeof(local_name));
+    Symbol *symbol = symbol_lookup_cached(
+      interpreter,
+      name,
+      metadata,
+      scope->expression_index,
+      false
+    );
     if (symbol != NULL) return symbol;
   }
 
-  return symbol_lookup(interpreter, name);
+  return symbol_lookup_cached(interpreter, name, metadata, EXPR_NONE, false);
+}
+
+Symbol* symbol_lookup_scoped(Interpreter *interpreter, const char *name) {
+  return symbol_lookup_scoped_cached(interpreter, name, NULL);
 }
 
 // Resolve names used for symbol introspection. A visible local symbol takes
 // precedence; otherwise, a user-defined function’s public name refers to its
 // underlying `_FN_` label before an equally named global symbol.
-// Unlike ordinary variable lookup, this also finds user-defined functions.
-Symbol* symbol_lookup_introspection(Interpreter *interpreter, const char *name) {
+Symbol* symbol_lookup_introspection_cached(
+  Interpreter *interpreter,
+  const char *name,
+  const String *metadata
+) {
   if (interpreter == NULL || name == NULL) return NULL;
 
-  Symbol *symbol = symbol_lookup_scoped(interpreter, name);
+  Symbol *symbol = symbol_lookup_scoped_cached(interpreter, name, metadata);
   if (symbol != NULL && symbol->defined_as_local) return symbol;
 
-  char label_name[SYMBOL_NAME_SIZE] = {'\0'};
-  int label_length = snprintf(
-    label_name,
-    sizeof(label_name),
-    EVAL_FN_LABEL_FORMAT_TEMPLATE,
-    name
-  );
-
-  Symbol *function =
-    (label_length > 0 && (size_t)label_length < sizeof(label_name))
-      ? symbol_lookup(interpreter, label_name)
-      : NULL;
-  memory_shred(&interpreter->memory, label_name, sizeof(label_name));
-
+  Symbol *function = symbol_lookup_cached(interpreter, name, metadata, EXPR_NONE, true);
   if (function != NULL && function->kind == SYM_LABEL) return function;
   return symbol;
+}
+
+Symbol* symbol_lookup_introspection(Interpreter *interpreter, const char *name) {
+  return symbol_lookup_introspection_cached(interpreter, name, NULL);
 }
 
 // Register a local for cleanup when its owning `(do)` terminates.
@@ -189,6 +198,10 @@ Symbol* symbol_define(Interpreter *interpreter, const char *name, SymbolKind kin
     return NULL;
   }
 
+  if (name == NULL) {
+    interpreter->symbol_define_error = INCORRECT_INPUT;
+    return NULL;
+  }
   size_t len = strlen(name);
 
   // `empty` is a reserved literal, not a name that can be defined.
@@ -198,9 +211,11 @@ Symbol* symbol_define(Interpreter *interpreter, const char *name, SymbolKind kin
     return NULL;
   }
 
+  uint32_t name_hash = symbol_name_hash(name);
+
   // Bit-wise modulo over the hash of the name
   // (initiall guess, can be shifted forward in case of a hash conflict).
-  size_t i = hash_name(name) & (symbol_capacity - 1u);
+  size_t i = name_hash & (symbol_capacity - 1u);
 
   // Resolve potential hash-conflicts.
   for (size_t n = 0; n < symbol_capacity; ++n) {
@@ -210,6 +225,7 @@ Symbol* symbol_define(Interpreter *interpreter, const char *name, SymbolKind kin
     // Free spot found, continuing with defining a symbol.
     if (s->kind == SYM_EMPTY) {
       memcpy(s->name, name, len + 1u);
+      s->name_hash = name_hash;
       s->kind = kind;
       s->frozen = false;
       s->defined_as_local = false;
@@ -218,7 +234,7 @@ Symbol* symbol_define(Interpreter *interpreter, const char *name, SymbolKind kin
     }
 
     // `Symbol` with specified name is already defined (error)
-    if (strcmp(s->name, name) == 0) {
+    if (s->name_hash == name_hash && strcmp(s->name, name) == 0) {
       interpreter->symbol_define_error = ALREADY_DEFINED;
       return NULL;
     }
@@ -236,6 +252,7 @@ Symbol* symbol_define(Interpreter *interpreter, const char *name, SymbolKind kin
 void clean_symbols(Interpreter *interpreter) {
   if (interpreter == NULL || !interpreter->configured) return;
 
+  clean_symbol_index_cache(interpreter);
   interpreter->symbol_count = 0;
 
   if (interpreter->storage.symbols != NULL)

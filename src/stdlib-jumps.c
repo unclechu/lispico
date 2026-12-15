@@ -49,7 +49,13 @@ static Datum std_label_impl(
   }
 
   // Look up the label in its global or generated local namespace.
-  Symbol *symbol = symbol_lookup(interpreter, name);
+  Symbol *symbol = symbol_lookup_cached(
+    interpreter,
+    symbol_name,
+    &args[0].as.value.as.string,
+    is_local ? interpreter->local_scope->expression_index : EXPR_NONE,
+    false
+  );
 
   // A local label may reuse a reset `TYPE_VOID` entry from an earlier activation.
   if (symbol == NULL) {

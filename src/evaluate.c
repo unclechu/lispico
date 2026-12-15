@@ -847,20 +847,13 @@ static bool get_user_function_definition(
       return false;
     }
 
-    const ExpressionAllocation *name = get_expression_allocation(interpreter, argument->data);
     char symbol_name[SYMBOL_NAME_SIZE] = {'\0'};
     char local_name[SYMBOL_NAME_SIZE] = {'\0'};
     Datum name_value = {
       .kind = SYM_VARIABLE,
       .as.value = {
         .type = TYPE_STRING,
-        .as.string = {
-          .data = name == NULL ? NULL : name->data,
-          .length = name == NULL ? 0 : name->length,
-          .base = name == NULL ? NULL : name->data,
-          .immutable_ref = false,
-          .nul_terminated = name != NULL && name->data != NULL,
-        },
+        .as.string = expression_name_string(interpreter, argument->data),
       },
     };
     bool valid_name =
@@ -942,7 +935,13 @@ static bool bind_user_function_argument(
 
   // Define the local symbol if necessary, or verify that an existing one
   // can be replaced. Repeated function calls reuse the same symbol.
-  Symbol *symbol = symbol_lookup(interpreter, local_name);
+  Symbol *symbol = symbol_lookup_cached(
+    interpreter,
+    symbol_name,
+    &name->as.value.as.string,
+    interpreter->local_scope->expression_index,
+    false
+  );
   if (symbol == NULL) {
     symbol = symbol_define(interpreter, local_name, value->kind);
     if (symbol == NULL) {
@@ -1090,20 +1089,11 @@ bool evaluate_user_function(
   for (size_t i = 0; i < definition.named_argument_count; ++i) {
     const Expression *name_expr = &interpreter->storage.expressions[name_index];
 
-    const ExpressionAllocation *allocation =
-      get_expression_allocation(interpreter, name_expr->data);
-
     Datum name = {
       .kind = SYM_VARIABLE,
       .as.value = {
         .type = TYPE_STRING,
-        .as.string = {
-          .data = allocation->data,
-          .length = allocation->length,
-          .base = allocation->data,
-          .immutable_ref = false,
-          .nul_terminated = true,
-        },
+        .as.string = expression_name_string(interpreter, name_expr->data),
       },
     };
 
@@ -1328,13 +1318,7 @@ static bool evaluate_expression_impl(
         .kind = SYM_VARIABLE,
         .as.value = {
           .type = TYPE_STRING,
-          .as.string = {
-            .data = allocation->data,
-            .length = allocation->length,
-            .base = allocation->data,
-            .immutable_ref = false,
-            .nul_terminated = true,
-          },
+          .as.string = expression_name_string(interpreter, expr->data),
         },
       };
       return true;
@@ -1426,7 +1410,13 @@ static bool evaluate_expression_impl(
           goto fn_definition_finish;
         }
 
-        Symbol *symbol = symbol_lookup(interpreter, label_name);
+        Symbol *symbol = symbol_lookup_cached(
+          interpreter,
+          name,
+          &name_value.as.value.as.string,
+          EXPR_NONE,
+          true
+        );
         if (symbol == NULL) {
           symbol = symbol_define(interpreter, label_name, SYM_LABEL);
           if (symbol == NULL) {
@@ -1929,25 +1919,19 @@ static bool evaluate_expression_impl(
       }
 
       // Public `_FN_` labels (user-defined functions) take precedence over native functions.
-      char label_name[SYMBOL_NAME_SIZE] = {'\0'};
-      int label_length = snprintf(
-        label_name,
-        sizeof(label_name),
-        EVAL_FN_LABEL_FORMAT_TEMPLATE,
-        function_name
+      String function_text = expression_name_string(interpreter, fn->data);
+      const Symbol *function_label = symbol_lookup_cached(
+        interpreter,
+        function_name,
+        &function_text,
+        EXPR_NONE,
+        true
       );
-
-      // If the function name including the user-defined function label template
-      // parts exceeds the name limit it means it is not a user-defined function
-      // (since user could not define a function with a name that long).
-      const Symbol *function_label =
-        label_length > 0 && (size_t)label_length < sizeof(label_name)
-          ? symbol_lookup(interpreter, label_name)
-          : NULL;
-
-      memory_shred(&interpreter->memory, label_name, sizeof(label_name));
       const bool is_user_function = function_label != NULL && function_label->kind == SYM_LABEL;
-      const Symbol *symbol = is_user_function ? NULL : symbol_lookup(interpreter, function_name);
+      const Symbol *symbol =
+        is_user_function
+          ? NULL
+          : symbol_lookup_cached(interpreter, function_name, &function_text, EXPR_NONE, false);
 
       if (!is_user_function) {
         if (symbol == NULL) {
@@ -2063,7 +2047,8 @@ static bool evaluate_expression_impl(
         return true;
       }
 
-      const Symbol *symbol = symbol_lookup_scoped(interpreter, symbol_name);
+      String name_text = expression_name_string(interpreter, expr->data);
+      const Symbol *symbol = symbol_lookup_scoped_cached(interpreter, symbol_name, &name_text);
 
       if (symbol == NULL) {
         report_evaluation_failure(interpreter, "Undefined variable");

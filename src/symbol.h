@@ -50,6 +50,13 @@ typedef struct {
 
   bool immutable_ref;
   bool nul_terminated;
+
+  // Only stable parsed text and symbol names may carry a trusted hash.
+  // Read-only views of writable runtime buffers must not acquire one.
+  bool hash_valid;
+  bool has_expression_allocation;
+  uint32_t name_hash;
+  uint32_t name_allocation_index;
 } String;
 
 // A value of a specific type
@@ -95,6 +102,7 @@ typedef Datum (*NativeFunction)(Interpreter *interpreter, const Datum *args, siz
 
 typedef struct Symbol {
   char name[SYMBOL_NAME_SIZE];
+  uint32_t name_hash; // Full FNV-1a hash, independent of symbol table capacity.
   SymbolKind kind;
 
   // Once frozen, neither the symbol nor the storage it owns may be modified
@@ -134,6 +142,48 @@ typedef struct Symbol {
     NativeFunction native_function;
   } as;
 } Symbol;
+
+uint32_t symbol_name_hash(const char *name);
+// Internal fast path; the supplied hash must correspond to the entire name.
+Symbol* symbol_lookup_hashed(Interpreter *interpreter, const char *name, uint32_t name_hash);
+
+// The name must already be validated and NUL-terminated. Metadata, when
+// supplied, describes the original unchanged bytes before qualification.
+Symbol* symbol_lookup_cached(
+  Interpreter *interpreter,
+  const char *name,
+  const String *metadata,
+  uint32_t scope_expression_index,
+  bool function_label
+);
+Symbol* symbol_lookup_scoped_cached(
+  Interpreter *interpreter,
+  const char *name,
+  const String *metadata
+);
+Symbol* symbol_lookup_introspection_cached(
+  Interpreter *interpreter,
+  const char *name,
+  const String *metadata
+);
+
+// Metadata for an exact, immutable parsed text allocation. Call only for
+// `EXPR_NAME` or `EXPR_STRING`; array allocations are not text.
+String expression_name_string(const Interpreter *interpreter, uint32_t allocation_index);
+
+// Prepare optional program-sized hashes after parsing, while quiescent.
+// The first variant owns its buffer; the second borrows host storage until
+// expression cleanup. Do not edit the parsed tables while caches are in use.
+// A failed preparation leaves the previous cache unchanged. A zero hash
+// is treated as uncached and falls back to ordinary hashing.
+bool prepare_symbol_hash_cache(Interpreter *interpreter);
+bool prepare_symbol_hash_cache_with_storage(
+  Interpreter *interpreter,
+  uint32_t *hashes,
+  uint32_t capacity
+);
+void clean_symbol_hash_cache(Interpreter *interpreter);
+void clean_symbol_index_cache(Interpreter *interpreter);
 
 Symbol* symbol_lookup(Interpreter *interpreter, const char *name);
 Symbol* symbol_lookup_scoped(Interpreter *interpreter, const char *name);

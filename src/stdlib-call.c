@@ -25,31 +25,34 @@ Datum std_call(Interpreter *interpreter, const Datum *args, size_t argc) {
     goto fail;
   }
 
-  char function_label[SYMBOL_NAME_SIZE] = {'\0'};
-  int label_length = snprintf(
-    function_label,
-    sizeof(function_label),
-    EVAL_FN_LABEL_FORMAT_TEMPLATE,
-    symbol_name
+  const String *name_text = &args[0].as.value.as.string;
+  const Symbol *function = symbol_lookup_cached(
+    interpreter,
+    symbol_name,
+    name_text,
+    EXPR_NONE,
+    true
   );
-
-  if (label_length > 0 && (size_t)label_length < sizeof(function_label)) {
-    const Symbol *function = symbol_lookup(interpreter, function_label);
-    if (function != NULL && function->kind == SYM_LABEL) {
-      if (!evaluate_user_function(
-        interpreter,
-        function->as.instruction_index,
-        // Skip the function name (first argument), passing only the function arguments.
-        // +1 for the pointer shifting and -1 for the argument count.
-        args + 1,
-        argc - 1,
-        &return_value
-      )) return return_value;
-      return return_value;
-    }
+  if (function != NULL && function->kind == SYM_LABEL) {
+    if (!evaluate_user_function(
+      interpreter,
+      function->as.instruction_index,
+      // Skip the function name (first argument), passing only the function arguments.
+      // +1 for the pointer shifting and -1 for the argument count.
+      args + 1,
+      argc - 1,
+      &return_value
+    )) return return_value;
+    return return_value;
   }
 
-  const Symbol *symbol = symbol_lookup(interpreter, symbol_name);
+  const Symbol *symbol = symbol_lookup_cached(
+    interpreter,
+    symbol_name,
+    name_text,
+    EXPR_NONE,
+    false
+  );
   if (symbol == NULL) {
     snprintf(fail_msg, sizeof(fail_msg), "(%s) function “%s” is not defined", fn_name, symbol_name);
     goto fail;

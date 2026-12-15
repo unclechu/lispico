@@ -7,6 +7,9 @@
 void clean_expressions(Interpreter *interpreter) {
   if (interpreter == NULL || !interpreter->configured) return;
 
+  clean_symbol_hash_cache(interpreter);
+  clean_symbol_index_cache(interpreter);
+
   Expression *expressions = interpreter->storage.expressions;
   ExpressionSourceLocation *locations = interpreter->storage.expression_source_locations;
   ExpressionAllocation *allocations = interpreter->storage.expression_allocations;
