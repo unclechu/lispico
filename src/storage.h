@@ -64,8 +64,8 @@ typedef struct EvalGCRootFrame {
   struct EvalGCRootFrame *previous;
 } EvalGCRootFrame;
 
-// Dynamically scoped value bound by `(with-context VALUE EXPR)`. Frames live
-// on the evaluator’s C stack, and remain visible across function calls.
+// Dynamically scoped value bound by `(with-context VALUE EXPR …)`.
+// Frames live on the evaluator’s C stack and remain visible across calls.
 // A frame borrows a `Datum` descriptor; string/array backing data is never copied.
 // The associated Datum is separately protected by an active GC root frame.
 typedef struct EvalContextFrame {

@@ -1,4 +1,12 @@
-; A context is one expression, not a new `(do)` scope.
+; Each step updates `(last-val)` while the context and scope stay the same.
+(var "level" (depth))
+(with-context 123
+  (+ (last-val) 10)
+  (* (last-val) 2)
+  (assert (== (last-val) (* (+ 123 10) 2)))
+  (assert (== (depth) level))
+  (assert (== (get-context) 123)))
+
 (assert (== (with-context 123 (+ (get-context) (with-context 321 (+ (get-context) 10)))) 454))
 (assert (== (with-context 5 (depth)) (depth)))
 (assert (== (with-context empty (type-of (get-context))) void))

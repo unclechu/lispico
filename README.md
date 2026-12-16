@@ -2612,10 +2612,23 @@ expressive capabilities of the language.
       (discard (println "Printed without returning a value"))
       ```
 
-    + `(with-context VALUE EXPR)` — Evaluate `VALUE` exactly once, then
-      evaluate `EXPR` with that value available through `(get-context)`.
-      Return the result of `EXPR`. It is a **special form**, so the second
-      expression is not evaluated before the context has been installed.
+    + `(with-context VALUE EXPR …)` — This **special form** evaluates
+      `VALUE` exactly once, installs it as the context, then evaluates one
+      or more body expressions from left to right. It returns the final
+      expression’s result. The first expression sees `VALUE` through
+      `(last-val)`. Each subsequent expression sees the preceding result.
+      The usual rule for an empty result applies, so `(last-val)` fails
+      when the preceding result is empty.
+
+      ```lisp
+      (var "level" (depth))
+      (with-context 123
+        (+ (last-val) 10)
+        (* (last-val) 2)
+        (assert (== (last-val) (* (+ 123 10) 2)))
+        (assert (== (depth) level))
+        (assert (== (get-context) 123)))
+      ```
 
     + `(get-context)` — Return the innermost active context value. This is a
       zero-argument native function; calling it without an active
@@ -2644,8 +2657,9 @@ expressive capabilities of the language.
       `(return)`, `(leave)`, `(goto)`, and `(exit)`.
 
       `(with-context)` introduces **no implicit `(do)` scope**, so `(depth)`
-      and local name visibility are unaffected. It is also independent of
-      `(last-val)`, which retains its existing sequence-result semantics.
+      and local name visibility are unaffected. A direct `(defer)` belongs
+      to the enclosing sequence. Use an explicit `(do)` to run deferred
+      expressions before the context is restored.
 
       Strings and arrays are **borrowed**: only the value descriptor is
       retained; their underlying byte buffers and array storage are not

@@ -83,6 +83,58 @@ int main(void) {
   Interpreter interpreter = {0};
   assert(configure_interpreter_storage(&interpreter, &storage));
 
+  // The final body expression supplies the result of `(with-context)`.
+  expect_number(
+    &interpreter,
+    "(with-context 1 2 3)",
+    3
+  );
+
+  // Even a single body expression can read the initial value.
+  expect_number(
+    &interpreter,
+    "(with-context 42 (last-val))",
+    42
+  );
+
+  // Each step updates `(last-val)`. The final addition uses the original
+  // context, so the result is ((123 + 10) * 2) + 123.
+  expect_number(
+    &interpreter,
+    "(with-context 123 "
+    "  (+ (last-val) 10) "
+    "  (* (last-val) 2) "
+    "  (+ (last-val) (get-context)))",
+    ((123 + 10) * 2) + 123
+  );
+
+  // The inner result becomes the next `(last-val)`, but `(get-context)`
+  // must already refer to the outer value when the addition runs.
+  expect_number(
+    &interpreter,
+    "(with-context 5 "
+    "  (with-context 6 "
+    "    (+ (last-val) 1) "
+    "    (* (last-val) 2)) "
+    "  (+ (last-val) (get-context)))",
+    ((6 + 1) * 2) + 5
+  );
+
+  // The deferred assignment runs when the enclosing `(do)` ends. It must
+  // see the update to “n” made after the context has been restored.
+  expect_number(
+    &interpreter,
+    "(var \"seen\" 0) "
+    "(do "
+    "  (with-context 4 "
+    "    (local \"n\" (last-val)) "
+    "    (defer (set \"seen\" n))) "
+    "  (assert (== seen 0)) "
+    "  (set \"n\" 8)) "
+    "seen",
+    8
+  );
+
   expect_number(
     &interpreter,
     "(with-context 123 (+ (get-context) (with-context 321 (+ (get-context) 10))))",
@@ -108,36 +160,67 @@ int main(void) {
     "(expand-macro \"duplicate\" 10)",
     20
   );
+
+  // Both readers see the same increment. Evaluating the initializer again
+  // would also change the counter returned by the program.
   expect_number(
     &interpreter,
     "(var \"counter\" 0) "
     "(with-context (set \"counter\" (+ counter 1)) "
+    "  (assert (== (last-val) 1)) "
     "  (assert (== (get-context) 1))) "
     "counter",
     1
   );
+
+  // Interrupt each body after its first expression. The explicit failures
+  // catch any attempt to continue evaluating after a control transfer.
   expect_number(
     &interpreter,
-    "(fn \"early\" (with-context 17 (return (get-context)))) (early)",
+    "(fn \"early\" "
+    "  (with-context 17 "
+    "    (+ (last-val) 1) "
+    "    (return (get-context)) "
+    "    (fail \"continued after return\"))) "
+    "(early)",
     17
   );
+
+  // Leaving one scope must exit the surrounding `(do)`.
   expect_number(
     &interpreter,
-    "(do (with-context 13 (leave 1 (get-context))) 99)",
+    "(do "
+    "  (with-context 13 "
+    "    (+ (last-val) 1) "
+    "    (leave 1 (get-context)) "
+    "    (fail \"continued after leave\")) "
+    "  (fail \"unexpected scope\"))",
     13
   );
+
+  // Jump back only on the first pass. The second pass completes normally.
   expect_number(
     &interpreter,
     "(var \"counter\" 0) "
-    "(do (label \"retry\") "
-    "    (set \"counter\" (+ counter 1)) "
-    "    (if (== counter 1) (with-context 7 (goto retry)))) "
+    "(do "
+    "  (label \"retry\") "
+    "  (set \"counter\" (+ counter 1)) "
+    "  (if (== counter 1) "
+    "    (with-context counter "
+    "      (get-context) "
+    "      (goto retry) "
+    "      (fail \"continued after goto\")))) "
     "counter",
     2
   );
+
+  // A successful exit carries the context value out of the evaluator.
   EvalOutcome exit_outcome = run_program(
     &interpreter,
-    "(with-context 12 (exit 0 (get-context)))",
+    "(with-context 12 "
+    "  (+ (last-val) 1) "
+    "  (exit 0 (get-context)) "
+    "  (fail \"continued after exit\"))",
     EVAL_EXIT
   );
   assert(exit_outcome.as.exit_code == 0);
@@ -145,11 +228,14 @@ int main(void) {
   assert(exit_outcome.result.as.value.as.u32 == 12);
   finish_program(&interpreter);
 
-  // Returning a temporary string through the context must reuse its single
-  // backing allocation rather than allocate a second string.
+  // Replace the last result with the string’s size before collecting garbage.
+  // The context alone must keep the original string alive without copying it.
   EvalOutcome string_result = run_program(
     &interpreter,
-    "(with-context (str \"hello\") (get-context))",
+    "(with-context (str \"hello\") "
+    "  (str-size (last-val)) "
+    "  (gc) "
+    "  (get-context))",
     EVAL_OK
   );
   assert(string_result.result.kind == SYM_VARIABLE);
@@ -188,11 +274,20 @@ int main(void) {
   finish_program(&interpreter);
 
   expect_failure(&interpreter, "(get-context)", "requires an active (with-context)");
-  expect_failure(&interpreter, "(with-context 1)", "expects exactly 2 arguments");
-  expect_failure(&interpreter, "(with-context 1 2 3)", "expects exactly 2 arguments");
+  expect_failure(&interpreter, "(with-context 1)", "expects at least 2 arguments");
   expect_failure(&interpreter, "(with-context 1 (get-context 1))", "does not take any arguments");
   expect_failure(&interpreter, "(with-context (fail \"value failed\") 1)", "value failed");
-  expect_failure(&interpreter, "(with-context 1 (fail \"body failed\"))", "body failed");
+
+  // A later expression must never mask the first failure.
+  expect_failure(
+    &interpreter,
+    "(with-context 1 "
+    "  (get-context) "
+    "  (fail \"body failed\") "
+    "  (fail \"continued after failure\"))",
+    "body failed"
+  );
+
   expect_failure(
     &interpreter,
     "(with-context 2 (with-context (fail \"inner failed\") (get-context)))",

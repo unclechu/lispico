@@ -1605,48 +1605,66 @@ static bool evaluate_expression_impl(
         return true;
       }
 
-      // Special form: evaluate a value once, then evaluate an expression with
-      // that value available via `(get-context)`. No `(do)` scope is created.
-      // Contexts are dynamically scoped and survive nested function calls.
+      // Special form: `(with-context VALUE EXPR …)`.
       if (strcmp(function_name, "with-context") == 0) {
+        // Require both `VALUE` and a body before evaluating either of them.
+        // An incomplete call must not trigger side effects in `VALUE`.
         uint32_t value_index = fn->next;
         if (
           value_index == EXPR_NONE ||
           value_index >= interpreter->expression_count
         ) {
-          report_evaluation_failure(interpreter, "(with-context) expects exactly 2 arguments");
+          report_evaluation_failure(interpreter, "(with-context) expects at least 2 arguments");
           return false;
         }
 
         uint32_t body_index = interpreter->storage.expressions[value_index].next;
         if (
           body_index == EXPR_NONE ||
-          body_index >= interpreter->expression_count ||
-          interpreter->storage.expressions[body_index].next != EXPR_NONE
+          body_index >= interpreter->expression_count
         ) {
-          report_evaluation_failure(interpreter, "(with-context) expects exactly 2 arguments");
+          report_evaluation_failure(interpreter, "(with-context) expects at least 2 arguments");
           return false;
         }
 
+        // Evaluate `VALUE` once while `(get-context)` can still read the outer
+        // context. Only the body should see the new binding.
         Datum context_value = { .kind = SYM_EMPTY };
         if (!evaluate_expression(interpreter, value_index, &context_value)) {
           memory_shred(&interpreter->memory, &context_value, sizeof(context_value));
           return false;
         }
 
-        // The value descriptor is borrowed rather than copied. Keep any
-        // runtime-owned string or array storage alive through manual `(gc)`.
+        // A later body expression can replace `(last-val)` and then call
+        // `(gc)`. Keep the context’s backing storage alive independently.
+        // The frame borrows one `Datum`, even when it describes an array.
         PUSH_GC_ROOT(interpreter, context_gc_root, &context_value, 1);
+
+        // Nested calls inherit this frame until the body finishes.
         EvalContextFrame frame = {
           .value = &context_value,
           .previous = interpreter->context_frame,
         };
         interpreter->context_frame = &frame;
 
+        // The first body expression reads `VALUE` through `(last-val)`.
+        interpreter->eval_outcome.result = context_value;
+
+        // Walk the expressions directly so `(depth)` stays unchanged and
+        // locals and deferred expressions belong to the enclosing scope.
+        bool ok = true;
+        while (body_index != EXPR_NONE) {
+          ok = evaluate_expression(interpreter, body_index, result);
+          if (!ok) break;
+
+          // Make this result available to the next expression through
+          // `(last-val)`. The final result also goes back to the caller.
+          interpreter->eval_outcome.result = *result;
+          body_index = interpreter->storage.expressions[body_index].next;
+        }
+
         // Even a `(return)`, `(leave)`, `(goto)`, exit or failure must restore
         // the enclosing context before this C activation unwinds.
-        bool ok = evaluate_expression(interpreter, body_index, result);
-
         interpreter->context_frame = frame.previous;
         POP_GC_ROOT(interpreter, context_gc_root);
         memory_shred(&interpreter->memory, &frame, sizeof(frame));
