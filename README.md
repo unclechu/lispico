@@ -23,7 +23,84 @@ While retaining its embedded-oriented design, Lispico has evolved into a
 general-purpose scripting language suitable for both standalone execution
 and integration into host applications.
 
+## Example programs
+
 See [examples](examples), they are also used as regression tests.
+
+### Labyrinth
+
+[Labyrinth](https://github.com/unclechu/lispico-confetti/blob/master/examples/games/labyrinth.confetti)
+is a fully playable terminal game written in
+[Lispico Confetti](https://github.com/unclechu/lispico-confetti),
+an alternative syntax for Lispico.
+
+Find your way through a procedurally generated labyrinth and reach the exit.
+
+![Labyrinth — Intro screen](https://raw.githubusercontent.com/unclechu/lispico-confetti/2d38d6fc3f798d935bfdc076e79beebeaa24b82a/labyrinth-game/labyrinth-intro-screen-small.gif)
+
+The game demonstrates how various features of Lispico can be combined
+to build a complete interactive application:
+
+- User-defined functions and macros.
+- Extensive parse-time metaprogramming, including expression inspection
+  and manipulation, macro expansion, loops, conditional code generation
+  and evaluation of parse-time expressions.
+- Modular program organization across multiple source files using
+  `(include)` and `(instruction "include-once")`.
+- Host instructions for configuring interpreter storage capacity.
+- Typed arrays, mutable strings and manually managed reusable buffers.
+- Pseudorandom number generation and procedural labyrinth generation
+  using randomized depth-first search (DFS).
+- Interactive terminal I/O, ANSI escape sequences, Unicode text graphics
+  and terminal column width calculation.
+
+![Labyrinth — Gameplay](https://raw.githubusercontent.com/unclechu/lispico-confetti/2d38d6fc3f798d935bfdc076e79beebeaa24b82a/labyrinth-game/labyrinth-gameplay-small.gif)
+
+Every new game generates a different labyrinth. You can switch between
+two wall rendering styles at any time.
+
+#### Running the game
+
+From the [Lispico Confetti](https://github.com/unclechu/lispico-confetti)
+repository root, after building the interpreter:
+
+```sh
+./lispico-confetti examples/games/labyrinth.confetti
+```
+
+#### Inspecting the generated Lispico expressions
+
+Lispico Confetti transparently translates its source code into Lispico
+expressions, which are evaluated by the same interpreter and use the
+same standard library as programs written in Lispico’s native
+S-expression syntax.
+
+You can inspect the resulting program in Lispico syntax using:
+
+```sh
+./lispico-confetti \
+  --debug-expressions \
+  --debug-expressions-renderer=lispico \
+  examples/games/labyrinth.confetti
+```
+
+This prints the generated Lispico expressions without executing the game.
+At this point all included files have been processed, macros have been
+expanded, parse-time conditions and loops have been resolved, and values
+descended from the parse-time environment have been incorporated into
+the resulting expressions.
+
+This is also a way to see how much of the game’s implementation is
+generated through metaprogramming.
+
+**Note:** The fully expanded program exceeds Lispico’s per-file source
+size limit. To execute the generated output directly using the original
+Lispico interpreter, it would first need to be split across multiple
+source files using `(include)`.
+
+See the [game implementation](https://github.com/unclechu/lispico-confetti/tree/master/examples/games/labyrinth)
+and [shared modules](https://github.com/unclechu/lispico-confetti/tree/master/examples/games/modules)
+for the complete source code.
 
 ## Design philosophy
 
