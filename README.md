@@ -1277,8 +1277,8 @@ expressive capabilities of the language.
   ```
 
   **Jump-route caching:** The evaluator caches structural paths through
-  `(do)` sequences and `(if)` branches so that repeated `(goto)` calls do not
-  rescan the parsed expression tree. The cache holds 32 routes in 16 two-way
+  `(do)`, `(series)` and `(if)` branches. Repeated `(goto)` calls can reuse
+  these paths. The cache holds 32 routes in 16 two-way
   set-associative buckets by default, replacing the least recently used entry
   in a bucket when both slots are occupied. Successful and unreachable routes
   can both be cached. A cache miss uses the original traversal algorithm.
@@ -2689,6 +2689,28 @@ expressive capabilities of the language.
       (discard (println "Printed without returning a value"))
       ```
 
+    + `(series EXPR …)` — Evaluate expressions from left to right in the
+      current scope. Return the final result, or an empty result for
+      `(series)`. The first step inherits the preceding `(last-val)`.
+      Each completed step supplies the next one with its result.
+
+      ```lisp
+      (+ 10 5)
+      (series
+        (* (last-val) 2)
+        (+ (last-val) 12))
+      (assert (== (last-val) 42))
+      ```
+
+      A series leaves `(get-context)`, `(depth)` and the target of
+      `(leave N)` unchanged. Locals and deferred expressions belong to
+      the enclosing scope, which can be a function body or loop iteration.
+      At top level, `(local)` and `(defer)` still fail inside a series.
+
+      A `(goto)` can enter a series at a reachable label. It skips earlier
+      expressions, including any local declarations and deferred work they
+      would have registered. See `examples/series.lisp`.
+
     + `(with-context VALUE EXPR …)` — This **special form** evaluates
       `VALUE` exactly once, installs it as the context, then evaluates one
       or more body expressions from left to right. It returns the final
@@ -2844,8 +2866,8 @@ expressive capabilities of the language.
 
     Invalid conditions, counts, or loop-control requests fail with source
     locations. A `(goto)` can jump **out of** loops and can target labels
-    reachable inside an explicit body `(do)`; jumping **into** a loop body
-    from outside is not supported as a structural `(goto)` route.
+    reachable inside a `(do)` or `(series)` body. A jump from outside the
+    loop cannot enter its body.
 
     ```lisp
     (var "count" 0)
@@ -3091,6 +3113,7 @@ expressive capabilities of the language.
   special evaluator forms (exceptions to this rule):
 
   - `(do)`
+  - `(series)`
   - `(with-context)`
   - `(if)`
   - `(and)`

@@ -54,7 +54,7 @@ static void report_failure_interface(
 }
 
 // Check whether an expression provides a resumable path to a label.
-// Only `(do)` sequences and the branches of `(if)` can be entered by `(goto)`.
+// A jump can enter `(do)`, `(series)` and the branches of `(if)`.
 // In particular, an `(if)` condition and ordinary function arguments are not
 // execution paths that can be resumed at an arbitrary nested expression.
 static bool contains_jump_target_uncached(
@@ -79,8 +79,11 @@ static bool contains_jump_target_uncached(
   const ExpressionAllocation *allocation = get_expression_allocation(interpreter, fn->data);
   if (allocation == NULL || allocation->data == NULL) return false;
 
-  // Look into (do)-sequences
-  if (strcmp(allocation->data, "do") == 0) {
+  // Both forms can resume at a child without evaluating earlier siblings.
+  if (
+    strcmp(allocation->data, "do") == 0 ||
+    strcmp(allocation->data, "series") == 0
+  ) {
     uint32_t index = fn->next;
     while (index != EXPR_NONE) {
       if (index >= interpreter->expression_count) return false;
@@ -108,7 +111,7 @@ static bool contains_jump_target_uncached(
 }
 
 // Find the expression to start executing in a sequence to reach a jump target.
-// For nested targets, return the enclosing `(do)` or `(if)` expression.
+// For nested targets, return the enclosing sequence or `(if)` expression.
 static uint32_t find_sequence_jump_entry_uncached(
   Interpreter *interpreter,
   uint32_t first_expression_index,
@@ -563,13 +566,22 @@ static bool run_deferred_expressions(Interpreter *interpreter, uint32_t defer_st
   return !deferred_failure;
 }
 
-// Evaluate top-level or `(do)` expressions sequence.
-// Also supports jumping into inactive nested `(do)` sequences and `(if)` branches.
+// A function body and each loop iteration own a scope just like `(do)`.
+// A series can receive a jump without owning a scope. A context body must
+// instead propagate jumps so its caller can restore the previous binding.
+typedef enum {
+  SEQUENCE_PROGRAM = 0,
+  SEQUENCE_SCOPED,
+  SEQUENCE_SERIES,
+  SEQUENCE_CONTEXT
+} SequenceKind;
+
+// Share left-to-right evaluation and `(last-val)` updates across all bodies.
 static bool evaluate_sequence(
   Interpreter *interpreter,
   uint32_t first_expression_index,
   Datum *result,
-  bool is_top_level
+  SequenceKind kind
 ) {
   uint32_t current_expression_index = first_expression_index;
   uint32_t defer_start = interpreter->deferred_expression_count;
@@ -614,7 +626,7 @@ static bool evaluate_sequence(
     if (!evaluate_expression(interpreter, current_expression_index, result)) {
       // Propagate `(leave)` through the requested number of `(do)` sequences.
       if (interpreter->pending_leave_count != 0) {
-        if (!is_top_level) {
+        if (kind == SEQUENCE_SCOPED) {
           interpreter->pending_leave_count--;
 
           if (interpreter->pending_leave_count == 0) {
@@ -637,11 +649,12 @@ static bool evaluate_sequence(
       }
 
       if (
+        kind != SEQUENCE_CONTEXT &&
         interpreter->eval_outcome.kind == EVAL_OK &&
         interpreter->pending_jump_index != EXPR_NONE
       ) {
         // Check whether this sequence can handle the requested jump,
-        // either directly or through nested (do) and (if) expressions.
+        // either directly or through nested sequences and `(if)` branches.
         uint32_t jump_entry = find_sequence_jump_entry(
           interpreter,
           first_expression_index,
@@ -650,7 +663,7 @@ static bool evaluate_sequence(
 
         if (jump_entry != EXPR_NONE) {
           // A direct jump needs no nested re-entry.
-          // Otherwise remember the target while entering nested (do)s/(if)s.
+          // Otherwise remember the target while entering nested expressions.
           interpreter->resume_target_index =
             jump_entry == interpreter->pending_jump_index
               ? EXPR_NONE
@@ -664,7 +677,7 @@ static bool evaluate_sequence(
 
         // Otherwise let the enclosing sequence try to handle the jump.
         // Only the top-level sequence reports an unresolved destination.
-        if (is_top_level) {
+        if (kind == SEQUENCE_PROGRAM) {
           uint32_t jump_expression_index = interpreter->pending_jump_expression_index;
           interpreter->pending_jump_index = EXPR_NONE;
           interpreter->pending_jump_expression_index = EXPR_NONE;
@@ -688,12 +701,15 @@ static bool evaluate_sequence(
     current_expression_index = interpreter->storage.expressions[current_expression_index].next;
   }
 
+  goto finish;
+
   finish:
-    // Deferred expressions run before the enclosing `(do)` decreases
-    // `current_sequence_depth`.
-    bool deferred_ok = run_deferred_expressions(interpreter, defer_start);
+    // Only the owner of the scope runs its deferred expressions. Registrations
+    // made by `(series)` or `(with-context)` stay pending even on early exit.
+    if (kind == SEQUENCE_SCOPED || kind == SEQUENCE_PROGRAM) {
+      if (!run_deferred_expressions(interpreter, defer_start)) ok = false;
+    }
     POP_GC_ROOT(interpreter, sequence_gc_roots);
-    if (!deferred_ok) return false;
     return ok;
 }
 
@@ -1110,7 +1126,7 @@ bool evaluate_user_function(
 
   // Reuse the stored body expression. `evaluate_sequence` provides the same
   // `(leave)`, `(defer)`, `(goto)`, and return-result behavior as an ordinary `(do)`.
-  ok = evaluate_sequence(interpreter, definition.body_index, &function_result, false);
+  ok = evaluate_sequence(interpreter, definition.body_index, &function_result, SEQUENCE_SCOPED);
 
   finish:
     // User defers have run. Restore any suspended recursive activation
@@ -1220,7 +1236,7 @@ static bool evaluate_loop(
       // Using `evaluate_sequence` gives the loop body the usual `(goto)`,
       // `(leave)`, and `(defer)` behavior of an implicit `(do)`.
       body_started = true;
-      iteration_ok = evaluate_sequence(interpreter, body_index, &loop_result, false);
+      iteration_ok = evaluate_sequence(interpreter, body_index, &loop_result, SEQUENCE_SCOPED);
     }
 
     if (!body_started) {
@@ -1650,18 +1666,7 @@ static bool evaluate_expression_impl(
         // The first body expression reads `VALUE` through `(last-val)`.
         interpreter->eval_outcome.result = context_value;
 
-        // Walk the expressions directly so `(depth)` stays unchanged and
-        // locals and deferred expressions belong to the enclosing scope.
-        bool ok = true;
-        while (body_index != EXPR_NONE) {
-          ok = evaluate_expression(interpreter, body_index, result);
-          if (!ok) break;
-
-          // Make this result available to the next expression through
-          // `(last-val)`. The final result also goes back to the caller.
-          interpreter->eval_outcome.result = *result;
-          body_index = interpreter->storage.expressions[body_index].next;
-        }
+        bool ok = evaluate_sequence(interpreter, body_index, result, SEQUENCE_CONTEXT);
 
         // Even a `(return)`, `(leave)`, `(goto)`, exit or failure must restore
         // the enclosing context before this C activation unwinds.
@@ -1915,7 +1920,13 @@ static bool evaluate_expression_impl(
         return false;
       }
 
-      // Special form: evaluate child expressions sequentially.
+      // Keep the incoming `(last-val)` and context. The enclosing scope owns
+      // locals, deferred work and any `(leave)` issued by these expressions.
+      if (strcmp(function_name, "series") == 0) {
+        return evaluate_sequence(interpreter, fn->next, result, SEQUENCE_SERIES);
+      }
+
+      // Special form: evaluate child expressions in a new local scope.
       if (strcmp(function_name, "do") == 0) {
         EvalLocalScopeFrame scope = {
           .expression_index = current_expression_index,
@@ -1927,7 +1938,7 @@ static bool evaluate_expression_impl(
         }
 
         interpreter->current_sequence_depth++;
-        bool ok = evaluate_sequence(interpreter, fn->next, result, false);
+        bool ok = evaluate_sequence(interpreter, fn->next, result, SEQUENCE_SCOPED);
 
         // User `(defer)` expressions have run. Drop the local references
         // without collecting memory, then restore an older activation’s locals.
@@ -2176,7 +2187,7 @@ EvalOutcome evaluate(
 
     // Evaluate all top-level expressions sequentially.
     // Discard returned boolean, the result is already reported to `eval_outcome`.
-    (void)evaluate_sequence(interpreter, 0, &result_value, true);
+    (void)evaluate_sequence(interpreter, 0, &result_value, SEQUENCE_PROGRAM);
 
     memory_shred(&interpreter->memory, &result_value, sizeof(result_value));
   }

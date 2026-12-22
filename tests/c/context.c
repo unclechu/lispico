@@ -83,6 +83,52 @@ int main(void) {
   Interpreter interpreter = {0};
   assert(configure_interpreter_storage(&interpreter, &storage));
 
+  // An empty series has no final expression to supply a value.
+  EvalOutcome empty_series = run_program(&interpreter, "(series)", EVAL_OK);
+  assert(empty_series.result.kind == SYM_EMPTY);
+  finish_program(&interpreter);
+
+  // The first step inherits the previous result. Later steps replace it
+  // without shadowing the value installed by the surrounding context.
+  expect_number(
+    &interpreter,
+    "(with-context 10 5 (series (+ (last-val) 2) (* (last-val) (get-context))))",
+    70
+  );
+
+  // A series cannot provide the missing scope at top level.
+  expect_failure(&interpreter, "(series (local \"n\" 1))", "requires an active (do)");
+  expect_failure(&interpreter, "(series (defer 1))", "requires an active (do)");
+
+  // Only the function and iteration contribute to the depth. The loop
+  // consumes the break and the function sees its value through the series.
+  expect_number(
+    &interpreter,
+    "(fn \"level\" (series (repeat (series (break 1 (depth)))))) "
+    "(level)",
+    2
+  );
+
+  // A leave crosses both series before the enclosing scope consumes it.
+  expect_number(
+    &interpreter,
+    "(do (series (series (leave 1 42))) (fail \"missed leave\"))",
+    42
+  );
+
+  // Jump back into an inactive branch. Rechecking the condition or
+  // replaying the prefix would change the count and fail the test.
+  expect_number(
+    &interpreter,
+    "(var \"n\" 0) "
+    "(if (== n 0) (series "
+    "  (set \"n\" 10) "
+    "  (do (series (label \"again\") (set \"n\" (+ n 1)))))) "
+    "(if (== n 11) (series (set \"n\" 20) (goto again))) "
+    "(+ n 0)",
+    21
+  );
+
   // The final body expression supplies the result of `(with-context)`.
   expect_number(
     &interpreter,
