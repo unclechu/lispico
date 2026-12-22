@@ -2806,6 +2806,8 @@ expressive capabilities of the language.
 
     + `(break)` / `(break 1)` — Exit the nearest enclosing loop.
     + `(break N)` — Exit `N` enclosing loops. `N` must be a positive `u32`.
+    + `(break N VALUE)` — Exit `N` enclosing loops and return `VALUE` from
+      the outermost loop exited. Use `(break 1 VALUE)` for the nearest loop.
     + `(loop-break-depth)` / `(loop-break-depth 1)` — Return the number of
       active sequence scopes to exit the nearest loop.
     + `(loop-break-depth N)` — Return the number of scopes needed to exit
@@ -2821,9 +2823,26 @@ expressive capabilities of the language.
     still unwind all the loops inside the current function.
 
     On normal completion, a loop returns the result of its final body
-    evaluation, or `SYM_EMPTY` when no body ran. An explicit leave/break
-    forwards the usual last evaluation value. Invalid conditions, counts,
-    or loop-control requests produce evaluation failures with source
+    evaluation, or `SYM_EMPTY` when no body ran. Without an explicit value,
+    `(break)` and `(break N)` forward the previous sequence result.
+
+    Like `(leave (loop-break-depth N) VALUE)`, `(break N VALUE)` carries
+    its result through deferred cleanup. The caller can use the loop as
+    an expression or read its result with `(last-val)` in the next step
+    of a sequence. An explicit `empty` clears the result, so a subsequent
+    `(last-val)` fails. As with other native calls, arguments are evaluated
+    left to right before `(break)` checks the loop count.
+
+    ```lisp
+    (repeat (break 1 (+ 20 22)))
+    (assert (== (last-val) 42))
+
+    (repeat 3
+      (while true (break 2 "found")))
+    (assert (== (last-val) "found"))
+    ```
+
+    Invalid conditions, counts, or loop-control requests fail with source
     locations. A `(goto)` can jump **out of** loops and can target labels
     reachable inside an explicit body `(do)`; jumping **into** a loop body
     from outside is not supported as a structural `(goto)` route.

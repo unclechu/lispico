@@ -129,6 +129,77 @@ int main(void) {
     EVAL_OK, NULL
   );
 
+  // The short forms still forward the preceding result. With one argument
+  // the number selects the loop, even when the previous result differs.
+  check_program(
+    &interpreter,
+    "(repeat (do 17 (break))) "
+    "(assert (== (last-val) 17)) "
+    "(repeat (do 23 (break 1))) "
+    "(assert (== (last-val) 23))",
+    EVAL_OK,
+    NULL
+  );
+
+  // Evaluate the result once, then skip the remaining body expressions.
+  check_program(
+    &interpreter,
+    "(var \"calls\" 0) "
+    "(repeat 4 "
+    "  (do "
+    "    (break 1 (set \"calls\" (+ calls 1))) "
+    "    (fail \"continued after break\"))) "
+    "(assert (== (last-val) 1)) "
+    "(assert (== calls 1))",
+    EVAL_OK,
+    NULL
+  );
+
+  // A condition can exit its loop before the first body runs. The loop
+  // result is also available directly as an operand of another expression.
+  check_program(
+    &interpreter,
+    "(assert (== (while (break 1 42) (fail \"body ran\")) 42))",
+    EVAL_OK,
+    NULL
+  );
+
+  // Both scopes collect garbage during unwinding. The pending array and
+  // its strings must remain reachable until the outer loop returns them.
+  check_program(
+    &interpreter,
+    "(repeat "
+    "  (do "
+    "    (defer (gc)) "
+    "    (while true "
+    "      (do "
+    "        (defer (gc)) "
+    "        (break 2 (arr (str \"a\") (str \"b\"))))) "
+    "    (fail \"outer body resumed\"))) "
+    "(assert (== (arr-get (last-val) 1) \"b\"))",
+    EVAL_OK,
+    NULL
+  );
+
+  // Indirect native calls must carry the same result as a direct break.
+  check_program(
+    &interpreter,
+    "(repeat (call \"break\" 1 7)) "
+    "(assert (== (last-val) 7)) "
+    "(repeat (apply \"break\" (arr 1 8))) "
+    "(assert (== (last-val) 8))",
+    EVAL_OK,
+    NULL
+  );
+
+  // Explicitly discarding the earlier result leaves nothing for `(last-val)`.
+  check_program(
+    &interpreter,
+    "(repeat (do 9 (break 1 empty))) (last-val)",
+    EVAL_FAIL,
+    "no previous value"
+  );
+
   // A function can return from an arbitrary number of nested loops.
   check_program(
     &interpreter,
@@ -181,7 +252,36 @@ int main(void) {
   check_program(&interpreter, "(repeat 1 (break 0))", EVAL_FAIL, "greater than 0");
   check_program(&interpreter, "(repeat 1 (break 2))", EVAL_FAIL, "exceeds enclosing loops");
   check_program(&interpreter, "(repeat 1 (break -1))", EVAL_FAIL, "must be u32");
-  check_program(&interpreter, "(repeat 1 (break 1 2))", EVAL_FAIL, "expects 0 or 1");
+  check_program(
+    &interpreter,
+    "(repeat 1 (break 1 2 3))",
+    EVAL_FAIL,
+    "expects 0, 1, or 2 arguments"
+  );
+  check_program(
+    &interpreter,
+    "(repeat 1 (break 0 42))",
+    EVAL_FAIL,
+    "greater than 0"
+  );
+  check_program(
+    &interpreter,
+    "(repeat 1 (break -1 42))",
+    EVAL_FAIL,
+    "must be u32"
+  );
+  check_program(
+    &interpreter,
+    "(fn \"f\" (break 1 42)) (repeat 1 (f))",
+    EVAL_FAIL,
+    "exceeds enclosing loops"
+  );
+  check_program(
+    &interpreter,
+    "(repeat 1 (break 1 (fail \"result failed\")))",
+    EVAL_FAIL,
+    "result failed"
+  );
   check_program(&interpreter, "(repeat 1 (loop-break-depth 0))", EVAL_FAIL, "greater than 0");
   check_program(&interpreter, "(repeat 1 (loop-break-depth 2))", EVAL_FAIL, "exceeds enclosing loops");
   check_program(&interpreter, "(repeat 1 (loop-break-depth 1 2))", EVAL_FAIL, "expects 0 or 1");

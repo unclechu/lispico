@@ -188,27 +188,25 @@ Datum std_get_arg(Interpreter *interpreter, const Datum *args, size_t argc) {
     return return_value;
 }
 
-// Read and validate a requested number of enclosing loops. A loop inside a
-// called function is visible only to that invocation, not to its caller.
+// Both loop operations default to the nearest enclosing loop. Each caller
+// checks its own arity and passes only the optional loop count here.
 static uint32_t validate_loop_depth(
   Interpreter *interpreter,
-  const Datum *args,
-  size_t argc,
+  const Datum *count_arg,
   const char *fn_name
 ) {
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
-  if (argc > 1) {
-    snprintf(fail_msg, sizeof(fail_msg), "(%s) expects 0 or 1 argument", fn_name);
-    goto fail;
-  }
-
   uint32_t count = 1;
-  if (argc == 1) {
-    if (args[0].kind != SYM_VARIABLE || args[0].as.value.type != TYPE_U32) {
+
+  if (count_arg != NULL) {
+    if (
+      count_arg->kind != SYM_VARIABLE ||
+      count_arg->as.value.type != TYPE_U32
+    ) {
       snprintf(fail_msg, sizeof(fail_msg), "(%s) count must be u32", fn_name);
       goto fail;
     }
-    count = args[0].as.value.as.u32;
+    count = count_arg->as.value.as.u32;
   }
 
   if (count == 0) {
@@ -232,7 +230,13 @@ static uint32_t validate_loop_depth(
 // (loop-break-depth [N]) — Number of sequence scopes needed to exit N loops.
 Datum std_loop_break_depth(Interpreter *interpreter, const Datum *args, size_t argc) {
   Datum result = { .kind = SYM_EMPTY };
-  uint32_t depth = validate_loop_depth(interpreter, args, argc, "loop-break-depth");
+  if (argc > 1) {
+    report_evaluation_failure(interpreter, "(loop-break-depth) expects 0 or 1 argument");
+    return result;
+  }
+
+  const Datum *count_arg = argc == 0 ? NULL : &args[0];
+  uint32_t depth = validate_loop_depth(interpreter, count_arg, "loop-break-depth");
   if (depth == 0) return result;
 
   result = (Datum) {
@@ -242,15 +246,25 @@ Datum std_loop_break_depth(Interpreter *interpreter, const Datum *args, size_t a
   return result;
 }
 
-// (break [N]) — Leave N enclosing loops, including their implicit scopes.
+// (break [N [VALUE]]) — Exit N enclosing loops, including their implicit scopes.
 Datum std_break(Interpreter *interpreter, const Datum *args, size_t argc) {
   Datum result = { .kind = SYM_EMPTY };
-  uint32_t depth = validate_loop_depth(interpreter, args, argc, "break");
+  if (argc > 2) {
+    report_evaluation_failure(interpreter, "(break) expects 0, 1, or 2 arguments");
+    return result;
+  }
+
+  // The first argument always counts loops. Resolve the target before
+  // changing the result so an invalid count cannot initiate an unwind.
+  const Datum *count_arg = argc == 0 ? NULL : &args[0];
+  uint32_t depth = validate_loop_depth(interpreter, count_arg, "break");
   if (depth == 0) return result;
 
-  // The evaluator unwinds through `(do)` and loop scopes, running defers.
-  // As with `(leave)`, the most recent evaluation result is forwarded.
-  (void)get_last_evaluation_value(interpreter, &result);
+  // The evaluator reads the pending result from the same place as for
+  // `(leave N VALUE)`. Save the second argument there before defers run.
+  // An explicit `empty` must also replace any previous sequence result.
+  if (argc == 2) interpreter->eval_outcome.result = args[1];
+
   interpreter->pending_leave_count = depth;
-  return result;
+  return interpreter->eval_outcome.result;
 }
