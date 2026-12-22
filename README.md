@@ -3420,6 +3420,45 @@ expressive capabilities of the language.
     buffer may still be required. Use the original writers or `*-chars`
     when arbitrary binary bytes, including embedded NULs, must be preserved.
 
+  * Binary numeric files (`stdlib-file-io-bytes`)
+
+    | Byte order    | Create or truncate    | Create or append       |
+    | ---           | ---                   | ---                    |
+    | Native        | `write-file-bytes`    | `append-file-bytes`    |
+    | Little-endian | `write-file-bytes-le` | `append-file-bytes-le` |
+    | Big-endian    | `write-file-bytes-be` | `append-file-bytes-be` |
+
+    Each function takes a filename followed by one or more numbers or
+    numeric arrays. Mix `u32`, `i32` and `f32` freely. Each number contributes
+    four bytes in the selected byte order, preserving all 32 bits. Arrays
+    contribute only their visible elements, in order. There are no headers,
+    separators, length prefixes or trailing newlines.
+
+    ```lisp
+    (write-file-bytes-le "audio.f32le" 0.0 (arr 0.25 -0.25))
+    (append-file-bytes-le "audio.f32le" 0.0)
+    ```
+
+    This produces four floating-point samples (16 bytes). An empty numeric
+    array is a valid argument. On its own it creates or truncates a file
+    in write mode and preserves existing contents in append mode.
+
+    The writers validate every argument before opening the file. A later
+    I/O error can leave partial output. Success returns `SYM_EMPTY`.
+    For `/dev/stdout` and `/dev/stderr`, the writers lock the corresponding
+    standard stream for the whole call and flush it without closing it.
+
+    Both desktop interpreters register all six functions. Custom hosts
+    can include `src/stdlib-file-io-bytes.h` and call
+    `POPULATE_STDLIB_FILE_IO_BYTES()` or select groups with
+    `POPULATE_STDLIB_FILE_IO_BYTES_NATIVE()`,
+    `POPULATE_STDLIB_FILE_IO_BYTES_LE()` and
+    `POPULATE_STDLIB_FILE_IO_BYTES_BE()`. The module uses the file helpers
+    in `stdlib-file-io.c` and the serializer in `stdlib-output-bytes.c`.
+    Binary printing and file writing can be enabled independently.
+    To omit the binary file writers from a desktop build, compile with
+    `-DLISPICO_NO_FILE_IO_BYTES` and omit `src/stdlib-file-io-bytes.c`.
+
   All these functions require a nonempty string filename without embedded NUL
   bytes. Non-NUL-terminated slices are accepted through the host-side `CString`
   conversion helper. File I/O is not sandboxed: filesystem permissions and

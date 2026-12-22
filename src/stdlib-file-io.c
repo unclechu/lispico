@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "stdlib-file-io.h"
+#include "stdlib-file-output.h"
 #include "stdlib-output.h"
 #include "stdlib-print.h"
 #include "c-string.h"
@@ -608,6 +609,104 @@ Datum std_read_file(Interpreter *interpreter, const Datum *args, size_t argc) {
     return return_value;
 }
 
+bool prepare_file_output(
+  Interpreter *interpreter,
+  const Datum *args,
+  size_t argc,
+  const char *fn_name,
+  CString *filename,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  if (argc < 2) {
+    snprintf(
+      *fail_msg,
+      sizeof(*fail_msg),
+      "(%s) expects a filename and at least 1 content argument",
+      fn_name
+    );
+    return false;
+  }
+  return validate_file_name(interpreter, &args[0], fn_name, fail_msg, filename);
+}
+
+FILE* open_file_output(
+  const char *filename,
+  bool append,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  FILE *file;
+  // Directly use the standard output streams for `/dev/stdout` and `/dev/stderr`.
+  // This also works on hosts that do not expose these as filesystem paths.
+  if (strcmp(filename, "/dev/stdout") == 0) {
+    file = stdout;
+  } else if (strcmp(filename, "/dev/stderr") == 0) {
+    file = stderr;
+  } else {
+    // Append mode creates missing files and preserves existing contents.
+    // Let the C library position writes at the end of the file.
+    file = fopen(filename, append ? "ab" : "wb");
+  }
+  if (file == NULL) {
+    snprintf(
+      *fail_msg,
+      sizeof(*fail_msg),
+      "(%s) unable to open “%s” for writing: %s",
+      fn_name,
+      filename,
+      strerror(errno)
+    );
+    return NULL;
+  }
+
+  // Serialize all output to borrowed standard streams with print calls.
+  // Ordinary files remain exclusively owned by this invocation.
+  if (file == stdout || file == stderr) lock_standard_output(file);
+  return file;
+}
+
+bool finish_file_output(
+  FILE *file,
+  bool success,
+  const char *filename,
+  const char *fn_name,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  bool borrowed_stream = file == stdout || file == stderr;
+  if (!success) {
+    int write_error = errno;
+    if (borrowed_stream) unlock_standard_output(file);
+    else fclose(file);
+    snprintf(
+      *fail_msg,
+      sizeof(*fail_msg),
+      "(%s) unable to write “%s”: %s",
+      fn_name,
+      filename,
+      strerror(write_error)
+    );
+    return false;
+  }
+
+  // Flush host-owned streams, and close files opened here. Both operations
+  // can detect delayed write failures in the C library’s output buffer.
+  int close_result = borrowed_stream ? fflush(file) : fclose(file);
+  int close_error = errno;
+  if (borrowed_stream) unlock_standard_output(file);
+  if (close_result != 0) {
+    snprintf(
+      *fail_msg,
+      sizeof(*fail_msg),
+      "(%s) unable to flush or close “%s” after writing: %s",
+      fn_name,
+      filename,
+      strerror(close_error)
+    );
+    return false;
+  }
+  return true;
+}
+
 // (write-file) and (append-file) — Stream string fragments in small chunks.
 static Datum std_write_file_impl(
   Interpreter *interpreter,
@@ -619,20 +718,9 @@ static Datum std_write_file_impl(
 ) {
   Datum return_value = { .kind = SYM_EMPTY };
   char fail_msg[ERR_MSG_SIZE] = {'\0'};
-  CString filename_string = {0};
-  FILE *file = NULL;
-  bool borrowed_stream = false;
+  CString filename = {0};
 
-  if (argc < 2) {
-    snprintf(
-      fail_msg,
-      sizeof(fail_msg),
-      "(%s) expects a filename and at least 1 content argument",
-      fn_name
-    );
-    goto fail;
-  }
-  if (!validate_file_name(interpreter, &args[0], fn_name, &fail_msg, &filename_string)) goto fail;
+  if (!prepare_file_output(interpreter, args, argc, fn_name, &filename, &fail_msg)) goto fail;
 
   // Check all fragments before creating, truncating or appending to the destination file.
   // No content conversion or combined buffer allocation is needed.
@@ -684,85 +772,31 @@ static Datum std_write_file_impl(
     }
   }
 
-  const char *filename = filename_string.data;
-  // Directly use the standard output streams for `/dev/stdout` and `/dev/stderr`.
-  // This also works on hosts that do not expose these as filesystem paths.
-  if (strcmp(filename, "/dev/stdout") == 0) {
-    file = stdout;
-    borrowed_stream = true;
-  } else if (strcmp(filename, "/dev/stderr") == 0) {
-    file = stderr;
-    borrowed_stream = true;
-  } else {
-    // Append mode creates missing files and preserves existing contents.
-    // Let the C library position writes at the end of the file.
-    file = fopen(filename, append ? "ab" : "wb");
-  }
-  if (file == NULL) {
-    snprintf(
-      fail_msg,
-      sizeof(fail_msg),
-      "(%s) unable to open “%s” for writing: %s",
-      fn_name,
-      filename,
-      strerror(errno)
-    );
-    goto fail;
-  }
-
-  // Serialize all output to borrowed standard streams with print calls.
-  // Ordinary files remain exclusively owned by this invocation.
-  if (borrowed_stream) lock_standard_output(file);
+  FILE *file = open_file_output(filename.data, append, fn_name, &fail_msg);
+  if (file == NULL) goto fail;
 
   // Stream each fragment without materializing a converted or combined
   // string. A short write is an I/O failure; partial files may remain.
+  bool success = true;
   for (size_t i = 1; i < argc; ++i) {
     if (!write_output_content_with_memory(
       &interpreter->memory,
       file,
       args[i],
       content_kind
-    )) goto write_failed;
+    )) {
+      success = false;
+      break;
+    }
   }
 
-  // Flush host-owned streams, and close files opened here. Both operations
-  // can detect delayed write failures in the C library’s output buffer.
-  int close_result = borrowed_stream ? fflush(file) : fclose(file);
-  int close_error = errno;
-  if (borrowed_stream) unlock_standard_output(file);
-  file = NULL;
-  if (close_result != 0) {
-    snprintf(
-      fail_msg,
-      sizeof(fail_msg),
-      "(%s) unable to flush or close “%s” after writing: %s",
-      fn_name,
-      filename,
-      strerror(close_error)
-    );
-    goto fail;
-  }
+  if (!finish_file_output(file, success, filename.data, fn_name, &fail_msg)) goto fail;
 
-  clean_c_string_with_memory(&interpreter->memory, &filename_string);
+  clean_c_string_with_memory(&interpreter->memory, &filename);
   return return_value;
 
-  write_failed:
-    snprintf(
-      fail_msg,
-      sizeof(fail_msg),
-      "(%s) unable to write “%s”: %s",
-      fn_name,
-      filename,
-      strerror(errno)
-    );
-    goto fail;
-
   fail:
-    clean_c_string_with_memory(&interpreter->memory, &filename_string);
-    if (file != NULL) {
-      if (borrowed_stream) unlock_standard_output(file);
-      else fclose(file);
-    }
+    clean_c_string_with_memory(&interpreter->memory, &filename);
     report_evaluation_failure(interpreter, fail_msg);
     memory_shred(&interpreter->memory, fail_msg, sizeof(fail_msg));
     return return_value;
