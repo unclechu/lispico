@@ -91,6 +91,10 @@ case "$1" in
       tests/c/storage-usage.c
       tests/c/variadic-str-set.c
       tests/c/output-representations.c
+      tests/c/binary-output-registration.c
+      tests/c/output-bytes.c
+      tests/c/print-bytes.c
+      tests/c/file-io-bytes.c
       tests/c/parser-storage-growth.c
       tests/c/memory-wiping.c
     )

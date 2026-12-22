@@ -7823,6 +7823,14 @@ metadata, runtime allocations, binary units and rendering-only reports.
 The CLI suite also verifies instruction handling, option precedence, output
 streams, reporting after evaluation failure, and grown capacities.
 
+The binary output tests cover all 18 printing and file-writing functions.
+`tests/c/binary-output-registration.c` checks all 64 ways a host can select
+the native, little-endian and big-endian groups for streams and files.
+`tests/run-cli.sh` sends 513 floats across two conversion-buffer boundaries
+and compares stdout, stderr and the combined file against independent
+byte sequences. The samples include negative zero, a NaN payload and the
+smallest positive subnormal.
+
 The `tests/c/memory-wiping.c` suite verifies `wipe_memory()` directly and
 uses GNU-compatible linker wrappers (configured in `memory-wiping.env`)
 to inspect the full requested allocation size immediately before `free()`.
@@ -7833,6 +7841,13 @@ linker supporting `--wrap`, and do not alter the interpreter’s allocator API.
 The suite also verifies `resize_memory()` on growth, shrinking, initial
 allocation and failure; source registry relocation; mapped and unmapped
 include buffers; and streaming file-buffer growth and optional shrinking.
+For binary output, the wrappers check that printing and writing to a
+NUL-terminated filename make no Lispico allocation attempts. A filename
+slice without a terminator requires one temporary copy. The tests check
+its erasure on success and validation failure, and inject a failure at
+the copy allocation. Internal C library stream buffers are outside these
+allocation counts.
+
 Tracked allocations are poisoned to check the full allocation, including
 unused capacity. A tracked `realloc()` call is rejected. This is not a general
 heap leak check; sanitizer and leak-checking builds are separate.

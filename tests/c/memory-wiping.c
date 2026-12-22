@@ -13,6 +13,8 @@
 #include "../../src/stdlib-gc.h"
 #include "../../src/stdlib-assertions.h"
 #include "../../src/stdlib-file-io.h"
+#include "../../src/stdlib-file-io-bytes.h"
+#include "../../src/stdlib-print-bytes.h"
 #include "../../src/stdlib-show.h"
 #include "../../src/storage.h"
 #include "../../src/source-registry.h"
@@ -1039,6 +1041,101 @@ static size_t check_error_cleanup(
   return allocation_attempts;
 }
 
+// The C library may buffer streams internally. Count only allocations made by Lispico.
+static void check_binary_output_allocations(void) {
+  Interpreter interpreter = {0};
+  uint32_t samples[513] = { 0x12345678, 0x80000000 };
+  const char path[] = "/dev/null";
+  Datum args[] = {
+    {
+      .kind = SYM_VARIABLE,
+      .as.value = {
+        .type = TYPE_STRING,
+        .as.string = {
+          .base = path,
+          .data = path,
+          .length = sizeof(path) - 1,
+          .nul_terminated = true,
+        },
+      },
+    },
+    { .kind = SYM_VARIABLE, .as.value = { .type = TYPE_F32, .as.f32 = -0.0f } },
+    {
+      .kind = SYM_ARRAY,
+      .as.array = {
+        .element_type = TYPE_U32,
+        .data = samples,
+        .base = samples,
+        .length = 513,
+        .immutable_ref = true,
+      },
+    },
+    { .kind = SYM_ARRAY, .as.array.element_type = TYPE_STRING },
+  };
+  NativeFunction printers[] = {
+    std_print_bytes, std_println_bytes, std_eprint_bytes, std_eprintln_bytes,
+    std_print_bytes_le, std_println_bytes_le, std_eprint_bytes_le, std_eprintln_bytes_le,
+    std_print_bytes_be, std_println_bytes_be, std_eprint_bytes_be, std_eprintln_bytes_be,
+  };
+  NativeFunction writers[] = {
+    std_write_file_bytes, std_append_file_bytes,
+    std_write_file_bytes_le, std_append_file_bytes_le,
+    std_write_file_bytes_be, std_append_file_bytes_be,
+  };
+
+  FILE *sink = fopen(path, "wb");
+  assert(sink != NULL);
+  int out = dup(STDOUT_FILENO);
+  int err = dup(STDERR_FILENO);
+  assert(out >= 0 && err >= 0);
+  assert(fflush(stdout) == 0 && fflush(stderr) == 0);
+  assert(dup2(fileno(sink), STDOUT_FILENO) >= 0);
+  assert(dup2(fileno(sink), STDERR_FILENO) >= 0);
+
+  begin_tracking(1);
+  for (size_t i = 0; i < sizeof(printers) / sizeof(printers[0]); ++i) {
+    Datum result = printers[i](&interpreter, args + 1, 2);
+    assert(result.kind == SYM_EMPTY && interpreter.eval_outcome.kind == EVAL_OK);
+  }
+  for (size_t i = 0; i < sizeof(writers) / sizeof(writers[0]); ++i) {
+    Datum result = writers[i](&interpreter, args, 3);
+    assert(result.kind == SYM_EMPTY && interpreter.eval_outcome.kind == EVAL_OK);
+  }
+  assert(allocation_attempts == 0 && interpreter.runtime_allocation_count == 0);
+  tracking = false;
+
+  assert(fflush(stdout) == 0 && fflush(stderr) == 0);
+  assert(dup2(out, STDOUT_FILENO) >= 0 && dup2(err, STDERR_FILENO) >= 0);
+  assert(close(out) == 0 && close(err) == 0);
+  assert(fclose(sink) == 0);
+
+  // A filename slice needs exactly one terminated copy. Verify its erasure
+  // before free on success and when the last content argument is invalid.
+  const char slice[] = "/dev/null!";
+  args[0].as.value.as.string = (String) {
+    .base = slice,
+    .data = slice,
+    .length = sizeof(slice) - 2,
+    .immutable_ref = true,
+  };
+  for (size_t argc = 3; argc <= 4; ++argc) {
+    begin_tracking(0);
+    Datum result = std_append_file_bytes_be(&interpreter, args, argc);
+    assert(result.kind == SYM_EMPTY);
+    assert(interpreter.eval_outcome.kind == (argc == 3 ? EVAL_OK : EVAL_FAIL));
+    assert(allocation_attempts == 1 && tracked[0].size == sizeof(path));
+    end_tracking();
+    interpreter.eval_outcome = (EvalOutcome) {0};
+  }
+
+  begin_tracking(1);
+  Datum result = std_write_file_bytes_le(&interpreter, args, 3);
+  assert(result.kind == SYM_EMPTY && interpreter.eval_outcome.kind == EVAL_FAIL);
+  assert(strstr(interpreter.eval_outcome.as.fail_msg, "unable to prepare filename") != NULL);
+  assert(allocation_attempts == 1 && allocated_count == 0);
+  tracking = false;
+}
+
 static void check_c_string(void) {
   begin_tracking(0);
   char host[] = "abcdef";
@@ -1285,6 +1382,7 @@ int main(void) {
   }
   assert(unsetenv("LISPICO_MACRO_TEST_PRESENT") == 0);
   assert(unsetenv("LISPICO_MACRO_TEST_EMPTY") == 0);
+  check_binary_output_allocations();
   check_c_string();
   clear_program(&interpreter);
   printf("Memory wiping and freeing tests passed (%zu parser allocation failure points)\n", attempts + error_attempts);
