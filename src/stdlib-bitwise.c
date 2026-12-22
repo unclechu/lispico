@@ -1,6 +1,7 @@
 #include <float.h>
 
 #include "bitwise-utils.h"
+#include "byte-order.h"
 #include "stdlib-bitwise.h"
 
 // Bit casting and the serialized expression representation require binary32
@@ -222,3 +223,16 @@ Datum calculate_bit_cast(
 }
 
 DEFINE_NUMERIC_RUNTIME_WRAPPER(bit_cast)
+
+Datum calculate_host_endianness(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  (void)args;
+  if (argc != 0) return bitwise_failure(fail_msg, "host-endianness", "expects no arguments");
+
+  return bitwise_result(TYPE_U32, host_endianness());
+}
+
+DEFINE_NUMERIC_RUNTIME_WRAPPER(host_endianness)

@@ -3,6 +3,8 @@
 #include <float.h>
 #include <stdint.h>
 
+#include "byte-order.h"
+
 // A single declaration of each numeric constant supplies both the runtime
 // symbol registration and the parser’s immutable initial definitions.
 #define NUMERIC_BOUNDARY_CONSTANTS(ADD) \
@@ -15,6 +17,10 @@
   ADD("f32-min-positive", TYPE_F32, f32, FLT_MIN) \
   ADD("f32-true-min", TYPE_F32, f32, FLT_TRUE_MIN) \
   ADD("f32-epsilon", TYPE_F32, f32, FLT_EPSILON)
+
+#define BYTE_ORDER_CONSTANTS(ADD) \
+  ADD("byte-order-le", TYPE_U32, u32, BYTE_ORDER_LE) \
+  ADD("byte-order-be", TYPE_U32, u32, BYTE_ORDER_BE)
 
 #define MATHEMATICAL_CONSTANTS(ADD) \
   ADD("pi", TYPE_F32, f32, 3.14159265358979323846f) \

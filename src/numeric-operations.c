@@ -48,6 +48,7 @@ NumericFunction find_numeric_function(const char *name) {
     { "bit-rol", calculate_bit_rol },
     { "bit-ror", calculate_bit_ror },
     { "bit-cast", calculate_bit_cast },
+    { "host-endianness", calculate_host_endianness },
 #ifndef LISPICO_NO_BITWISE_EXTRAS
     { "bit-count", calculate_bit_count },
     { "bit-clz", calculate_bit_clz },
@@ -57,6 +58,7 @@ NumericFunction find_numeric_function(const char *name) {
     { "bit-clear", calculate_bit_clear },
     { "bit-toggle", calculate_bit_toggle },
     { "bit-reverse", calculate_bit_reverse },
+    { "bit-bswap", calculate_bit_bswap },
 #endif
   };
   for (size_t i = 0; i < (sizeof(functions) / sizeof(functions[0])); i++) {

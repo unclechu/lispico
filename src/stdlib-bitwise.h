@@ -13,6 +13,7 @@ ADD_STDLIB_FN_TYPE_DEF(std_bit_sar);
 ADD_STDLIB_FN_TYPE_DEF(std_bit_rol);
 ADD_STDLIB_FN_TYPE_DEF(std_bit_ror);
 ADD_STDLIB_FN_TYPE_DEF(std_bit_cast);
+ADD_STDLIB_FN_TYPE_DEF(std_host_endianness);
 
 #define POPULATE_STDLIB_BITWISE() \
   ADD_FN_SYMBOL("bit-and", std_bit_and); \
@@ -24,4 +25,5 @@ ADD_STDLIB_FN_TYPE_DEF(std_bit_cast);
   ADD_FN_SYMBOL("bit-sar", std_bit_sar); \
   ADD_FN_SYMBOL("bit-rol", std_bit_rol); \
   ADD_FN_SYMBOL("bit-ror", std_bit_ror); \
-  ADD_FN_SYMBOL("bit-cast", std_bit_cast);
+  ADD_FN_SYMBOL("bit-cast", std_bit_cast); \
+  ADD_FN_SYMBOL("host-endianness", std_host_endianness);

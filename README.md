@@ -1681,6 +1681,16 @@ expressive capabilities of the language.
     | `(bit-rol VALUE COUNT)` | Rotate left                                  |
     | `(bit-ror VALUE COUNT)` | Rotate right                                 |
     | `(bit-cast TYPE VALUE)` | Reinterpret the complete numeric bit pattern |
+    | `(host-endianness)`     | Return the host’s byte order as a `u32`      |
+
+    `(host-endianness)` returns `byte-order-le` (1) on little-endian hosts
+    and `byte-order-be` (2) on big-endian hosts. Shifts and rotations give
+    the same numeric results on both. Byte order determines how a word’s
+    bytes are laid out in memory.
+
+    An ordinary call queries the execution host. In a parse-time condition
+    or `(descend (host-endianness))`, the result describes the parsing host.
+    Both constants and the query are available without bitwise extras.
 
     Shift and rotation counts must be `u32` in the range 0…31; invalid
     counts fail rather than wrapping. A count of zero preserves the value.
@@ -1724,6 +1734,17 @@ expressive capabilities of the language.
     | `(bit-clear VALUE INDEX)`  | Return the value with one bit cleared  |
     | `(bit-toggle VALUE INDEX)` | Return the value with one bit toggled  |
     | `(bit-reverse VALUE)`      | Reverse all 32 bits                    |
+    | `(bit-bswap VALUE)`        | Reverse the order of the four bytes    |
+
+    `(bit-bswap)` accepts one `u32` or `i32` and preserves its type. It swaps
+    bytes unconditionally, preserving the bit order within each byte.
+
+    ```lisp
+    (bit-bswap 0x12345678)         ; 0x78563412
+    (bit-bswap 1)                  ; 0x01000000
+    (bit-reverse 1)                ; 0x80000000
+    (bit-bswap (bit-cast u32 1.0)) ; 0x0000803F
+    ```
 
     Indices are `u32` in 0…31, with zero denoting the least significant
     bit. `bit-clz` and `bit-ctz` return 32 for zero. All extras accept both
@@ -5724,6 +5745,7 @@ expressions. Use `descend` to emit a value in ordinary source.
 | `(kind-of KEY)`                  | Return the visible parse-time symbol kind.    |
 | `(type TYPE VALUE)`              | Convert a literal to a resolved type.         |
 | `(bit-cast TYPE VALUE)`          | Reinterpret all 32 numeric bits.              |
+| `(host-endianness)`              | Byte order of the parsing host.               |
 | `(type-of AST)`                  | Return the type of an unreduced AST fragment. |
 | `(expr-size EXPR)`               | Count immediate AST children.                 |
 | `(expr-is-seq EXPR)`             | Test whether an AST is a sequence.            |
@@ -5831,10 +5853,10 @@ arithmetic, even when all of its operands are literals.
 - Boolean operations: `and`, `or`, `not`, `xor`. `and` and `or` reduce only
   operands reached by short-circuit evaluation.
 - Bitwise operations: `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shl`,
-  `bit-shr`, `bit-sar`, `bit-rol`, `bit-ror`, `bit-cast`.
+  `bit-shr`, `bit-sar`, `bit-rol`, `bit-ror`, `bit-cast`, `host-endianness`.
 - Optional bitwise operations (unless `LISPICO_NO_BITWISE_EXTRAS` is
   defined): `bit-count`, `bit-clz`, `bit-ctz`, `bit-test`, `bit-set`,
-  `bit-clear`, `bit-toggle`, `bit-reverse`.
+  `bit-clear`, `bit-toggle`, `bit-reverse`, `bit-bswap`.
 - String operations: `str`, `str-from-chars`, `str-len`, `str-size`,
   `str-char`, `str-slice`, `str-take`, `str-drop`.
 - Type conversion: `type` (both the target type and the operand).
@@ -6054,13 +6076,15 @@ The parser initially provides the following ordinary parse-time definitions:
 | `native-fn-kind` | 4 (`SYM_NATIVE_FUNCTION`) |
 | `macro-kind`     | 200 (parse-time only)     |
 
-The following eleven numeric constants are also initially defined, using
+The following thirteen numeric constants are also initially defined, using
 exactly the same typed C values as runtime stdlib registration:
 
 | Name               | Type  | Value          |
 | ---                | ---   | ---            |
 | `pi`               | `f32` | π              |
 | `e`                | `f32` | Euler’s number |
+| `byte-order-le`    | `u32` | 1              |
+| `byte-order-be`    | `u32` | 2              |
 | `u32-min`          | `u32` | 0              |
 | `u32-max`          | `u32` | 4_294_967_295  |
 | `i32-min`          | `i32` | -2_147_483_648 |

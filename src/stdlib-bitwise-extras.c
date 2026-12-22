@@ -1,4 +1,5 @@
 #include "bitwise-utils.h"
+#include "byte-order.h"
 #include "stdlib-bitwise-extras.h"
 
 Datum calculate_bit_count(
@@ -152,3 +153,17 @@ Datum calculate_bit_reverse(
 }
 
 DEFINE_NUMERIC_RUNTIME_WRAPPER(bit_reverse)
+
+Datum calculate_bit_bswap(
+  const Datum *args,
+  size_t argc,
+  char (*fail_msg)[ERR_MSG_SIZE]
+) {
+  if (argc != 1 || !bitwise_integer(&args[0]))
+    return bitwise_failure(fail_msg, "bit-bswap", "expects one integer argument");
+
+  uint32_t bits = bitwise_bits(&args[0].as.value);
+  return bitwise_result(args[0].as.value.type, byte_swap_u32(bits));
+}
+
+DEFINE_NUMERIC_RUNTIME_WRAPPER(bit_bswap)

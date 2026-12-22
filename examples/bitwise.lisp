@@ -62,6 +62,17 @@
 (assert (== (bit-reverse 1) 0x80000000))
 (assert (== (bit-reverse i32-min) (descend (type i32 1))))
 
+; Byte order affects storage. Swapping always reverses the four bytes.
+(assert (== byte-order-le 1))
+(assert (== byte-order-be 2))
+(assert (or (== (host-endianness) byte-order-le) (== (host-endianness) byte-order-be)))
+(assert (== (host-endianness) (descend (host-endianness))))
+(assert (== (bit-bswap 0x12345678) 0x78563412))
+(assert (== (bit-bswap i32-min) (type i32 128)))
+(assert (== (bit-bswap (bit-bswap -123)) -123))
+(macro-assert (== (bit-bswap 1) 0x01000000))
+(macro-assert (or (== (host-endianness) byte-order-le) (== (host-endianness) byte-order-be)))
+
 ; Restricted operations share the same calculations and preserve spellings.
 (define "MASK" 0x00FF_FF00)
 (macro-assert (== (stringify MASK) "0x00FF_FF00"))
