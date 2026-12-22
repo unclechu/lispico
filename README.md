@@ -2582,6 +2582,46 @@ expressive capabilities of the language.
         are written unchanged, including NULs, without constructing a
         temporary string with `(str-from-chars)`.
 
+      + Binary numeric output (`stdlib-print-bytes`)
+
+        | Native byte order | Little-endian       | Big-endian          |
+        | ---               | ---                 | ---                 |
+        | `print-bytes`     | `print-bytes-le`    | `print-bytes-be`    |
+        | `println-bytes`   | `println-bytes-le`  | `println-bytes-be`  |
+        | `eprint-bytes`    | `eprint-bytes-le`   | `eprint-bytes-be`   |
+        | `eprintln-bytes`  | `eprintln-bytes-le` | `eprintln-bytes-be` |
+
+        Each call accepts a mix of `u32`, `i32`, `f32` and arrays of those
+        types, including read-only views. Each number contributes exactly
+        four bytes, preserving its bit pattern. Arrays contribute only
+        their visible elements in order, without a length or separators.
+        Empty numeric arrays contribute zero bytes.
+
+        ```lisp
+        (print-chars 65)                      ; 41
+        (print-bytes-le 65)                   ; 41 00 00 00
+        (print-bytes-be 0.5)                  ; 3F 00 00 00
+        (print-bytes-le 123 (arr 456 654) -1) ; 16 bytes
+        ```
+
+        The `e` prefix selects stderr. The `ln` variants append one
+        `0x0A` byte and accept zero arguments. All other variants require
+        at least one argument. Invalid arguments fail before the call
+        writes anything. One stream lock covers the entire call.
+        Successful calls return the empty value. A write error can leave
+        partial output. Use `(flush-stdout)` or `(flush-stderr)` to check
+        for delayed errors in buffered output.
+
+        The desktop interpreters register all twelve functions. Custom
+        hosts can include `src/stdlib-print-bytes.h` and call
+        `POPULATE_STDLIB_PRINT_BYTES()` or select individual groups with
+        `POPULATE_STDLIB_PRINT_BYTES_NATIVE()`,
+        `POPULATE_STDLIB_PRINT_BYTES_LE()` and
+        `POPULATE_STDLIB_PRINT_BYTES_BE()`. Link the standard stream
+        helpers in `stdlib-print.c` and serializer in `stdlib-output-bytes.c`.
+        To omit binary printing from a desktop build, compile with
+        `-DLISPICO_NO_PRINT_BYTES` and omit `src/stdlib-print-bytes.c`.
+
       + Polymorphic textual output: `(print-poly VALUE…)`,
         `(println-poly [VALUE…])`, `(eprint-poly VALUE…)`,
         `(eprintln-poly [VALUE…])`.

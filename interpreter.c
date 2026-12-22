@@ -13,6 +13,9 @@
 #include "src/read-file.h"
 #include "src/parse.h"
 #include "src/stdlib-print.h"
+#ifndef LISPICO_NO_PRINT_BYTES
+#include "src/stdlib-print-bytes.h"
+#endif
 #include "src/stdlib-bitwise-extras.h"
 #include "src/stdlib-sleep.h"
 #include "src/stdlib-time.h"
@@ -56,6 +59,9 @@ static void eval_settings_cb(EvalSettingsInterface *interface) {
   POPULATE_STDLIB_BITWISE_EXTRAS();
 #endif
   POPULATE_STDLIB_PRINT();
+#ifndef LISPICO_NO_PRINT_BYTES
+  POPULATE_STDLIB_PRINT_BYTES();
+#endif
   POPULATE_STDLIB_SLEEP();
   POPULATE_STDLIB_TIME();
   POPULATE_STDLIB_ENV_VAR();
