@@ -102,6 +102,37 @@ See the [game implementation](https://github.com/unclechu/lispico-confetti/tree/
 and [shared modules](https://github.com/unclechu/lispico-confetti/tree/master/examples/games/modules)
 for the complete source code.
 
+### Mandelbrot Set
+
+[Mandelbrot Set](https://github.com/unclechu/lispico-confetti/blob/master/examples/graphics/mandelbrot-set.confetti)
+is a procedural fractal animation generator implemented in
+[Lispico Confetti](https://github.com/unclechu/lispico-confetti).
+
+The animation progressively reveals the boundary of the Mandelbrot set
+by increasing the maximum number of iterations of the recurrence.
+
+![Mandelbrot Set animation](https://raw.githubusercontent.com/unclechu/lispico-confetti/913462ff6c0c9ca609f1870a86a751ee182bc048/examples/graphics/mandelbrot-set.gif)
+
+All numerical calculations, pixel coloring and frame generation are
+performed by the Lispico interpreter. Lispico Confetti provides the
+alternative source syntax, which is translated into Lispico expressions.
+
+The example demonstrates:
+
+- Floating-point arithmetic and mathematical functions
+- Complex number arithmetic implemented using scalar operations
+- Nested loops and value-returning control flow
+- Parse-time metaprogramming
+- Reusable mutable string buffers for binary RGB pixel data
+- Binary image file generation without external graphics libraries
+
+Each frame is written as a PPM (Portable Pixmap) image, which can then
+be assembled into an animation using FFmpeg.
+
+See the [animation implementation](https://github.com/unclechu/lispico-confetti/blob/master/examples/graphics/mandelbrot-set.confetti)
+and the [shared animation boilerplate](https://github.com/unclechu/lispico-confetti/blob/master/examples/graphics/modules/animation-boilerplate.confetti)
+for the complete source code.
+
 ## Design philosophy
 
 Lispico favours providing mechanisms rather than imposing policies.
