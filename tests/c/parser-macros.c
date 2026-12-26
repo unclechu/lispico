@@ -3664,6 +3664,10 @@ int main(void) {
       "(/ 1 0)"
     },
     {
+      "(define \"TREE\" (song (seq a-minor a-minor))) (error-poly TREE)",
+      "(song\n  (seq a-minor a-minor))"
+    },
+    {
       "(define \"TREE\" (seq 1 (seq 2 3))) (error-poly TREE)",
       "1 2 3"
     },

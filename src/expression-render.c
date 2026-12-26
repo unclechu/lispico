@@ -468,7 +468,9 @@ static bool compact_confetti_arguments(
 
 static bool render_list(RenderContext *context, const RenderNode *expression, uint32_t depth) {
   RenderReference child = expression->first_child;
-  bool sequence = context->preserve_sequences && expression->sequence;
+  // `render_macro_sequence()` already flattened any top-level splices.
+  // Inside a list the wrapper belongs to one child, even for an empty sequence.
+  bool sequence = expression->sequence;
   // The structural marker is not a runtime name to reconstruct. Render its
   // payload recursively without routing the marker through `render_name()`.
   if (sequence) {

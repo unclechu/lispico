@@ -6450,6 +6450,11 @@ Nested sequence wrappers at the sequence level are also flattened. There
 is no trailing newline or separator. A flag definition still renders as
 `"1"`.
 
+Inside a list, `stringify` and `error-poly` preserve structural sequence
+arguments, including empty ones. For example, stringifying a stored
+`(song (seq a-minor a-minor))` retains the inner `(seq …)` so reparsing
+the text as a definition preserves the structure seen by `expr-is-seq`.
+
 ```lisp
 (macro "freeze-target" (args "target")
   (freeze (descend (stringify target))))

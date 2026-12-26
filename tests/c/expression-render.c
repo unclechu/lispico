@@ -230,6 +230,44 @@ static void check_stringification(TestProgram *expanded, TestProgram *stringifie
   free(rendered);
 }
 
+// Stringify splices the outer sequence. Reparse its contents and inspect the
+// children directly so an ordinary list with the same spelling cannot pass.
+static void check_nested_sequences(TestProgram *original, TestProgram *reparsed) {
+  parse(
+    original,
+    "(define \"AST\" (seq (song (seq a-minor a-minor)) (foo 123 (seq (seq) (seq 42)))))\n"
+    "(descend (stringify AST))"
+  );
+  assert(original->interpreter.expression_count == 1u);
+  const Expression *literal = &original->expressions[0];
+  assert(literal->kind == EXPR_STRING);
+  const ExpressionAllocation *text = get_expression_allocation(
+    &original->interpreter,
+    literal->data
+  );
+  assert(text != NULL);
+
+  char source[2048];
+  int length = snprintf(
+    source,
+    sizeof(source),
+    "(define \"TREE\" (seq %s))\n"
+    "(macro-assert (== (expr-size TREE) 2))\n"
+    "(define \"ITEMS\" (expr-get (expr-get TREE 0) 1))\n"
+    "(macro-assert (expr-is-seq ITEMS))\n"
+    "(macro-assert (== (expr-size ITEMS) 2))\n"
+    "(define \"NESTED\" (expr-get (expr-get TREE 1) 2))\n"
+    "(macro-assert (expr-is-seq NESTED))\n"
+    "(macro-assert (expr-is-seq (expr-get NESTED 0)))\n"
+    "(macro-assert (== (expr-size (expr-get NESTED 0)) 0))\n"
+    "(macro-assert (expr-is-seq (expr-get NESTED 1)))\n"
+    "42",
+    (const char *)text->data
+  );
+  assert(length > 0 && (size_t)length < sizeof(source));
+  parse(reparsed, source);
+}
+
 static void cleanup(TestProgram *program) {
   free_program_metadata(&program->metadata);
   clean_expressions(&program->interpreter);
@@ -243,6 +281,7 @@ int main(void) {
   parse(&original, "");
   round_trip(&original, &reparsed);
   check_stringification(&original, &reparsed);
+  check_nested_sequences(&original, &reparsed);
 
   // Generate all 256 possible byte values, split into source literals. This
   // checks hexadecimal decoding, long strings and both escaping layers.
