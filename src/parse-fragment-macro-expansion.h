@@ -4412,6 +4412,28 @@ static bool emit_macro_node_impl(
     if (
       resolved_head != NULL &&
       resolved_head->kind == EXPR_NAME &&
+      strcmp(resolved_head->text, "macro-emit") == 0
+    ) {
+      if (active == NULL || active->defer_scope == NULL)
+        return parser_fail(parser, "(macro-emit) requires an active macro expansion");
+      const MacroNode *operand = head->next;
+      if (operand == NULL || operand->next != NULL)
+        return parser_fail(parser, "(macro-emit) expects exactly one argument");
+      if (parser->capture == NULL)
+        return emit_macro_argument(parser, operand, bindings, active, result);
+
+      // Append one owned tree before the ordinary emitter can splice its
+      // sequences. The capture also owns any partial tree on failure.
+      MacroNode **tail = parser->capture->tail;
+      if (!capture_definition_syntax(parser, operand, bindings, 0, tail)) return false;
+      parser->capture->tail = &(*tail)->next;
+      parser->has_source_expressions = true;
+      return true;
+    }
+
+    if (
+      resolved_head != NULL &&
+      resolved_head->kind == EXPR_NAME &&
       strcmp(resolved_head->text, "macro-splice") == 0
     ) return parser_fail(parser, "(macro-splice) requires a direct (expand-macro) argument");
 

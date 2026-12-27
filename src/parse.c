@@ -421,6 +421,7 @@ typedef enum {
   PARSE_TIME_ERROR,
   PARSE_TIME_ERROR_POLY,
   PARSE_TIME_MACRO_ASSERT,
+  PARSE_TIME_MACRO_EMIT,
   PARSE_TIME_MACRO_DEFER,
   PARSE_TIME_MACRO_IF,
   PARSE_TIME_MACRO_REPEAT,
@@ -461,6 +462,10 @@ static ParseTimeForm detect_parse_time_form(Parser *parser) {
     length == (sizeof("macro-assert") - 1u) &&
     memcmp(name, "macro-assert", length) == 0
   ) return PARSE_TIME_MACRO_ASSERT;
+  if (
+    length == (sizeof("macro-emit") - 1u) &&
+    memcmp(name, "macro-emit", length) == 0
+  ) return PARSE_TIME_MACRO_EMIT;
   if (
     length == (sizeof("macro-defer") - 1u) &&
     memcmp(name, "macro-defer", length) == 0
@@ -1086,6 +1091,7 @@ static bool parse_expression(Parser *parser, ParsedExpressions *result) {
     case PARSE_TIME_ERROR:
     case PARSE_TIME_ERROR_POLY:
     case PARSE_TIME_MACRO_ASSERT:
+    case PARSE_TIME_MACRO_EMIT:
     case PARSE_TIME_MACRO_DEFER:
     case PARSE_TIME_MACRO_IF:
     case PARSE_TIME_MACRO_REPEAT:

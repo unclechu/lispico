@@ -4655,6 +4655,7 @@ visibly distinct from ordinary runtime calls:
 | `(error [STRING-EXPR…])`                 | Stop parsing with a diagnostic.           |
 | `(error-poly [EXPR…])`                   | Stringify fragments and fail parsing.     |
 | `(macro-assert COND [STRING-EXPR…])`     | Require a true condition.                 |
+| `(macro-emit EXPR)`                      | Preserve one tree during macro capture.   |
 | `(macro-defer EXPR…)`                    | Splice expressions after macro expansion. |
 | `(expand NAME)`                          | Insert a stored AST fragment unchanged.   |
 | `(expand-from KEY)`                      | Insert stored AST by a computed key.      |
@@ -5441,6 +5442,29 @@ not recursively dispatch its contents. Actual arguments remain lazy;
 finite nested macro calls supplied as arguments can be captured when
 selected, while recursive calls from macro bodies remain errors.
 
+#### Preserving a sequence with `macro-emit`
+
+Ordinary emission recursively splices sequences. To keep a whole tree
+as one expression during capture, use `(macro-emit EXPR)` inside a macro.
+It takes exactly one operand and captures its syntax using the same rules
+as a `define` initializer. Use `expand` to insert a global definition.
+
+```lisp
+(macro "payload" (args "entry")
+  (local-define "result" (expr-get entry 1))
+  (macro-emit result))
+
+(define "ROWS" (expand-macro "payload" (notes (seq (seq)))))
+(macro-assert (expr-is-seq ROWS))
+(macro-assert (== (expr-size ROWS) 1))
+(macro-assert (expr-is-seq (expr-get ROWS 0)))
+```
+
+Here the outer sequence contains one empty row. Both wrappers survive.
+Expansion continues after `macro-emit`. Each additional emission contributes
+a sibling in order, even when the emitted tree is an empty sequence.
+When expanding directly into runtime code, the usual splicing rules apply.
+
 #### Variadic macros and indexed argument substitution
 
 `(var-args)` accepts any number of actual arguments, including zero.
@@ -5992,6 +6016,7 @@ stored or substituted AST:
 - `expand` — substitute a bound AST; a surrounding value-consuming
   function may subsequently reduce it.
 - `seq` — splice sibling expressions without reducing them to values.
+- `macro-emit` — preserve one syntax tree during macro capture.
 - `macro-defer` — register body syntax for later structural processing.
 
 Explicit reduction and substitution wrappers are still recognized by

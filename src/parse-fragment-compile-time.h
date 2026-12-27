@@ -140,6 +140,7 @@ static ParseNativeCapability parse_native_capability(const char *name) {
     "macro-if",
     "macro-repeat",
     "macro-while",
+    "macro-emit",
     "macro-defer",
     "macro-assert",
     "error",

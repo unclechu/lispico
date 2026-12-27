@@ -19,6 +19,8 @@ int main(void) {
     "(macro \"value\" (args \"n\") (descend (+ n 1)))\n"
     "(var \"n\" (expand-macro \"value\" 41))\n"
     "(assert (== (expand-macro \"value\" (macro-splice (seq 41))) n))\n"
+    "(macro \"keep\" (args \"x\") (macro-emit x))\n"
+    "(define \"ROWS\" (expand-macro \"keep\" (seq (seq))))\n"
     "(arr-new \"a\" u32 2)\n"
     "(str-new \"b\" 8)\n"
     "(assert (== (arr-get a 0) 0))\n"

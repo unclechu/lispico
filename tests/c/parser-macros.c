@@ -1067,6 +1067,54 @@ int main(void) {
       0,
       mapped
     );
+    // Capture one tree across local redefinition, then check deferred
+    // siblings and ordinary runtime splicing.
+    check_program(
+      &interpreter,
+      "(macro \"take\" (args \"xs\")\n"
+      "  (local-define \"result\" (expr-get xs 1))\n"
+      "  (macro-emit result)\n"
+      "  (local-define \"result\" 0))\n"
+      "(define \"DATA\" (seq 0 (seq (pattern (seq (seq) (seq (synth A2)))))))\n"
+      "(define \"OUT\" (expand-macro \"take\" (expand DATA)))\n"
+      "(macro-assert (expr-is-seq OUT))\n"
+      "(define \"P\" (expr-get OUT 0))\n"
+      "(define \"ROWS\" (expr-get P 1))\n"
+      "(macro-assert (expr-is-seq ROWS))\n"
+      "(define \"REST\" (expr-get ROWS 0))\n"
+      "(macro-assert (expr-is-seq REST))\n"
+      "(macro-assert (== (expr-size REST) 0))\n"
+      "(macro \"pair\" (args)\n"
+      "  (macro-emit (seq))\n"
+      "  (macro-defer (macro-emit (seq 1))))\n"
+      "(define \"BOTH\" (expand-macro \"pair\"))\n"
+      "(macro-assert (== (expr-size BOTH) 2))\n"
+      "(macro-assert (expr-is-seq (expr-get BOTH 1)))\n"
+      "(macro \"add\" (args) (+ (macro-emit (seq 40 (seq 2)))))\n"
+      "(expand-macro \"add\")",
+      NULL,
+      42,
+      0,
+      mapped
+    );
+    check_parse_failure(
+      &interpreter,
+      "(macro-emit 1)",
+      "(macro-emit) requires an active macro expansion",
+      mapped
+    );
+    check_parse_failure(
+      &interpreter,
+      "(macro \"m\" (args) (macro-emit)) (expand-macro \"m\")",
+      "(macro-emit) expects exactly one argument",
+      mapped
+    );
+    check_parse_failure(
+      &interpreter,
+      "(macro \"m\" (args) (macro-emit 1 2)) (expand-macro \"m\")",
+      "(macro-emit) expects exactly one argument",
+      mapped
+    );
     // Explicit argument splicing precedes arity checks and preserves caller scope.
     check_program(
       &interpreter,
